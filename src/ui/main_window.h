@@ -21,6 +21,8 @@
 #include "solver_output_sink.h"
 #include <QTextEdit>
 #include <QCheckBox>
+
+class QColorDialog;
 #include "viewport_widget.h"
 #include "render/settings/render_settings.h"
 #include "ui/pages/lighting_page.h"
@@ -92,9 +94,17 @@ private:
 
     // Top toolbar (display toggles)
     QToolBar* m_topToolbar = nullptr;
-    QAction* m_tbWireframe = nullptr;
-    QAction* m_tbSurface = nullptr;
+    QToolButton* m_tbWireframe = nullptr;
+    QToolButton* m_tbSurface = nullptr;
+    QToolButton* m_tbPoints = nullptr;
+    QAction* m_tbBounds = nullptr;
     QAction* m_tbVolume = nullptr;
+    QAction* m_tbAutoRotate = nullptr;
+    QAction* m_tbParallel = nullptr;
+    QColorDialog* m_meshColorDialog = nullptr;
+    QColorDialog* m_surfaceColorDialog = nullptr;
+    QColorDialog* m_bgColorDialog = nullptr;
+    QColorDialog* m_textColorDialog = nullptr;
     QAction* m_clearAction = nullptr;
     QToolButton* m_tbUpdatePolicy = nullptr;
     // Drop-down panel attached to the update-policy button (mode + value).

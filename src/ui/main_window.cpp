@@ -24,6 +24,7 @@
 #include <QToolButton>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QSlider>
 #include <QDoubleSpinBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -302,6 +303,24 @@ void MainWindow::setupMenus() {
     viewMenu->addSeparator();
 
     viewMenu->addAction("&Reset Camera", m_settings, &RenderSettings::resetCamera);
+
+    auto addColorAction = [this, viewMenu](const QString& label, QColorDialog** dlg,
+                                           QColor (RenderSettings::*getter)() const,
+                                           void (RenderSettings::*setter)(const QColor&)) {
+        auto* act = viewMenu->addAction(label);
+        connect(act, &QAction::triggered, this, [this, dlg, getter, setter]() {
+            if (!*dlg) {
+                *dlg = new QColorDialog((m_settings->*getter)(), this);
+                (*dlg)->setOption(QColorDialog::ShowAlphaChannel, false);
+                connect(*dlg, &QColorDialog::colorSelected, m_settings, setter);
+            }
+            (*dlg)->open();
+        });
+    };
+    addColorAction("&Background Color...", &m_bgColorDialog,
+                   &RenderSettings::getBgColorQml, &RenderSettings::setBgColorQml);
+    addColorAction("&Text Color...", &m_textColorDialog,
+                   &RenderSettings::getTextColorQml, &RenderSettings::setTextColorQml);
 
     auto* lodAction = viewMenu->addAction("&Level of detail (LOD)");
     lodAction->setCheckable(true);
@@ -914,30 +933,128 @@ void MainWindow::setupTopToolbar() {
     "    border: 1px solid palette(dark);" // Gives a clean sunken/bordered click effect
     "}"
     "QToolButton:checked {"
-    "    background: palette(highlight);"
+    "    background: palette(midlight);"
+    "    border: 1px solid palette(mid);"
+    "    color: palette(button-text);"
+    "}"
+    "QToolButton:checked:hover {"
+    "    background: palette(midlight);"
     "    border: 1px solid palette(dark);"
-    "    color: palette(highlighted-text);"
     "}"
     "QToolButton:disabled {"
     "    color: palette(shadow);"
-    "}"
-    "QToolButton::menu-indicator {"
-    "    image: none;"
     "}"
 );
 
     m_topToolbar->setIconSize(QSize(32, 32));
     m_topToolbar->setFixedHeight(40);
 
-    m_tbWireframe = m_topToolbar->addAction(QIcon(":/src/resources/icons/wireframe.svg"), "Wireframe");
-    m_tbWireframe->setCheckable(true);
-    m_tbWireframe->setChecked(m_settings->isWireframe());
-    connect(m_tbWireframe, &QAction::toggled, m_settings, &RenderSettings::setWireframe);
+    // One checkable tool button with the native attached menu arrow.
+    // No subcontrol styling — Qt handles the arrow and its geometry.
+    // The extra width reserves space so the 32px icon is not scaled down.
+    auto addPanelButton = [&](const QString& icon, const QString& tip, bool checked,
+                              const std::function<void(QVBoxLayout*)>& populate) {
+        auto* btn = new QToolButton(m_topToolbar);
+        btn->setIcon(QIcon(icon));
+        btn->setToolTip(tip);
+        btn->setCheckable(true);
+        btn->setChecked(checked);
+        btn->setPopupMode(QToolButton::MenuButtonPopup);
+        btn->setMinimumWidth(60);
 
-    m_tbSurface = m_topToolbar->addAction(QIcon(":/src/resources/icons/surface.svg"), "Surface");
-    m_tbSurface->setCheckable(true);
-    m_tbSurface->setChecked(m_settings->isSurfaceVisible());
-    connect(m_tbSurface, &QAction::toggled, m_settings, &RenderSettings::toggleSurface);
+        auto* menu = new QMenu(btn);
+        auto* panel = new QWidget(menu);
+        panel->setFixedWidth(200);
+        auto* lay = new QVBoxLayout(panel);
+        lay->setContentsMargins(8, 8, 8, 8);
+        lay->setSpacing(6);
+        populate(lay);
+        auto* action = new QWidgetAction(menu);
+        action->setDefaultWidget(panel);
+        menu->addAction(action);
+
+        btn->setMenu(menu);
+        m_topToolbar->addWidget(btn);
+        return btn;
+    };
+    auto addSliderRow = [](QVBoxLayout* lay, const QString& label, double value,
+                           double min, double max, int decimals,
+                           const std::function<void(double)>& setter) {
+        auto* row = new QWidget;
+        auto* rowLay = new QHBoxLayout(row);
+        rowLay->setContentsMargins(0, 0, 0, 0);
+        rowLay->setSpacing(6);
+        auto* name = new QLabel(label, row);
+        name->setFixedWidth(72);
+        rowLay->addWidget(name);
+        auto* slider = new QSlider(Qt::Horizontal, row);
+        slider->setRange(static_cast<int>(min * 1000), static_cast<int>(max * 1000));
+        slider->setValue(static_cast<int>(value * 1000));
+        rowLay->addWidget(slider, 1);
+        auto* readout = new QLabel(QString::number(value, 'f', decimals), row);
+        readout->setFixedWidth(38);
+        readout->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        rowLay->addWidget(readout);
+        lay->addWidget(row);
+        QObject::connect(slider, &QSlider::valueChanged, row, [readout, setter, decimals](int raw) {
+            const double v = raw / 1000.0;
+            readout->setText(QString::number(v, 'f', decimals));
+            setter(v);
+        });
+    };
+
+    m_tbWireframe = addPanelButton(":/src/resources/icons/wireframe.svg", "Wireframe",
+                                   m_settings->isWireframe(), [this, addSliderRow](QVBoxLayout* lay) {
+        addSliderRow(lay, "Width", m_settings->getLineWidth(), 1.0, 10.0, 1,
+                     [this](double v) { m_settings->setLineWidth(static_cast<float>(v)); });
+        lay->addWidget(sb::detail::createColorButton(
+            this, m_settings, "Wireframe", m_settings->getMeshColorQml(),
+            &m_meshColorDialog, &RenderSettings::setMeshColorQml));
+    });
+    connect(m_tbWireframe, &QToolButton::toggled, m_settings, &RenderSettings::setWireframe);
+
+    m_tbSurface = addPanelButton(":/src/resources/icons/surface.svg", "Surface",
+                                 m_settings->isSurfaceVisible(), [this, addSliderRow](QVBoxLayout* lay) {
+        addSliderRow(lay, "Surface", m_settings->getSurfaceOpacity(), 0.0, 1.0, 2,
+                     [this](double v) { m_settings->setSurfaceOpacity(static_cast<float>(v)); });
+        addSliderRow(lay, "Point", m_settings->getPointOpacity(), 0.0, 1.0, 2,
+                     [this](double v) { m_settings->setPointOpacity(static_cast<float>(v)); });
+        auto* peelRow = new QWidget;
+        auto* peelLay = new QHBoxLayout(peelRow);
+        peelLay->setContentsMargins(0, 0, 0, 0);
+        peelLay->setSpacing(6);
+        auto* peelLabel = new QLabel("Peel Passes", peelRow);
+        peelLabel->setFixedWidth(72);
+        peelLay->addWidget(peelLabel);
+        auto* peelSpin = new QSpinBox(peelRow);
+        peelSpin->setRange(1, 64);
+        peelSpin->setValue(m_settings->getMaxPeelLayers());
+        peelSpin->setToolTip("Quality ceiling only — raising it bounds worst-case CPU cost, not transparency.");
+        peelLay->addWidget(peelSpin, 1);
+        lay->addWidget(peelRow);
+        connect(peelSpin, QOverload<int>::of(&QSpinBox::valueChanged), m_settings,
+                &RenderSettings::setMaxPeelLayers);
+        lay->addWidget(sb::detail::createColorButton(
+            this, m_settings, "Surface", m_settings->getSurfaceColorQml(),
+            &m_surfaceColorDialog, &RenderSettings::setSurfaceColorQml));
+    });
+    connect(m_tbSurface, &QToolButton::toggled, m_settings, &RenderSettings::toggleSurface);
+
+    m_tbPoints = addPanelButton(":/src/resources/icons/points.svg", "Points",
+                                m_settings->getShowPoints(), [this, addSliderRow](QVBoxLayout* lay) {
+        addSliderRow(lay, "Size", m_settings->getPointSize(), 1.0, 20.0, 1,
+                     [this](double v) { m_settings->setPointSize(static_cast<float>(v)); });
+        auto* scalarCb = new QCheckBox("Color by scalar");
+        scalarCb->setChecked(m_settings->getPointUseScalar());
+        connect(scalarCb, &QCheckBox::toggled, m_settings, &RenderSettings::setPointUseScalar);
+        lay->addWidget(scalarCb);
+    });
+    connect(m_tbPoints, &QToolButton::toggled, m_settings, &RenderSettings::setShowPoints);
+
+    m_tbBounds = m_topToolbar->addAction(QIcon(":/src/resources/icons/bounding_box.svg"), "Bounding Box");
+    m_tbBounds->setCheckable(true);
+    m_tbBounds->setChecked(m_settings->getShowBounds());
+    connect(m_tbBounds, &QAction::toggled, m_settings, &RenderSettings::setShowBounds);
 
     m_tbVolume = m_topToolbar->addAction(QIcon(":/src/resources/icons/volume.svg"), "Volume");
     m_tbVolume->setCheckable(true);
@@ -961,6 +1078,16 @@ void MainWindow::setupTopToolbar() {
         auto* act = m_topToolbar->addAction(QIcon(orthoIcons[i]), orthoTips[i]);
         connect(act, &QAction::triggered, this, [this, i]() { m_settings->snapToOrthoView(i); });
     }
+
+    m_tbAutoRotate = m_topToolbar->addAction(QIcon(":/src/resources/icons/auto_rotate.svg"), "Auto-Rotate");
+    m_tbAutoRotate->setCheckable(true);
+    m_tbAutoRotate->setChecked(m_settings->getAutoRotate());
+    connect(m_tbAutoRotate, &QAction::toggled, m_settings, &RenderSettings::setAutoRotate);
+
+    m_tbParallel = m_topToolbar->addAction(QIcon(":/src/resources/icons/parallel_view.svg"), "Parallel View");
+    m_tbParallel->setCheckable(true);
+    m_tbParallel->setChecked(m_settings->getOrthographic());
+    connect(m_tbParallel, &QAction::toggled, m_settings, &RenderSettings::setOrthographic);
 
     m_topToolbar->addSeparator();
 
@@ -1034,6 +1161,10 @@ void MainWindow::setupTopToolbar() {
 void MainWindow::syncTopToolbar() {
     if (m_tbWireframe) m_tbWireframe->setChecked(m_settings->isWireframe());
     if (m_tbSurface)   m_tbSurface->setChecked(m_settings->isSurfaceVisible());
+    if (m_tbAutoRotate) m_tbAutoRotate->setChecked(m_settings->getAutoRotate());
+    if (m_tbParallel)   m_tbParallel->setChecked(m_settings->getOrthographic());
+    if (m_tbPoints)    m_tbPoints->setChecked(m_settings->getShowPoints());
+    if (m_tbBounds)    m_tbBounds->setChecked(m_settings->getShowBounds());
     if (m_tbVolume) {
         m_tbVolume->setEnabled(m_settings->hasVolumeData());
         m_tbVolume->setChecked(m_settings->getShowVolume());
@@ -1088,9 +1219,9 @@ void MainWindow::updateUpdatePolicyLabel() {
     if (m_tbUpdatePolicy) {
         // The trailing chevron is the affordance: without it the text reads as a
         // static label.
-        if (toTime) m_tbUpdatePolicy->setText(QString("Update: %1 s  ▾").arg(seconds));
-        else if (transient) m_tbUpdatePolicy->setText(QString("Update: %1 Step  ▾").arg(steps));
-        else m_tbUpdatePolicy->setText(QString("Update: %1 Iteration  ▾").arg(steps));
+        if (toTime) m_tbUpdatePolicy->setText(QString("Update: %1 s").arg(seconds));
+        else if (transient) m_tbUpdatePolicy->setText(QString("Update: %1 Step").arg(steps));
+        else m_tbUpdatePolicy->setText(QString("Update: %1 Iteration").arg(steps));
     }
 }
 

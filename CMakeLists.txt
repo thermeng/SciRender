@@ -466,6 +466,10 @@ if(SCIRENDER_BUILD_APP)
         FILES
             src/resources/icons/wireframe.svg
             src/resources/icons/surface.svg
+            src/resources/icons/points.svg
+            src/resources/icons/bounding_box.svg
+            src/resources/icons/auto_rotate.svg
+            src/resources/icons/parallel_view.svg
             src/resources/icons/volume.svg
             src/resources/icons/ortho_px.svg
             src/resources/icons/ortho_nx.svg

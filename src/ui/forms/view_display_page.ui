@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='utf-8'?>
 <ui version="4.0">
  <class>ViewDisplayPage</class>
  <widget class="QWidget" name="ViewDisplayPage">
@@ -34,27 +34,7 @@
    </item>
    <item>
     <layout class="QHBoxLayout" name="camOptionsLayout">
-     <item>
-      <widget class="QCheckBox" name="parallelCb">
-       <property name="text">
-        <string>Parallel</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QCheckBox" name="autoRotateCb">
-       <property name="text">
-        <string>Auto-Rotate</string>
-       </property>
-      </widget>
-     </item>
-    </layout>
-   </item>
-   <item>
-    <widget class="QPushButton" name="resetCamBtn">
-     <property name="text">
-      <string>Reset Camera</string>
-     </property></widget>
+     </layout>
    </item>
    <item>
     <widget class="QLabel" name="displayHeader">
@@ -63,49 +43,7 @@
      </property></widget>
    </item>
    <item>
-     <widget class="QWidget" name="wireframeRow">
-      <layout class="QHBoxLayout" name="wireframeLayout">
-       <property name="spacing"><number>6</number></property>
-      <property name="leftMargin"><number>0</number></property>
-      <property name="topMargin"><number>0</number></property>
-      <property name="rightMargin"><number>0</number></property>
-      <property name="bottomMargin"><number>0</number></property>
-      <item>
-       <widget class="QCheckBox" name="wireframeCb">
-        <property name="text"><string>Wireframe</string></property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QSlider" name="wireframeSlider">
-        <property name="orientation"><enum>Qt::Horizontal</enum></property>
-       </widget>
-      </item>
-     </layout>
-    </widget>
-    </item>
-     <item>
       <layout class="QVBoxLayout" name="flagsLayout">
-     <item>
-      <widget class="QCheckBox" name="surfaceCb">
-       <property name="text">
-        <string>Surface</string>
-       </property>
-      </widget>
-     </item>
-     <item>
-      <widget class="QCheckBox" name="pointsCb">
-       <property name="text">
-        <string>Points</string>
-       </property>
-      </widget>
-     </item>
-      <item>
-       <widget class="QCheckBox" name="bboxCb">
-       <property name="text">
-        <string>Bounding Box</string>
-       </property>
-      </widget>
-     </item>
      <item>
       <widget class="QCheckBox" name="defectsCb">
        <property name="text">
@@ -115,155 +53,6 @@
      </item>
     </layout>
    </item>
-   <item>
-     <widget class="QWidget" name="pointGroup" native="true">
-      <layout class="QVBoxLayout" name="pointLayout">
-       <property name="spacing">
-        <number>4</number>
-       </property>
-       <property name="leftMargin">
-        <number>0</number>
-       </property>
-       <property name="topMargin">
-        <number>0</number>
-       </property>
-       <property name="rightMargin">
-        <number>0</number>
-       </property>
-       <property name="bottomMargin">
-        <number>0</number>
-       </property>
-      <item>
-       <widget class="QWidget" name="pointSizeRow">
-        <layout class="QHBoxLayout" name="pointSizeLayout">
-         <property name="spacing"><number>6</number></property>
-         <property name="leftMargin"><number>0</number></property>
-         <property name="topMargin"><number>0</number></property>
-         <property name="rightMargin"><number>0</number></property>
-         <property name="bottomMargin"><number>0</number></property>
-         <item>
-          <widget class="QLabel" name="pointSizeLabel">
-           <property name="text"><string>Size</string></property>
-           <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
-           <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QSlider" name="pointSizeSlider">
-           <property name="orientation"><enum>Qt::Horizontal</enum></property>
-          </widget>
-         </item>
-         <item>
-          <widget class="QLabel" name="pointSizeValue">
-           <property name="text"><string>3.0</string></property>
-           <property name="minimumSize"><size><width>36</width><height>0</height></size></property>
-           <property name="maximumSize"><size><width>36</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property>
-          </widget>
-       </item>
-      </layout>
-       </widget>
-      </item>
-      <item>
-       <widget class="QCheckBox" name="scalarCb">
-        <property name="text">
-         <string>Color by scalar</string>
-        </property>
-       </widget>
-      </item>
-     </layout>
-    </widget>
-   </item>
-   <item>
-    <widget class="QLabel" name="transparencyHeader">
-     <property name="text">
-      <string>Transparency &amp; Quality</string>
-     </property></widget>
-   </item>
-   <item>
-    <widget class="QWidget" name="surfaceOpacityRow">
-     <layout class="QHBoxLayout" name="surfaceOpacityLayout">
-      <property name="spacing"><number>6</number></property>
-      <property name="leftMargin"><number>0</number></property>
-      <property name="topMargin"><number>0</number></property>
-      <property name="rightMargin"><number>0</number></property>
-      <property name="bottomMargin"><number>0</number></property>
-      <item>
-       <widget class="QLabel" name="surfaceOpacityLabel">
-        <property name="text"><string>Surface</string></property>
-        <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
-        <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QSlider" name="surfaceOpacitySlider">
-        <property name="orientation"><enum>Qt::Horizontal</enum></property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QLabel" name="surfaceOpacityValue">
-        <property name="text"><string>1.00</string></property>
-        <property name="minimumSize"><size><width>36</width><height>0</height></size></property>
-        <property name="maximumSize"><size><width>36</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property>
-       </widget>
-      </item>
-     </layout>
-    </widget>
-   </item>
-   <item>
-     <widget class="QWidget" name="pointOpacityRow">
-      <layout class="QHBoxLayout" name="pointOpacityLayout">
-       <property name="spacing"><number>6</number></property>
-       <property name="leftMargin"><number>0</number></property>
-       <property name="topMargin"><number>0</number></property>
-       <property name="rightMargin"><number>0</number></property>
-       <property name="bottomMargin"><number>0</number></property>
-       <item>
-        <widget class="QLabel" name="pointOpacityLabel">
-         <property name="text"><string>Point</string></property>
-         <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
-         <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
-        </widget>
-       </item>
-       <item>
-        <widget class="QSlider" name="pointOpacitySlider">
-         <property name="orientation"><enum>Qt::Horizontal</enum></property>
-        </widget>
-       </item>
-       <item>
-        <widget class="QLabel" name="pointOpacityValue">
-         <property name="text"><string>1.00</string></property>
-         <property name="minimumSize"><size><width>36</width><height>0</height></size></property>
-         <property name="maximumSize"><size><width>36</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignRight|Qt::AlignVCenter</set></property>
-        </widget>
-       </item>
-      </layout>
-     </widget>
-    </item>
-    <item>
-     <widget class="QWidget" name="peelLayersRow">
-      <layout class="QHBoxLayout" name="peelLayersLayout">
-       <property name="spacing"><number>6</number></property>
-       <property name="leftMargin"><number>0</number></property>
-       <property name="topMargin"><number>0</number></property>
-       <property name="rightMargin"><number>0</number></property>
-       <property name="bottomMargin"><number>0</number></property>
-       <item>
-        <widget class="QLabel" name="peelLayersLabel">
-         <property name="text"><string>Peel Passes</string></property>
-          <property name="toolTip"><string>Quality ceiling only -- this is NOT a transparency control. The result is identical at 1 or 64 passes, because anything the peel loop leaves unresolved is blended by a final alpha pass. Raising it only bounds worst-case CPU cost.</string></property>
-         <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
-         <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property><property name="alignment"><set>Qt::AlignLeft|Qt::AlignVCenter</set></property>
-        </widget>
-       </item>
-       <item>
-         <widget class="QSpinBox" name="peelLayersSpin">
-          <property name="minimum"><number>1</number></property>
-          <property name="maximum"><number>64</number></property>
-         </widget>
-       </item>
-      </layout>
-     </widget>
-    </item>
    <item>
     <layout class="QHBoxLayout" name="subRowLayout">
      <item>
@@ -338,38 +127,8 @@
       </widget>
     </item>
    <item>
-    <widget class="QLabel" name="colorsHeader">
-     <property name="text">
-      <string>Colors</string>
-     </property></widget>
-   </item>
-   <item>
     <layout class="QVBoxLayout" name="colorLayout">
-     <item>
-      <widget class="QPushButton" name="wireframeColorBtn">
-       <property name="text">
-        <string>Wireframe</string>
-       </property></widget>
-     </item>
-     <item>
-      <widget class="QPushButton" name="surfaceColorBtn">
-       <property name="text">
-        <string>Surface</string>
-       </property></widget>
-     </item>
-      <item>
-       <widget class="QPushButton" name="bgColorBtn">
-        <property name="text">
-         <string>Background</string>
-        </property></widget>
-      </item>
-      <item>
-       <widget class="QPushButton" name="textColorBtn">
-        <property name="text">
-         <string>Text</string>
-        </property></widget>
-      </item>
-    </layout>
+     </layout>
    </item>
   </layout>
  </widget>
