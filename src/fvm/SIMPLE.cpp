@@ -146,12 +146,6 @@ const typename SIMPLE<Dim>::VelocityPatch* SIMPLE<Dim>::findVelocityPatch(
 }
 
 template<std::size_t Dim>
-const std::vector<typename SIMPLE<Dim>::VelocityPatch>&
-SIMPLE<Dim>::velocityPatches() const {
-    return this->bc_.velocityPatches();
-}
-
-template<std::size_t Dim>
 void SIMPLE<Dim>::setVelocityBCOnFaces(const std::vector<std::size_t>& faceIndices,
                                        VelocityBCType type,
                                        double u, double v, double w) {

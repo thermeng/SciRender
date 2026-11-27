@@ -31,8 +31,6 @@ public:
 
     void setScheme(GradientScheme scheme);
 
-    GradientScheme scheme() const;
-
     void compute(const Field<Dim>& phi,
                  std::array<Field<Dim>, Dim>& grad,
                  const std::vector<char>& dirichletMask = {},
@@ -42,16 +40,12 @@ public:
     // (|phi_N - phi_P| / |x_N - x_P|). Prevents a rank-deficient least-squares
     // fit or a skewed face from producing an O(1/eps) gradient.
     void setLimitGradients(bool limit) { limitGradients_ = limit; }
-    bool limitGradients() const { return limitGradients_; }
 
     // The slope-limiter variant applied to the reconstructed gradients. The
     // solver arms it from the case configuration so the selectable FVM limiter
     // (MinMod / Venkatakrishnan / Cubic, per-face or cell-wide) reaches the
     // gradient operators instead of the hardcoded default.
     void setLimiter(const SlopeLimiterConfig& config) { limiterConfig_ = config; }
-    const SlopeLimiterConfig& limiterConfig() const { return limiterConfig_; }
-
-    const Mesh<Dim>& mesh() const;
 
 private:
     // The value of the field in a cell. A prescribed value IS the cell value.

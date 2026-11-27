@@ -17,9 +17,6 @@ template<std::size_t Dim>
 void Gradient<Dim>::setScheme(GradientScheme scheme) { scheme_ = scheme; }
 
 template<std::size_t Dim>
-GradientScheme Gradient<Dim>::scheme() const { return scheme_; }
-
-template<std::size_t Dim>
 double Gradient<Dim>::cellValue_(std::size_t cell, const Field<Dim>& phi,
                                  const std::vector<char>& dirichletMask,
                                  const std::vector<double>& dirichletValues) const {
@@ -380,9 +377,6 @@ void Gradient<Dim>::computeLeastSquares_(const Field<Dim>& phi,
     }
 }
 
-
-template<std::size_t Dim>
-const Mesh<Dim>& Gradient<Dim>::mesh() const { return mesh_; }
 
 template class Gradient<2>;
 template class Gradient<3>;

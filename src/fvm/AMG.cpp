@@ -18,114 +18,6 @@ namespace fvm {
 
 using cfd::AmgSettings;
 
-// ============================================================================
-// AggregationBackend — Cached aggregation backend (no Hypre)
-// ============================================================================
-class AggregationBackend : public AMGBackend {
-public:
-    explicit AggregationBackend(Config config, int blockDim)
-        : config_(config), blockDim_(std::max(1, blockDim)) {}
-
-    void build(const SparseMatrix& A) override;
-    void build(const SparseMatrix& A, std::size_t patternHash) override;
-    void invalidate() override;
-    bool isBuilt() const override { return built_; }
-
-    bool solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-               const std::atomic<bool>* cancel = nullptr) override;
-    bool applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x) const override;
-    Eigen::VectorXd flexCycle(int level, const Eigen::VectorXd& b,
-                              Eigen::VectorXd& x) const override;
-
-    int numLevels() const override { return nlevels_; }
-    int fineSize() const override { return n_; }
-    const std::vector<int>& levelSizes() const override { return levelSizes_; }
-    int lastIterations() const override { return lastIterations_; }
-    double lastResidual() const override { return lastResidual_; }
-    const std::vector<double>& lastResidualHistory() const override { return lastResidualHistory_; }
-
-    void updateFineValues(const SparseMatrix& A) override { build(A); }
-
-private:
-    using AggRowMatrix = Eigen::SparseMatrix<double, Eigen::RowMajor>;
-
-    Config config_;
-    int blockDim_ = 2;
-    int n_ = 0;
-    std::vector<std::vector<int>> aggMaps_;
-    std::vector<int> aggSizes_;
-    std::size_t aggPatternHash_ = 0;
-    struct AggLevelCache {
-        std::vector<int> scatter;
-    };
-    std::vector<AggLevelCache> aggCaches_;
-    std::vector<AMGLevel> levels_;
-    std::vector<int> levelSizes_;
-    int nlevels_ = 0;
-    bool built_ = false;
-    mutable int lastIterations_ = 0;
-    mutable double lastResidual_ = 0.0;
-    mutable std::vector<double> lastResidualHistory_;
-    // SparseMatrix (ColMajor) value index -> levels_[0].ARM (RowMajor) value
-    // index. Built once per sparsity pattern so a value refresh is a flat
-    // scatter instead of a structural conversion.
-    std::vector<int> fineScatter_;
-    bool fineScatterReady_ = false;
-    // Per-level scratch for the Flexible-cycle coarse correction, so a cycle
-    // does not allocate rCoarse/xCoarse on every level visit. The recursion is
-    // depth-first, so each level owns its slot.
-    mutable std::vector<Eigen::VectorXd> flexRCoarseScratch_;
-    mutable std::vector<Eigen::VectorXd> flexXCoarseScratch_;
-    std::vector<double> scale_;
-    // Verbose-diagnostic timing (mutable: accumulated during const solves).
-    mutable double buildSeconds_ = 0.0;
-    mutable double solveSeconds_ = 0.0;
-    mutable std::vector<double> levelSeconds_;
-
-    void refreshAggregationOperators_(const SparseMatrix& A);
-    void buildAggScatterCaches_();
-    void buildFineScatter_(const SparseMatrix& A);
-    void buildDiagCache_(AMGLevel& level);
-    int aggregate_(const AggRowMatrix& A, int groupSize, std::vector<int>& agg) const;
-    bool aggregationVcycle_(int level, const Eigen::VectorXd& b,
-                              Eigen::VectorXd& x) const;
-    bool applyFlexibleCycle_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                             double* outResNorm = nullptr) const;
-    bool solveFlexible_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                        const std::atomic<bool>* cancel) const;
-    bool solveAggregation_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                           const std::atomic<bool>* cancel) const;
-    void printHierarchy(const char* name, std::ostream& os) const override;
-    void printVerbose(const char* name, std::ostream& os) const override;
-    bool applyFlexibleFineCycle_(const Eigen::VectorXd& b,
-                                 Eigen::VectorXd& x) const;
-    bool solveFlexibleFine_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                            const std::atomic<bool>* cancel) const;
-    void fineGaussSeidel_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                          int sweeps) const;
-    // One Flexible cycle on `level`, updating x in place. b is the level right
-    // hand side. outResNorm (optional) receives ||b - A x|| on exit so the
-    // caller does not recompute it with a full matvec.
-    void flexCycleImpl_(int level, const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                        double* outResNorm) const;
-    // Restrict r to the next level, run one Flexible cycle there, prolong the
-    // correction back into x. Used by both Flexible-cycle exits.
-    void coarsenAndProlong_(int level, const Eigen::VectorXd& r,
-                            Eigen::VectorXd& x) const;
-    void gaussSeidel(const AMGLevel& level,
-                     const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                     int numSweeps, bool forward) const;
-    // Gauss-Seidel sweep that also maintains r = b - A x incrementally, using
-    // the cached per-level transpose. r must be current on entry.
-    void gaussSeidelResidual_(const AMGLevel& level, const Eigen::VectorXd& b,
-                              Eigen::VectorXd& x, Eigen::VectorXd& r,
-                              int numSweeps, bool forward) const;
-    void smoothPre_(const AMGLevel& level,
-                    const Eigen::VectorXd& b, Eigen::VectorXd& x, int numSweeps) const;
-    void smoothPost_(const AMGLevel& level,
-                     const Eigen::VectorXd& b, Eigen::VectorXd& x, int numSweeps) const;
-};
-
 // ----------------------------------------------------------------------------
 // Anonymous-namespace aggregation helpers (free functions, no class state)
 // ----------------------------------------------------------------------------
@@ -273,32 +165,10 @@ SparseMatrix galerkinProductPAP(const SparseMatrix& P, const SparseMatrix& A) {
 
 } // namespace
 // ============================================================================
-// AggregationBackend implementation
+// AMGHierarchy implementation
 // ============================================================================
 
-void AggregationBackend::invalidate() {
-    built_ = false;
-    n_ = 0;
-    nlevels_ = 0;
-    levelSizes_.clear();
-    aggMaps_.clear();
-    aggSizes_.clear();
-    aggPatternHash_ = 0;
-    aggCaches_.clear();
-    levels_.clear();
-    lastIterations_ = 0;
-    lastResidual_ = 0.0;
-    lastResidualHistory_.clear();
-    fineScatter_.clear();
-    fineScatterReady_ = false;
-    scale_.clear();
-}
-
-void AggregationBackend::build(const SparseMatrix& A) {
-    build(A, detail::sparsityHash(A));
-}
-
-void AggregationBackend::build(const SparseMatrix& A, std::size_t hash) {
+void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
     const auto tBuild0 = std::chrono::steady_clock::now();
     n_ = static_cast<int>(A.rows());
     const bool mapsValid = !aggMaps_.empty() && hash == aggPatternHash_;
@@ -325,7 +195,7 @@ void AggregationBackend::build(const SparseMatrix& A, std::size_t hash) {
         for (int depth = 0; depth < config_.maxLevels; ++depth) {
             const int n = static_cast<int>(level.rows());
             std::vector<int> agg;
-            const int nCoarse = aggregate_(level, groupSize, agg);
+            const int nCoarse = aggregateGreedy(level, groupSize, agg);
             if (nCoarse >= n || nCoarse <= 0) break;
             aggMaps_.push_back(std::move(agg));
             aggSizes_.push_back(nCoarse);
@@ -347,7 +217,7 @@ void AggregationBackend::build(const SparseMatrix& A, std::size_t hash) {
     levelSeconds_.assign(levels_.size(), 0.0);
 }
 
-void AggregationBackend::buildFineScatter_(const SparseMatrix& A) {
+void AMGHierarchy::buildFineScatter_(const SparseMatrix& A) {
     // The fine operator is levels_[0].ARM (RowMajor). A is ColMajor. For every
     // A value index k, record the RowMajor value index holding the same (i,j)
     // entry. A row scan of the RowMajor matrix plus a binary search in the
@@ -371,7 +241,7 @@ void AggregationBackend::buildFineScatter_(const SparseMatrix& A) {
     fineScatterReady_ = true;
 }
 
-void AggregationBackend::buildDiagCache_(AMGLevel& level) {
+void AMGHierarchy::buildDiagCache_(AMGLevel& level) {
     const AggRowMatrix& A = level.ARM;
     const int n = static_cast<int>(A.rows());
     const int* outer = A.outerIndexPtr();
@@ -405,7 +275,7 @@ void AggregationBackend::buildDiagCache_(AMGLevel& level) {
     }
 }
 
-void AggregationBackend::buildAggScatterCaches_() {
+void AMGHierarchy::buildAggScatterCaches_() {
     aggCaches_.clear();
     aggCaches_.resize(aggMaps_.size());
     for (std::size_t l = 0; l < aggMaps_.size() && l + 1 < levels_.size(); ++l) {
@@ -431,7 +301,7 @@ void AggregationBackend::buildAggScatterCaches_() {
     }
 }
 
-void AggregationBackend::refreshAggregationOperators_(const SparseMatrix& A) {
+void AMGHierarchy::refreshAggregationOperators_(const SparseMatrix& A) {
     const bool havePattern =
         !config_.smoothedProlongation &&
         levels_.size() == aggMaps_.size() + 1 && !levels_.empty() &&
@@ -498,7 +368,7 @@ void AggregationBackend::refreshAggregationOperators_(const SparseMatrix& A) {
         buildDiagCache_(levels_[l]);
 }
 
-bool AggregationBackend::aggregationVcycle_(int level, const Eigen::VectorXd& b,
+bool AMGHierarchy::aggregationVcycle_(int level, const Eigen::VectorXd& b,
                                              Eigen::VectorXd& x) const {
     if (level < 0 || static_cast<std::size_t>(level) >= levels_.size())
         return false;
@@ -506,7 +376,7 @@ bool AggregationBackend::aggregationVcycle_(int level, const Eigen::VectorXd& b,
     // path via this scope guard; levelSeconds_ is mutable).
     const auto tLvl0 = std::chrono::steady_clock::now();
     struct LevelTimer {
-        const AggregationBackend* self;
+        const AMGHierarchy* self;
         int level;
         std::chrono::steady_clock::time_point t0;
         ~LevelTimer() {
@@ -568,7 +438,7 @@ bool AggregationBackend::aggregationVcycle_(int level, const Eigen::VectorXd& b,
     return x.allFinite();
 }
 
-bool AggregationBackend::solveAggregation_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+bool AMGHierarchy::solveAggregation_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                             const std::atomic<bool>* cancel) const {
     if (!built_ || levels_.empty()) return false;
     if (static_cast<int>(x.size()) != n_) { x.resize(n_); x.setZero(); }
@@ -622,7 +492,7 @@ bool AggregationBackend::solveAggregation_(const Eigen::VectorXd& b, Eigen::Vect
     return lastResidual_ < tol * config_.stagnationLooseFactor;
 }
 
-void AggregationBackend::printHierarchy(const char* name, std::ostream& os) const {
+void AMGHierarchy::printHierarchy(const char* name, std::ostream& os) const {
     if (nlevels_ <= 0) return;
     os << "  " << name << ": AMG hierarchy " << nlevels_ << " levels: ";
     for (int l = 0; l < nlevels_; ++l) {
@@ -652,7 +522,7 @@ void AggregationBackend::printHierarchy(const char* name, std::ostream& os) cons
     }
 }
 
-void AggregationBackend::printVerbose(const char* name, std::ostream& os) const {
+void AMGHierarchy::printVerbose(const char* name, std::ostream& os) const {
     const int cycles = std::max(1, config_.flexMaxSweeps);
     const int pre = std::max(0, config_.preSweeps);
     const int post = std::max(0, config_.postSweeps);
@@ -687,7 +557,7 @@ void AggregationBackend::printVerbose(const char* name, std::ostream& os) const 
     os << tbuf;
 }
 
-bool AggregationBackend::applyFlexibleFineCycle_(const Eigen::VectorXd& b,
+bool AMGHierarchy::applyFlexibleFineCycle_(const Eigen::VectorXd& b,
                                                   Eigen::VectorXd& x) const {
     const int n = n_;
     if ((int)x.size() != n) { x.resize(n); x.setZero(); }
@@ -708,7 +578,7 @@ bool AggregationBackend::applyFlexibleFineCycle_(const Eigen::VectorXd& b,
     return x.allFinite();
 }
 
-bool AggregationBackend::solveFlexibleFine_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+bool AMGHierarchy::solveFlexibleFine_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                              const std::atomic<bool>* cancel) const {
     if (static_cast<int>(x.size()) != n_) { x.resize(n_); x.setZero(); }
     if (!b.allFinite()) return false;
@@ -740,7 +610,7 @@ bool AggregationBackend::solveFlexibleFine_(const Eigen::VectorXd& b, Eigen::Vec
     return lastResidual_ < tol * config_.stagnationLooseFactor;
 }
 
-bool AggregationBackend::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+bool AMGHierarchy::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                const std::atomic<bool>* cancel) {
     if (!built_) return false;
     const auto tSolve0 = std::chrono::steady_clock::now();
@@ -750,14 +620,14 @@ bool AggregationBackend::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
     return ok;
 }
 
-bool AggregationBackend::applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x) const {
+bool AMGHierarchy::applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x) const {
     if (!built_) return false;
     if (config_.cycleType == AmgSettings::CycleType::Flexible)
         return applyFlexibleCycle_(b, x);
     return aggregationVcycle_(0, b, x);
 }
 
-bool AggregationBackend::applyFlexibleCycle_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+bool AMGHierarchy::applyFlexibleCycle_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                              double* outResNorm) const {
     if (!built_ || levels_.empty()) return false;
     if (static_cast<int>(x.size()) != n_) { x.resize(n_); x.setZero(); }
@@ -767,16 +637,7 @@ bool AggregationBackend::applyFlexibleCycle_(const Eigen::VectorXd& b, Eigen::Ve
     return x.allFinite();
 }
 
-Eigen::VectorXd AggregationBackend::flexCycle(int level, const Eigen::VectorXd& b,
-                                               Eigen::VectorXd& x) const {
-    // Interface entry point: the cycle updates x in place. Every caller that
-    // uses the return value (the recursion) passes a zero initial guess, so the
-    // correction is x itself and no x - xStart copy is needed.
-    flexCycleImpl_(level, b, x, nullptr);
-    return x;
-}
-
-void AggregationBackend::flexCycleImpl_(int level, const Eigen::VectorXd& b,
+void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
                                         Eigen::VectorXd& x, double* outResNorm) const {
     if (level < 0 || static_cast<std::size_t>(level) >= levels_.size()) {
         if (outResNorm) *outResNorm = std::numeric_limits<double>::infinity();
@@ -871,7 +732,7 @@ void AggregationBackend::flexCycleImpl_(int level, const Eigen::VectorXd& b,
     }
 }
 
-void AggregationBackend::coarsenAndProlong_(int level, const Eigen::VectorXd& r,
+void AMGHierarchy::coarsenAndProlong_(int level, const Eigen::VectorXd& r,
                                             Eigen::VectorXd& x) const {
     const auto& lev = levels_[static_cast<std::size_t>(level)];
     const AggRowMatrix& A = lev.ARM;
@@ -912,7 +773,7 @@ void AggregationBackend::coarsenAndProlong_(int level, const Eigen::VectorXd& r,
     }
 }
 
-bool AggregationBackend::solveFlexible_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+bool AMGHierarchy::solveFlexible_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                         const std::atomic<bool>* cancel) const {
     const int n = n_;
     if ((int)x.size() != n) { x.resize(n); x.setZero(); }
@@ -961,13 +822,13 @@ bool AggregationBackend::solveFlexible_(const Eigen::VectorXd& b, Eigen::VectorX
     return lastResidual_ < tol * config_.stagnationLooseFactor;
 }
 
-void AggregationBackend::fineGaussSeidel_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+void AMGHierarchy::fineGaussSeidel_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                           int sweeps) const {
     if (levels_.empty()) return;
     gaussSeidel(levels_[0], b, x, sweeps, true);
 }
 
-void AggregationBackend::gaussSeidel(const AMGLevel& level,
+void AMGHierarchy::gaussSeidel(const AMGLevel& level,
                                      const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                      int numSweeps, bool forward) const {
     const AggRowMatrix& A = level.ARM;
@@ -1021,7 +882,7 @@ void AggregationBackend::gaussSeidel(const AMGLevel& level,
     }
 }
 
-void AggregationBackend::gaussSeidelResidual_(const AMGLevel& level,
+void AMGHierarchy::gaussSeidelResidual_(const AMGLevel& level,
                                               const Eigen::VectorXd& b,
                                               Eigen::VectorXd& x, Eigen::VectorXd& r,
                                               int numSweeps, bool forward) const {
@@ -1087,28 +948,7 @@ void AggregationBackend::gaussSeidelResidual_(const AMGLevel& level,
     }
 }
 
-void AggregationBackend::smoothPre_(const AMGLevel& level,
-                                    const Eigen::VectorXd& b, Eigen::VectorXd& x, int numSweeps) const {
-    gaussSeidel(level, b, x, numSweeps, true);
-}
-
-void AggregationBackend::smoothPost_(const AMGLevel& level,
-                                     const Eigen::VectorXd& b, Eigen::VectorXd& x, int numSweeps) const {
-    gaussSeidel(level, b, x, numSweeps, false);   // backward (symmetric GS)
-}
-
-int AggregationBackend::aggregate_(const AggRowMatrix& A, int groupSize,
-                                    std::vector<int>& agg) const {
-    return aggregateGreedy(A, groupSize, agg);
-}
-
-// ============================================================================
-// AMGHierarchy implementation
-// ============================================================================
-
 AMGHierarchy::AMGHierarchy(Config config, int blockDim)
-    : backend_(new AggregationBackend(config, blockDim)) {}
-
-AMGHierarchy::~AMGHierarchy() = default;
+    : config_(config), blockDim_(std::max(1, blockDim)) {}
 
 } // namespace fvm

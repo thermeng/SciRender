@@ -7,15 +7,6 @@ namespace fvm {
 
 enum class SolverType { SIMPLE, PISO, PIMPLE };
 
-inline SolverType solverTypeFromString(const std::string& s) {
-    std::string t;
-    t.reserve(s.size());
-    for (char c : s) t += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    if (t == "piso") return SolverType::PISO;
-    if (t == "pimple") return SolverType::PIMPLE;
-    return SolverType::SIMPLE;
-}
-
 inline std::string solverTypeToString(SolverType t) {
     switch (t) {
         case SolverType::PISO: return "PISO";

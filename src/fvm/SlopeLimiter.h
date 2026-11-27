@@ -68,13 +68,6 @@ struct SlopeLimiterConfig {
     double cubicTransition = 1.5;
 };
 
-// The scalar limiter value alpha in [0,1] for ONE face.
-//
-// corr is the unlimited reconstruction increment grad(phi).d and [lo,hi] is the
-// bound set of the upwind cell. 1 inside the bounds, the fraction landing
-// exactly on the violated bound otherwise.
-double clamp01(double v);
-
 template<std::size_t Dim>
 class SlopeLimiter {
 public:

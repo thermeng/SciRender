@@ -40,9 +40,6 @@ void Poisson<Dim>::discretize(SparseMatrix& A, Eigen::VectorXd& b,
                            });
 }
 
-template<std::size_t Dim>
-const Mesh<Dim>& Poisson<Dim>::mesh() const { return mesh_; }
-
 template class Poisson<2>;
 template class Poisson<3>;
 

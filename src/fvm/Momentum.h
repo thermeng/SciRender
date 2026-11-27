@@ -70,7 +70,6 @@ public:
                                std::vector<double>& dCoeff,
                                bool simplec = false) const;
 
-    const Mesh<Dim>& mesh() const;
 
 private:
     double nuEff_(std::size_t P, std::size_t N, const Field<Dim>* nutField) const;

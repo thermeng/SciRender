@@ -7,13 +7,13 @@
 
 namespace fvm {
 
+namespace {
+
 double clamp01(double v) {
     if (!(v > 0.0)) return 0.0;   // also catches NaN
     if (v > 1.0) return 1.0;
     return v;
 }
-
-namespace {
 
 constexpr std::size_t kNoCell = std::numeric_limits<std::size_t>::max();
 

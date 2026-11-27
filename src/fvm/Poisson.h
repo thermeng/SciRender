@@ -28,7 +28,6 @@ public:
                     const std::vector<double>& dirichletValues = {},
                     const std::array<Field<Dim>, Dim>* phiGrad = nullptr);
 
-    const Mesh<Dim>& mesh() const;
 
 private:
     void ensureWorkspace_(std::size_t n);

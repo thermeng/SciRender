@@ -151,9 +151,6 @@ void Momentum<Dim>::computeDCoeffAndRelax(SparseMatrix& A, Eigen::VectorXd& b,
 }
 
 template<std::size_t Dim>
-const Mesh<Dim>& Momentum<Dim>::mesh() const { return mesh_; }
-
-template<std::size_t Dim>
 double Momentum<Dim>::nuEff_(std::size_t P, std::size_t N,
                              const Field<Dim>* nutField) const {
     double nuEff = nu_;

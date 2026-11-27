@@ -70,7 +70,6 @@ public:
         kDispatcher_.setConfig(dispatcherConfig_(config_, "turbulence[k]"));
         omegaDispatcher_.setConfig(dispatcherConfig_(config_, "turbulence[omega]"));
     }
-    const Config& config() const { return config_; }
     void setBoundaryConditions(const std::vector<FaceVelocityBC>& faceBCs);
     void computeWallDistance(const std::vector<FaceVelocityBC>& faceBCs);
     void setInletTurbulence(const std::vector<std::size_t>& faces, double k, double omega);
@@ -91,7 +90,6 @@ public:
     const Field<Dim>& omega() const;
     const Field<Dim>& nut() const;
     Field<Dim>& nut();
-    const Field<Dim>& wallDistance() const;
     Field<Dim>& k();
     Field<Dim>& omega();
 
@@ -118,21 +116,6 @@ public:
     // inside the log layer and the wall shear is not resolved (unless wall
     // functions are used), so the caller should warn.
     double maxYPlus() const { return maxYPlus_; }
-    double maxWallDistance() const { return maxWallDistance_; }
-
-    // Per-cell y+ at wall-adjacent cells (zero elsewhere). Populated by
-    // computeWallDiagnostics(). Useful for all-y+ treatment and mesh-quality
-    // reporting.
-    const std::vector<double>& cellYPlus() const { return cellYPlus_; }
-    // Per-cell wall treatment: 1 = wall function (high-Re), 0 = low-Re.
-    // Populated by computeWallDiagnostics() when wallTreatment == AllYPlus.
-    const std::vector<char>& cellIsHighRe() const { return cellIsHighRe_; }
-
-    // Active Dirichlet masks and values, exposed for diagnostics and tests.
-    const std::vector<char>& kDirichletMask() const { return kBCMask_; }
-    const std::vector<double>& kDirichletValues() const { return kBCVals_; }
-    const std::vector<char>& omegaDirichletMask() const { return omegaBCMask_; }
-    const std::vector<double>& omegaDirichletValues() const { return omegaBCVals_; }
 
 private:
     static bool isWallType(VelocityBCType t) {

@@ -41,7 +41,6 @@ public:
                           VelocityBCType type, double u = 0.0, double v = 0.0, double w = 0.0);
 
     const VelocityPatch* findVelocityPatch(const std::string& name) const;
-    const std::vector<VelocityPatch>& velocityPatches() const;
 
     void setVelocityBCOnFaces(const std::vector<std::size_t>& faceIndices,
                               VelocityBCType type,

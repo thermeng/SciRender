@@ -15,11 +15,6 @@ void Convection<Dim>::setScheme(ConvectionScheme scheme) {
 }
 
 template<std::size_t Dim>
-ConvectionScheme Convection<Dim>::scheme() const {
-    return scheme_;
-}
-
-template<std::size_t Dim>
 void Convection<Dim>::setLimiter(const SlopeLimiterConfig& config) {
     limiter_.configure(config);
 }
@@ -232,9 +227,6 @@ void Convection<Dim>::discretize(std::vector<Triplet>& triplets, Eigen::VectorXd
     for (std::size_t i = 0; i < n; ++i)
         if (diagInc[i] != 0.0) triplets.emplace_back(static_cast<int>(i), static_cast<int>(i), diagInc[i]);
 }
-
-template<std::size_t Dim>
-const Mesh<Dim>& Convection<Dim>::mesh() const { return mesh_; }
 
 template class Convection<2>;
 template class Convection<3>;

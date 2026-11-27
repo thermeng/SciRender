@@ -28,11 +28,6 @@ inline std::size_t wallIndex(std::size_t d, int sign) {
     return d * 2 + static_cast<std::size_t>(sign < 0 ? 0 : 1);
 }
 
-// Speed magnitude from u/v/w components. Only Dim components are used.
-inline double speedMagnitude(double u, double v, double w) {
-    return std::sqrt(u * u + v * v + w * w);
-}
-
 // Squared speed magnitude — avoids sqrt when only comparing magnitudes.
 inline double speedMagnitudeSquared(double u, double v, double w) {
     return u * u + v * v + w * w;
@@ -611,25 +606,6 @@ void BoundaryConditions<Dim>::setPressureOutletOnFacesWithBackflow(const std::ve
 }
 
 template<std::size_t Dim>
-double BoundaryConditions<Dim>::maxInletSpeed(double fallback) const {
-    double maxS = 0.0;
-    for (std::size_t i = 0; i < 2 * Dim; ++i) {
-        if (velBcs_[i].type == VelocityBCType::Inlet) {
-            double spd = speedMagnitude(velBcs_[i].u, velBcs_[i].v, velBcs_[i].w);
-            maxS = std::max(maxS, spd);
-        }
-    }
-    for (const auto& [faceIdx, fbc] : faceVelBCs_) {
-        if (fbc.type == VelocityBCType::Inlet) {
-            double spd = speedMagnitude(fbc.u, fbc.v, fbc.w);
-            maxS = std::max(maxS, spd);
-        }
-    }
-    if (maxS < 1e-12) maxS = fallback;
-    return maxS;
-}
-
-template<std::size_t Dim>
 const BCDiscretization& BoundaryConditions<Dim>::discretization() const {
     if (dirty_) {
         discretization_ = buildBCMasks(mesh_, {velBcs_, velPatches_, faceVelBCs_});
@@ -655,32 +631,6 @@ double BoundaryConditions<Dim>::maxPrescribedSpeed(double fallback) const {
     }
     if (maxS <= 0.0) return fallback;
     return std::sqrt(maxS);
-}
-
-template<std::size_t Dim>
-void BoundaryConditions<Dim>::debugPrint(const BCDiscretization& disc) const {
-    std::size_t faceVelBCCount = faceVelBCs_.size();
-    std::size_t dirichletCount[Dim]{};
-    std::size_t neumannCount = 0;
-    std::size_t neumannFaceCount = 0;
-    for (std::size_t i = 0; i < mesh_.nCells(); ++i) {
-        if (disc.isPressureNeumann_[i]) ++neumannCount;
-        for (std::size_t d = 0; d < Dim; ++d)
-            if (disc.dirichletMask_[d][i]) dirichletCount[d]++;
-    }
-    for (std::size_t f = 0; f < mesh_.nFaces(); ++f) {
-        if (disc.faceBCs_[f].type != VelocityBCType::PressureOutlet) ++neumannFaceCount;
-    }
-    std::size_t pressureOutletFaceCount = 0;
-    for (const auto& fb : disc.faceBCs_)
-        if (fb.type == VelocityBCType::PressureOutlet) ++pressureOutletFaceCount;
-    std::cout << "  [BC] faceVelBCs=" << faceVelBCCount
-              << " dirichlet U=" << dirichletCount[0] << " V=" << dirichletCount[1];
-    if constexpr (Dim == 3) std::cout << " W=" << dirichletCount[2];
-    std::cout << " pressureNeumann cells=" << neumannCount
-              << " faces=" << neumannFaceCount
-              << " pressureOutlet cells=" << disc.pressureOutletCells_.size()
-              << " faces=" << pressureOutletFaceCount << "\n";
 }
 
 template class BoundaryConditions<2>;

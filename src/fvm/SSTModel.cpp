@@ -379,9 +379,6 @@ template<std::size_t Dim>
 Field<Dim>& SSTModel<Dim>::nut() { return nut_; }
 
 template<std::size_t Dim>
-const Field<Dim>& SSTModel<Dim>::wallDistance() const { return wallDist_; }
-
-template<std::size_t Dim>
 Field<Dim>& SSTModel<Dim>::k() { return k_; }
 
 template<std::size_t Dim>
