@@ -87,7 +87,7 @@ void assembleDiffusion(const Mesh<Dim>& mesh,
                 triplets.emplace_back(P, N, -coeff);
             }
             diagSum[P] += coeff;
-            if (hasGrad) b(P) -= correction;
+            if (hasGrad) b(P) += correction;
         }
 
         if (!(hasMask && dirichletMask[N])) {
@@ -97,7 +97,7 @@ void assembleDiffusion(const Mesh<Dim>& mesh,
                 triplets.emplace_back(N, P, -coeff);
             }
             diagSum[N] += coeff;
-            if (hasGrad) b(N) += correction;
+            if (hasGrad) b(N) -= correction;
         }
     }
 

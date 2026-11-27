@@ -34,6 +34,11 @@ fvm::Mesh<3> uniform3D(int n, double L = 1.0);
 // which is what separates a correct interpolation from a 0.5 average).
 fvm::Mesh<2> triangles2D();
 
+// n x n quadrilaterals on [0, 1]^2, each split into two triangles. Interior
+// vertices are displaced by at most `distortion` cell widths, giving a mesh
+// family with controllable non-orthogonality for convergence studies.
+fvm::Mesh<2> skewed2D(int n, double distortion = 0.2);
+
 // ---------------------------------------------------------------------------
 // Analytic field fillers
 // ---------------------------------------------------------------------------

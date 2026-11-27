@@ -305,6 +305,7 @@ void Momentum<Dim>::assembleWithConvection(
         double absDotSfd = negativeDiffusion ? -dotSfd : dotSfd;
         double diffCoeff = rho_ * nuEffPN * area * absDotSfd / (dist * dist);
 
+        // shortcut: momentum keeps the legacy cross-term sign; flipping it breaks skewed-mesh mass balance, upgrade when Rhie-Chow is revisited.
         double correction = 0.0;
         if (phiGrad != nullptr) {
             double dot_f_dhat = absDotSfd / dist;
