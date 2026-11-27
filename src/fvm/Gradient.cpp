@@ -20,10 +20,6 @@ template<std::size_t Dim>
 double Gradient<Dim>::cellValue_(std::size_t cell, const Field<Dim>& phi,
                                  const std::vector<char>& dirichletMask,
                                  const std::vector<double>& dirichletValues) const {
-    // A prescribed value is a CELL value: it replaces the value of the cell it
-    // belongs to. It is never used as the value at a face. The value buffer is
-    // checked independently of the mask: callers may pass a mask that is
-    // longer than the value list, and a masked index must never read past it.
     if (!dirichletMask.empty() && cell < dirichletMask.size() && dirichletMask[cell] &&
         cell < dirichletValues.size())
         return dirichletValues[cell];
@@ -58,9 +54,6 @@ void Gradient<Dim>::limitGradient_(const Field<Dim>& phi,
                                    std::array<Field<Dim>, Dim>& grad,
                                    const std::vector<char>& dirichletMask,
                                    const std::vector<double>& dirichletValues) const {
-    // Venkatakrishnan slope limiter (cell-wide aggregation): the per-cell alpha
-    // is the minimum over the cell's faces, so scaling the whole gradient by it
-    // keeps every face reconstruction inside the local bound set.
     SlopeLimiter<Dim> limiter(mesh_);
     limiter.configure(limiterConfig_);  // the solver-armed variant
     const std::vector<char>* mask =
@@ -75,10 +68,6 @@ void Gradient<Dim>::limitGradient_(const Field<Dim>& phi,
         for (std::size_t d = 0; d < Dim; ++d) grad[d][P] *= alpha;
     }
 }
-
-// ---------------------------------------------------------------------------
-// Green-Gauss
-// ---------------------------------------------------------------------------
 
 template<std::size_t Dim>
 void Gradient<Dim>::accumulateGreenGauss_(const std::vector<double>& phiFace,
@@ -124,16 +113,8 @@ void Gradient<Dim>::computeGreenGaussCellBased_(const Field<Dim>& phi,
         const std::size_t P = ownerPtr[f];
         const std::size_t N = neighborPtr[f];
         if (N == std::size_t(-1)) {
-            // A wall: the face belongs to the cell that owns it, so the face
-            // value is that cell's value - the prescribed one for a cell with a
-            // prescribed value, the cell value itself otherwise (a
-            // zero-gradient wall).
             phiFace[f] = cellValue_(P, phi, dirichletMask, dirichletValues);
         } else {
-            // The exact linear interpolation between the two cell centres: the
-            // mesh's faceWeight is the parameter of the face centre on the
-            // owner->neighbour segment. A plain 0.5 average is only correct on
-            // a uniform grid and drops to first order on a skewed mesh.
             phiFace[f] = faceValueFromCentres(cellValue_(P, phi, dirichletMask, dirichletValues),
                                               cellValue_(N, phi, dirichletMask, dirichletValues),
                                               mesh_.faceWeight(f));
@@ -155,7 +136,6 @@ void Gradient<Dim>::computeGreenGaussNodeBased_(const Field<Dim>& phi,
     std::vector<double> phiFace(nF, 0.0);
 
     if (mesh_.isUnstructured()) {
-        // The nodal values: the average of the cells around each node.
         const auto& verts = mesh_.vertices();
         std::vector<double> nodeVal(verts.size(), 0.0);
         std::vector<int> nodeCount(verts.size(), 0);
@@ -184,10 +164,6 @@ void Gradient<Dim>::computeGreenGaussNodeBased_(const Field<Dim>& phi,
                                     : cellValue_(ownerPtr[f], phi, dirichletMask, dirichletValues);
         }
     } else {
-        // A structured mesh carries the same information in its grid: the nodes
-        // are the grid points. They are reconstructed here instead of reading
-        // the vertex arrays of the mesh, which a structured mesh does not have
-        // (reading them was an out-of-bounds access).
         const auto& dims = mesh_.dims();
         std::array<std::size_t, Dim> nodeDim{};
         std::size_t nNodes = 1;
@@ -201,8 +177,6 @@ void Gradient<Dim>::computeGreenGaussNodeBased_(const Field<Dim>& phi,
             return idx;
         };
 
-        // The nodal values: the average of the cells around each node. The cell
-        // (i, j) owns the corners (i|i+1, j|j+1).
         std::vector<double> nodeVal(nNodes, 0.0);
         std::vector<int> nodeCount(nNodes, 0);
         for (std::size_t c = 0; c < n; ++c) {
@@ -223,19 +197,14 @@ void Gradient<Dim>::computeGreenGaussNodeBased_(const Field<Dim>& phi,
         for (std::size_t f = 0; f < nF; ++f) {
             const std::size_t P = ownerPtr[f];
             const double* fn = mesh_.faceNormalPtr(f);
-            // The face's direction: the dominant component of its normal.
             std::size_t d = 0;
             for (std::size_t dd = 1; dd < Dim; ++dd)
                 if (std::abs(fn[dd]) > std::abs(fn[d])) d = dd;
             const auto cc = mesh_.cellCoords(P);
-            // The face sits at the owner's high side when the normal points
-            // along the axis and at its low side otherwise; the transverse
-            // coordinates are the owner's.
             std::array<std::size_t, Dim> g{};
             g[d] = cc[d] + (fn[d] > 0.0 ? std::size_t(1) : std::size_t(0));
             for (std::size_t dd = 0; dd < Dim; ++dd)
                 if (dd != d) g[dd] = cc[dd];
-            // The face spans the transverse directions.
             double sum = 0.0;
             int cnt = 0;
             const std::size_t nTrans = Dim - 1;
@@ -258,10 +227,6 @@ void Gradient<Dim>::computeGreenGaussNodeBased_(const Field<Dim>& phi,
     accumulateGreenGauss_(phiFace, grad);
 }
 
-// ---------------------------------------------------------------------------
-// Least squares
-// ---------------------------------------------------------------------------
-
 template<std::size_t Dim>
 void Gradient<Dim>::buildNormalMatrix_() const {
     const std::size_t n = mesh_.nCells();
@@ -269,10 +234,6 @@ void Gradient<Dim>::buildNormalMatrix_() const {
     M_all_.assign(n, Eigen::Matrix<double, Dim, Dim>::Zero());
     stencil_.assign(n, {});
 
-    // Interior neighbours only. Boundary faces are not part of the fit: a
-    // prescribed value is a CELL value, and a wall face has no known face
-    // value, so adding it as a mirror ghost with zero difference would halve
-    // the one-sided gradient of every wall cell.
     std::vector<std::vector<std::size_t>> immediate(n);
     const std::size_t* ownerPtr = mesh_.ownerPtr();
     const std::size_t* neighborPtr = mesh_.neighborPtr();
@@ -304,12 +265,6 @@ void Gradient<Dim>::buildNormalMatrix_() const {
     for (std::size_t P = 0; P < n; ++P) {
         for (std::size_t N : immediate[P]) addEntry(P, N);
         if (fullRank(P)) continue;
-        // Only a cell whose interior neighbours cannot span Dim directions
-        // needs boundary information: a corner/edge tet with one or two
-        // interior neighbours. Add the wall faces as mirrored ghost cells with
-        // a zero value difference (zero-normal-gradient constraint). A
-        // structured wall cell already has full rank and keeps its one-sided
-        // interior fit, so its prescribed-cell gradient is not diluted.
         for (std::size_t f = 0; f < nF; ++f) {
             if (ownerPtr[f] != P || neighborPtr[f] != std::size_t(-1)) continue;
             const double* xP = mesh_.cellCenterPtr(P);
@@ -325,8 +280,6 @@ void Gradient<Dim>::buildNormalMatrix_() const {
         }
     }
 
-    // Rank-truncated pseudo-inverse of each normal matrix. With the guarded
-    // ghost constraints above this only affects truly isolated cells.
     Mpinv_all_.assign(n, Eigen::Matrix<double, Dim, Dim>::Zero());
     for (std::size_t P = 0; P < n; ++P) {
         Eigen::CompleteOrthogonalDecomposition<Eigen::Matrix<double, Dim, Dim>> cod(
@@ -345,9 +298,6 @@ void Gradient<Dim>::computeLeastSquares_(const Field<Dim>& phi,
                                           const std::vector<double>& dirichletValues) const {
     const std::size_t n = mesh_.nCells();
 
-    // The normal-equation matrix depends only on the cell-centre geometry, so it
-    // is built once per Gradient; only the phi-dependent right-hand side is
-    // refilled on each call.
     if (!normalMatrixBuilt_ || M_all_.size() != n) buildNormalMatrix_();
     if (rhs_all_.size() != n) rhs_all_.assign(n, Eigen::Matrix<double, Dim, 1>::Zero());
     else for (auto& r : rhs_all_) r.setZero();
@@ -360,8 +310,6 @@ void Gradient<Dim>::computeLeastSquares_(const Field<Dim>& phi,
         return phiPtr[c];
     };
 
-    // The right-hand side mirrors the stencil built above: one equation per
-    // neighbour, (grad phi) . d = phi_neighbour - phi_P.
     for (std::size_t P = 0; P < n; ++P) {
         auto& rp = rhs_all[P];
         for (const auto& e : stencil_[P]) {

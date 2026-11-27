@@ -34,8 +34,7 @@ void CFDSolver<Dim>::applyStoppingPolicy_() {
     if (resolved) {
         config_.stoppingPolicy = *resolved;
     } else {
-        // Invalid configuration (e.g. steady residual mode with no active gate
-        // and no fixed budget): refuse to run by setting a zero iteration limit.
+        // Invalid policy -> zero iteration limit to refuse the run.
         config_.stoppingPolicy = cfd::ResolvedStoppingPolicy{};
     }
 }
@@ -51,8 +50,7 @@ void CFDSolver<Dim>::applyPressureSolverConfig_() {
     typename PressureCorrection<Dim>::Config pcCfg;
     pcCfg.useAMGPreconditioner = config_.pressureUseAMGPreconditioner;
     pcCfg.pressureAmg = config_.pressureAmg;
-    // CaseSettings uses 0 for "auto"; PressureCorrection reads 0 as "pin cell
-    // 0", so translate it the same way solver_config_bridge does.
+    // CaseSettings 0 means auto; PressureCorrection 0 means pin cell 0.
     pcCfg.pressureRefCell = config_.pressureRefCell == 0 ? SIZE_MAX : config_.pressureRefCell;
     pressureCorrection_.setConfig(pcCfg);
     pressureCorrection_.setPressureGradient(pressureGradientCalc_.get());
@@ -118,9 +116,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
     failure_ = Failure::None;
     const double alphaP = isPiso_() ? 1.0 : config_.alphaP;
     headerCounter_ = 0;
-    // Cleared at the start of every run; only the checkpoint load below may
-    // set it again. Leaving it set from a previous run made solveTransient()
-    // re-read a checkpoint that no longer described this run.
+    // Reset every run; a stale flag re-reads a checkpoint for the wrong run.
     restarting_ = false;
 
     updateMaxInletSpeed_();
@@ -133,13 +129,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
 
     gradientCalc_ = std::make_unique<Gradient<Dim>>(mesh_);
     gradientCalc_->setScheme(config_.gradientScheme);
-    // Arm the user-configured slope limiter on the gradient operators; the
-    // boundness is a property of the scheme, not of the dimension or of the
-    // structured/unstructured topology, so it applies to every Dim.
     gradientCalc_->setLimitGradients(true);
-    // Arm the user-configured slope limiter, so the FVM limiter selected in
-    // the UI (MinMod / Venkatakrishnan / Cubic) is the one applied - not the
-    // hardcoded default.
     gradientCalc_->setLimiter(fvm::SlopeLimiterConfig{
         static_cast<fvm::LimiterKind>(config_.limiterKind),
         static_cast<fvm::LimiterAggregation>(config_.limiterAggregation),
@@ -148,8 +138,6 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
         config_.cubicTransition});
     for (auto& g : pressureGrad_) g = Field<Dim>(mesh_, 0.0);
 
-    // The compiled boundary view is built on first use below, before the
-    // turbulence model; its k/omega masks come from the real per-face BCs.
 
     if (config_.turbulence) {
         typename SSTModel<Dim>::Config sstCfg;
@@ -171,15 +159,12 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
         if (!turbulence_) {
             turbulence_ = std::make_unique<SSTModel<Dim>>(mesh_, sstCfg);
         } else {
-            // Reuse the instance created by enableTurbulence(), so any pointer
-            // the caller cached stays valid for the whole run.
+            // Reuse the instance so cached turbulence() pointers stay valid.
             turbulence_->setConfig(sstCfg);
         }
         turbulence_->initialize(nu_ * rho_, rho_, maxInletSpeed_);
         turbulence_->setBoundaryConditions(bcDiscretization().faceBCs());
         for (const auto& it : config_.inletTurbulence) {
-            // Prefer direct face indices (face-index-based inlet BCs). Fall
-            // back to patch-name lookup for legacy patch-based configuration.
             if (!it.faces.empty()) {
                 turbulence_->setInletTurbulence(it.faces, it.k, it.omega);
                 continue;
@@ -194,9 +179,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
         }
     }
 
-    // Checkpoint load. It MUST run after the turbulence model exists, or a
-    // steady restart silently drops k/omega/nut and reseeds them from
-    // kInf/omegaInf.
+    // Must follow turbulence construction or restart drops k/omega/nut.
     if (!config_.checkpoint.restartFrom.empty()) {
         std::size_t savedIter = 0;
         double savedCont = 0.0, savedMom = 0.0;
@@ -230,9 +213,6 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
         startIteration_ = 0;
     }
 
-    // Apply a queued restart payload. This must happen HERE, after
-    // turbulence_ has been constructed: restoring k/omega/nut before that
-    // point would let initialize() overwrite them with kInf/omegaInf.
     if (restartState_) {
         const RestartState& rs = *restartState_;
         const std::size_t n = mesh_.nCells();
@@ -254,10 +234,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             const std::size_t mo = std::min(n, rs.omega.size());
             for (std::size_t i = 0; i < mk; ++i) turbulence_->k()[i] = rs.k[i];
             for (std::size_t i = 0; i < mo; ++i) turbulence_->omega()[i] = rs.omega[i];
-            // A snapshot may predate the current bounds (or be corrupt). Clamp
-            // the interior and re-derive nut from k/omega: a restored nut that
-            // disagrees with them would make the first momentum solve
-            // inconsistent with the turbulence equations.
+            // Clamp restored fields so nut agrees with k/omega before the first solve.
             turbulence_->clampFields();
         }
         if (rs.hasTransient) {
@@ -285,11 +262,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
         }
         restartState_.reset();
     } else {
-        // No queued restart payload: this solver object starts a fresh run.
-        // Without this reset a second solve()/solveTransient() call on the same
-        // object would inherit the previous run's clock and BDF2 history.
-        // Transient time/BDF2 state lives on TransientDriver and is reset
-        // there (TransientDriver::run).
+        // Reset fresh-run state; otherwise a second solve() inherits old BDF2 history.
         timeStep_ = 0;
         hasRestoredTransientState_ = false;
         hasVelocityHistory_ = false;
@@ -312,9 +285,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
 template<std::size_t Dim>
 double CFDSolver<Dim>::momentumResidual_(std::size_t d) const {
     if (d >= Dim) return 0.0;
-    // Use the per-direction snapshot. momA_/momB_ are shared across
-    // components and hold only the LAST component's system, so using them
-    // here scores the u field against the v operator.
+    // Use per-direction snapshots; momA_/momB_ hold only the last component.
     const SparseMatrix& A = momAsnap_[d];
     const Eigen::VectorXd& b = momBsnap_[d];
     const Eigen::Index n = A.rows();
@@ -336,9 +307,7 @@ void CFDSolver<Dim>::computeProvisionalFaceFlux_(const VectorField<Dim>* velocit
     const auto& bc = bcDiscretization();
     const std::size_t nF = mesh_.nFaces();
     if (faceVolFlux_.size() != nF) faceVolFlux_.assign(nF, 0.0);
-    // The pressure mask is only populated once PressureCorrection::solve() has
-    // run. Until then there is no Rhie-Chow term (the first predictor also has
-    // p = 0), so skip it instead of indexing an empty vector.
+    // Skip Rhie-Chow until the mask is populated by the first solve.
     const bool rhieChowActive = pressureCorrection_.pressureMask().size() == mesh_.nCells();
     for (std::size_t f = 0; f < nF; ++f) {
         const std::size_t P = mesh_.owner(f);
@@ -356,11 +325,6 @@ void CFDSolver<Dim>::computeProvisionalFaceFlux_(const VectorField<Dim>* velocit
             }
             faceVolFlux_[f] = un * area;
         } else {
-            // Boundary: use the same policy as the momentum assembly. A face
-            // with a BC entry uses boundaryFaceState (NoSlip -> 0); a face
-            // without one uses the owner value. The outlet pressure term is a
-            // pressure-correction boundary term and is added separately by
-            // PressureCorrection::solve and the continuity residual.
             const bool hasFaceEntry = f < bc.faceBCs().size();
             double un = 0.0;
             if (hasFaceEntry) {
@@ -394,16 +358,12 @@ void CFDSolver<Dim>::computeFaceBasedPressureGradient_(
         const double area = mesh_.faceArea(f);
         double pFace;
         if (N == kNoNeighbor) {
-            // Only a pressure outlet has a face value; other boundaries are
-            // zero-normal-gradient.
             pFace = (bc.isPressureDirichletFace(f) && f < bc.faceBCs().size())
                         ? bc.faceBCs()[f].pressureValue : pPtr[P];
             for (std::size_t d = 0; d < Dim; ++d)
                 grad[d][P] += area * fn[d] * pFace / vol[P];
             continue;
         }
-        // a_P ~ 1/dCoeff: the a_P-weighted face pressure is
-        // p_f = (d_N p_P + d_P p_N) / (d_P + d_N).
         double dP = 0.0, dN = 0.0;
         for (std::size_t d = 0; d < Dim; ++d) {
             dP += dCoeff_[d][P] * fn[d] * fn[d];
@@ -421,10 +381,6 @@ void CFDSolver<Dim>::computeFaceBasedPressureGradient_(
 
 template<std::size_t Dim>
 void CFDSolver<Dim>::correctFaceFluxWithPressure_(const Field<Dim>& pPrime) {
-    // Correct the stored face flux with the same compact coefficient the
-    // pressure equation used. The skew part of the correction lives in the
-    // a_P-weighted face gradient used by momentum and by the cell velocity
-    // update, so cell and face fluxes agree on skew meshes.
     const std::size_t* ownerPtr = mesh_.ownerPtr();
     const std::size_t* neighborPtr = mesh_.neighborPtr();
     for (std::size_t f = 0; f < mesh_.nFaces(); ++f) {
@@ -466,11 +422,7 @@ void CFDSolver<Dim>::capturePredictedContinuity_() {
 
 template<std::size_t Dim>
 void CFDSolver<Dim>::updateResiduals_() {
-    // Post-correction continuity: the velocity is u = u* - d grad p', so the
-    // Rhie-Chow conversion must use p' and grad p' (not the pre-correction
-    // pressure) for the residual to equal div(u*) + A p' = 0 exactly. This is
-    // the whole point of the compact SPD operator: the continuity the solver
-    // minimizes is the continuity this residual reports.
+    // Use p' and grad p' so the residual matches the operator the solver minimizes.
     ResidualResult resid = computeResiduals(mesh_, boundVelocity(), velocityOld_, diag_,
                                             divBuffer_, bcDiscretization().dirichletMask(), bcDiscretization().dirichletVals(),
                                             &bcDiscretization().faceBCs(),
@@ -478,10 +430,6 @@ void CFDSolver<Dim>::updateResiduals_() {
                                             useProvisionalFlux_ ? &faceVolFlux_ : nullptr,
                                             static_cast<const Field<Dim>*>(nullptr));
     lastContResidPost_ = resid.continuity;
-    // Steady reports the predictor imbalance (the value the pressure correction
-    // is about to reduce). PISO reports the imbalance of the corrector that
-    // just ran, so the reduction test and the residual monitor both see the
-    // value that correction was built on.
     lastContResidRaw_ = isPiso_() ? lastPisoPreCorrectorResidual_
                                   : predictedContinuity_;
 
@@ -533,9 +481,6 @@ void CFDSolver<Dim>::updateResiduals_() {
     lastMomChangeV_ = resid.momV;
     if constexpr (Dim == 3) lastMomChangeW_ = resid.momW;
 
-    // A non-finite turbulence residual means the k/omega solve produced
-    // garbage. Treat it like a diverged flow residual instead of letting the
-    // run continue with NaN fields.
     if (turbulence_) {
         const double rawK = turbulence_->finalKResid();
         const double rawO = turbulence_->finalOmegaResid();
@@ -578,10 +523,7 @@ template<std::size_t Dim>
 bool CFDSolver<Dim>::checkConvergence_(std::size_t iter, bool checkTolerance,
                                      bool checkCancel) {
     (void)iter; // kept for call-site symmetry; the failure carries no iteration
-    // Any check that already declared a hard failure ends the run on this
-    // iteration: without this, a breakdown detected during the iteration
-    // (e.g. a non-finite linear solve) was only reported when some other
-    // condition happened to stop the loop.
+    // An in-iteration breakdown must end this iteration, not wait for another gate.
     if (aborted_) return true;
     if (std::isnan(lastContResid_) || std::isinf(lastContResid_)) {
         fail_(Failure::NonFiniteContinuity);
@@ -596,11 +538,6 @@ bool CFDSolver<Dim>::checkConvergence_(std::size_t iter, bool checkTolerance,
     }
         if (checkTolerance && config_.stoppingPolicy.steady.residualGateEnabled &&
             convergenceMonitor_) {
-        // Per-equation residuals must each be below their own tolerance for
-        // `convergenceHoldIterations` consecutive iterations. A single lucky
-        // iteration is not a steady state. Momentum W is only consulted in 3D,
-        // k/omega only when turbulence exists; the policy already filtered
-        // those out, so we pass nullopt for the absent ones.
         std::optional<double> momW, kResid, omegaResid;
         if constexpr (Dim == 3) momW = lastMomResidW_;
         if (turbulence_) {
@@ -625,11 +562,7 @@ void CFDSolver<Dim>::performIteration_(VectorField<Dim>& velocity, Field<Dim>& p
 
     auto tMomentum = std::chrono::steady_clock::now();
     computeFaceBasedPressureGradient_(boundPressure(), pressureGrad_);
-    // The provisional flux must be built BEFORE the momentum predictor, so the
-    // convection uses the pure velocity flux. computeProvisionalFaceFlux_() adds
-    // the Rhie-Chow pressure term to faceVolFlux_, so passing it into the
-    // assembly would couple pressure into the momentum operator beyond the
-    // explicit -Omega*(dp/dx) source -- a mass/momentum inconsistency.
+    // Build flux before the predictor: it adds Rhie-Chow, which would couple p into momentum.
     computeProvisionalFaceFlux_();
     useProvisionalFlux_ = true;
     const std::vector<double>* provisionalFlux = &faceVolFlux_;
@@ -637,8 +570,7 @@ void CFDSolver<Dim>::performIteration_(VectorField<Dim>& velocity, Field<Dim>& p
         solveMomentumComponent_(d, uStar_, velocityOld_, pressureGrad_, provisionalFlux);
     steadyMomentumSeconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tMomentum).count();
 
-    // Rebuild the flux from the fresh predictor: the correction RHS must see
-    // div(u*), not div(u_{k-1}). Identical on orthogonal meshes, O(1) on skew.
+    // RHS must see div(u*); equal on orthogonal meshes, O(1) on skew.
     computeProvisionalFaceFlux_(&uStar_);
 
     auto tPred = std::chrono::steady_clock::now();
@@ -649,8 +581,6 @@ void CFDSolver<Dim>::performIteration_(VectorField<Dim>& velocity, Field<Dim>& p
     if (nCorr < 1) nCorr = 1;
     for (int corr = 0; corr < nCorr; ++corr) {
         if (corr > 0 && useProvisionalFlux_) {
-            // Skewness/neighbour corrector: refresh the face flux from
-            // the corrected velocity and the a_P-weighted pressure gradient.
             computeFaceBasedPressureGradient_(boundPressure(), pressureGrad_);
             computeProvisionalFaceFlux_();
         }
@@ -752,9 +682,6 @@ void CFDSolver<Dim>::printFinalStats_(bool isTransient) const {
         maxU = std::max(maxU, std::abs((boundVelocity())[0][i]));
         maxV = std::max(maxV, std::abs((boundVelocity())[1][i]));
     }
-    // The verdict comes first: "max|u|" alone says nothing about whether the
-    // run met its stop criterion. Report the graded quantities (scaled, same as
-    // the iteration table) next to the un-normalized values.
     std::cerr << "  [final] status: " << statusText()
               << "  (iterations=" << lastIterations_
               << ", continuity=" << lastContResid_
@@ -848,9 +775,6 @@ template<std::size_t Dim>
 void CFDSolver<Dim>::fail_(Failure reason) {
     if (failure_ == Failure::None) {
         failure_ = reason;
-        // One line per run, at the point the numerics actually broke: the
-        // individual check sites used to print their own warnings, so the same
-        // failure could be reported twice with different wording.
         std::cerr << "  WARNING: " << failureText() << ", aborting\n";
     }
     aborted_ = true;
@@ -887,9 +811,7 @@ template<std::size_t Dim>
 void CFDSolver<Dim>::applyPressureCorrection_(VectorField<Dim>& uStar, double alphaP,
                                            bool applyLimiter, bool capturePreCorrector,
                                            const std::vector<double>* faceVolFlux) {
-    // PISO measures the continuity imbalance on u~ BEFORE the pressure solve
-    // (the residual-reduction test). The post-correction value is ~0 by
-    // construction and cannot drive that test.
+    // Pre-correction u~ imbalance drives the test; post is ~0 by construction.
     if (capturePreCorrector) {
         ResidualResult pre = computeResiduals(
             mesh_, uStar, velocityOld_, diag_, divBuffer_,
@@ -907,14 +829,10 @@ void CFDSolver<Dim>::applyPressureCorrection_(VectorField<Dim>& uStar, double al
                               bcDiscretization(), faceVolFlux, cancelFlag());
     if (pressureCorrection_.lastSolveProducedNonFinite())
         fail_(Failure::PressureSolveFailed);
-    // The p' limiter is on for the steady and transient paths and off for
-    // the PISO correctors: scaling p' would silently impose alphaP < 1 and
-    // break the continuity the corrector just enforced.
+    // No limiter in PISO correctors: scaling p' imposes alphaP<1 and breaks continuity.
     if (applyLimiter) limitPressureCorrection_(pPrime_);
     pressureBeforeCorrection_ = boundPressure();
     pressureGradBefore_ = pressureCorrection_.pressureGradient();
-    // The face flux is corrected with the same a_P-weighted
-    // face pressure gradient used in momentum and in the cell-velocity update.
     correctFaceFluxWithPressure_(pPrime_);
     computeFaceBasedPressureGradient_(pPrime_, dpdx_);
     correctVelocity(mesh_, uStar, pPrime_, dCoeff_,
@@ -930,12 +848,7 @@ void CFDSolver<Dim>::applyPressureCorrection_(VectorField<Dim>& uStar, double al
         (boundPressure())[i] += alphaP * pPrime_[i];
     }
 
-    // Pressure-outlet owner cells are regular unknowns: the pressure correction
-    // equation already enforces p' = 0 at the outlet face via the outlet-ring
-    // diagonal (PressureCorrection.cpp), and the owner cell pressure evolves
-    // naturally through P += alphaP * p'. Overwriting the outlet cell pressure
-    // with the boundary value would discard the correction and corrupt mass
-    // conservation at the outlet.
+    // Outlet owners are unknowns; overwriting them would discard the correction.
 }
 
 template<std::size_t Dim>
@@ -952,10 +865,7 @@ bool CFDSolver<Dim>::limitPressureCorrection_(Field<Dim>& pPrime) {
         config_.pressureCorrectionLimit * rho_ * maxInletSpeed_ * maxInletSpeed_;
     if (!(maxPP > pLimit) || !(pLimit > minDivisor)) return false;
 
-    // Scale EVERY cell, not just the interior ones. p' is Dirichlet-zero on
-    // masked cells (walls / outlets) so they are unaffected by the factor, and
-    // a partial scale would introduce a jump between a wall cell and its
-    // interior neighbours that the Poisson operator never saw.
+    // Scale all cells: a partial scale jumps at wall cells the operator never saw.
     const double scale = pLimit / maxPP;
     #pragma omp parallel for schedule(static)
     for (std::size_t i = 0; i < mesh_.nCells(); ++i) {
@@ -1006,9 +916,6 @@ void CFDSolver<Dim>::solveMomentumComponent_(std::size_t d, VectorField<Dim>& uS
                                            const std::array<Field<Dim>, Dim>& pressureGrad,
                                            const std::vector<double>* faceVolFlux,
                                            const TransientParams<Dim>& tp) {
-    // Assemble in place into the per-component snapshot: the operator pattern
-    // is reused across iterations, and the residual/PISO code reads the same
-    // object instead of a copy.
     SparseMatrix& momA = momAsnap_[d];
     Eigen::VectorXd& momB = momBsnap_[d];
 
@@ -1035,7 +942,6 @@ void CFDSolver<Dim>::solveMomentumComponent_(std::size_t d, VectorField<Dim>& uS
 
     diag_[d] = momDiag_;
 
-    // PISO: no momentum under-relaxation (alphaU=1). PIMPLE/SIMPLE use config.alphaU.
     const double alphaU = tp.hasTime ? (isPiso_() ? 1.0 : config_.alphaU) : config_.alphaU;
     momentum_.computeDCoeffAndRelax(momA, momB, bcDiscretization().dirichletMask(d),
                                     velocityOld[d], alphaU,
@@ -1063,9 +969,7 @@ void CFDSolver<Dim>::solveMomentumComponent_(std::size_t d, VectorField<Dim>& uS
 
 template<std::size_t Dim>
 void CFDSolver<Dim>::updateMaxInletSpeed_() {
-    // Must be re-evaluated whenever BCs change. Includes moving walls so a
-    // lid-driven cavity does not fall back to an arbitrary 1.0 (which the
-    // velocity clamp could then use to override the lid velocity itself).
+    // Include moving walls so the clamp cannot override the lid speed.
     maxInletSpeed_ = bc_.maxPrescribedSpeed(1.0);
     if (maxInletSpeed_ < minDivisor) maxInletSpeed_ = 1.0;
 }
@@ -1075,11 +979,6 @@ void CFDSolver<Dim>::printIterationRow_(bool isTransient, int iter, double time,
     if (headerCounter_ % 25 == 0) printHeader_(isTransient);
     ++headerCounter_;
 
-    // Steady-only: the per-equation AMG diagnosis. Transient rows carry the
-    // time/dt columns and are printed by the driver loop; the diagnosis
-    // lives here.
-    // Diagnosis is a one-time summary; the per-iteration row already reports
-    // the residuals every step.
     const auto verbosity = cfd::AmgSettings::Verbosity::Diagnosis;
     if (!isTransient && !amgDiagnosisPrinted_ &&
         (config_.momentumAmg.verbosity == verbosity || config_.pressureAmg.verbosity == verbosity)) {
@@ -1119,7 +1018,6 @@ void CFDSolver<Dim>::printIterationRow_(bool isTransient, int iter, double time,
         std::chrono::steady_clock::now() - m_iterStart).count();
     std::ostringstream line;
     line << std::setw(wIter) << iter;
-    // Transient rows: step, then time and dt right after the step number.
     if (isTransient)
         line << std::setw(wTime) << time << std::setw(wTime) << dt;
     line << std::scientific << std::setprecision(4)
@@ -1129,14 +1027,11 @@ void CFDSolver<Dim>::printIterationRow_(bool isTransient, int iter, double time,
     if constexpr (Dim == 3) line << std::setw(wRes) << lastMomChangeW_;
     if (turbulence_) line << std::setw(wRes) << lastKResid_
                            << std::setw(wRes) << lastOmegaResid_;
-    // Resident-set size, steady only (time/iter below).
     if (config_.printResidentSet && !isTransient)
         line << std::fixed << std::setprecision(1) << std::setw(wRes) << residentSetMiB();
-    // Time stays last so it never splits the residual columns. Steady-only.
     if (config_.printIterationTime && !isTransient)
         line << std::fixed << std::setprecision(4) << std::setw(wTime) << iterTime;
     std::cout << line.str() << std::endl;
-    // One reverse-flow line per printed solver row, steady or transient.
     const std::size_t reverseFlow = pressureCorrection_.lastReverseFlowFaces();
     if (reverseFlow > 0) {
         std::cerr << "  WARNING: " << reverseFlow

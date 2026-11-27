@@ -11,18 +11,13 @@ namespace fvm {
 
 namespace {
 
-// Numeric guard on the cross-diffusion source. This is not a boundary value:
-// it only stops a single bad cell from poisoning the whole field.
 constexpr double crossDiffusionLimit = 1e3;
 
 inline double clampPositive(double v, double lo) {
     return (v > lo) ? v : lo;
 }
 
-// SparseMatrix is Eigen::SparseMatrix<double>, i.e. column-major. Iterating
-// InnerIterator(A, i) walks column i, not row i, so that idiom cannot be used
-// to find the diagonal of cell i. Locate it with the raw compressed storage:
-// scan column i for the inner index equal to i. A must be compressed.
+// ColMajor: scan column i's inner indices for the diagonal (i,i); A must be compressed.
 inline double* diagonalPtr(SparseMatrix& A, std::size_t i) {
     const auto outer = A.outerIndexPtr();
     const auto inner = A.innerIndexPtr();
@@ -69,9 +64,6 @@ void SSTModel<Dim>::initialize(double mu, double rho, double U_ref) {
     const double nu = (rho_ > 1e-30) ? mu_ / rho_ : mu_;
     const double nutCap = config_.nutMaxFactor * nu;
 
-    // Physics-based initialization
-    //   k = 1.5 * (I * U_ref)^2   where I = 5% turbulence intensity
-    //   Ãâ€° = k / ÃŽÂ½_T               where ÃŽÂ½_T = (ÃŽÂ¼_T/ÃŽÂ¼) * ÃŽÂ½, ÃŽÂ¼_T/ÃŽÂ¼ = 100
     constexpr double I = 0.05;       // 5% turbulence intensity
     constexpr double muT_mu = 100.0; // turbulent viscosity ratio
     const double U = std::max(std::abs(U_ref), 1e-12);
@@ -97,8 +89,6 @@ template<std::size_t Dim>
 VelocityBCType SSTModel<Dim>::faceBCType_(
     const std::vector<FaceVelocityBC>& faceBCs, std::size_t f) const {
     if (f < faceBCs.size()) return faceBCs[f].type;
-    // No face entry: the momentum discretization falls back to a no-slip wall
-    // on every boundary face it cannot classify, so mirror that here.
     return VelocityBCType::NoSlip;
 }
 
@@ -109,10 +99,6 @@ void SSTModel<Dim>::computeWallDistance(
     const double far = std::numeric_limits<double>::max();
     for (std::size_t i = 0; i < n; ++i) wallDist_[i] = far;
 
-    // Seed only from wall faces. Seeding from every boundary face (the old
-    // behaviour) made outlets and inlets look like walls, so omega received a
-    // wall value in the wrong cells and the blending functions were wrong
-    // across the whole domain.
     std::size_t wallFaceCount = 0;
     for (std::size_t f = 0; f < mesh_.nFaces(); ++f) {
         if (mesh_.neighbor(f) != std::size_t(-1)) continue;
@@ -131,8 +117,6 @@ void SSTModel<Dim>::computeWallDistance(
     }
 
     if (wallFaceCount == 0) {
-        // No wall anywhere: keep the distance finite instead of a huge value
-        // that would drive every wall term to zero silently.
         for (std::size_t i = 0; i < n; ++i) wallDist_[i] = 0.0;
         maxWallDistance_ = 0.0;
         return;
@@ -200,9 +184,7 @@ void SSTModel<Dim>::setBoundaryConditions(
     const double beta1 = config_.constants.beta1;
     maxYPlus_ = 0.0;
 
-    // Map deprecated wallFunction bool to wallTreatment enum.
-    // wallFunction=false => LowRe (resolve sublayer everywhere)
-    // wallFunction=true  => AllYPlus (per-cell switch based on local y+)
+    // Deprecated wallFunction=true => AllYPlus.
     if (config_.wallFunction) {
         config_.wallTreatment = Config::WallTreatment::AllYPlus;
     }
@@ -227,15 +209,10 @@ void SSTModel<Dim>::setBoundaryConditions(
             omegaFixedMask_[cell] = 1;
             const double y1 = std::max(wallDist_[cell], minFaceDist);
             double om = 6.0 * nu / (beta1 * y1 * y1);
-            // This cap is part of the BC construction, not an interior clamp.
-            // It is configurable and applied once, so the prescribed value is
-            // exactly what the solver sees downstream.
             om = std::min(om, config_.omegaMax);
             omegaFixedVals_[cell] = om;
         } else if (isInletType(type)) {
             faceIsInlet_[f] = 1;
-            // A corner cell that also touches a wall keeps the wall condition,
-            // regardless of which face happens to be visited first.
             if (cellIsWall_[cell]) continue;
             kFixedMask_[cell] = 1;
             kFixedVals_[cell] = config_.kInf;
@@ -243,15 +220,13 @@ void SSTModel<Dim>::setBoundaryConditions(
             omegaFixedVals_[cell] = config_.omegaInf;
         } else if (type == VelocityBCType::Outlet ||
                    type == VelocityBCType::PressureOutlet) {
-            // Zero-gradient while the flow leaves; the backflow values are
-            // switched on per iteration when the face actually ingests.
+            // Zero-gradient on outflow; backflow Dirichlet added when the face ingests.
             faceIsOutlet_[f] = 1;
             if (f < faceBCs.size()) {
                 outletBackflowK_[f] = faceBCs[f].backflowK;
                 outletBackflowOmega_[f] = faceBCs[f].backflowOmega;
             }
         }
-        // Symmetry / SlipWall: zero-gradient (natural BC).
     }
 
     kBCMask_ = kFixedMask_;
@@ -267,9 +242,6 @@ void SSTModel<Dim>::setInletTurbulence(const std::vector<std::size_t>& faces,
         if (f >= mesh_.nFaces()) continue;
         const std::size_t cell = mesh_.owner(f);
         if (cell >= kBCMask_.size()) continue;
-        // An explicit inlet patch must not overwrite a wall cell. A cell that
-        // owns both a wall face and an inlet face is rare, but silently
-        // replacing its omega wall value would be a bad trade.
         if (cell < cellIsWall_.size() && cellIsWall_[cell]) continue;
         if (f < faceIsWall_.size() && faceIsWall_[f]) continue;
         kFixedMask_[cell] = 1;
@@ -332,8 +304,6 @@ void SSTModel<Dim>::limitField_(Field<Dim>& phi, double lo, double hi,
     #pragma omp parallel for schedule(static)
     for (std::size_t i = 0; i < n; ++i) {
         if (i < mask.size() && mask[i]) {
-            // Prescribed boundary value: keep it verbatim. A cap must not
-            // silently rewrite an inlet or a wall condition.
             if (i < vals.size()) phi[i] = vals[i];
         } else {
             double v = phi[i];
@@ -348,11 +318,7 @@ void SSTModel<Dim>::solveIteration(const VectorField<Dim>& velocity,
                                    ConvectionScheme scheme) {
     computeStrainRate(velocity);
     updateBackflowBCs_(velocity);
-    // Update per-cell wall BCs before the transport solves so wall-adjacent
-    // cells use low-Re or wall-function conditions according to the current
-    // local y+. This is what makes AllYPlus treatment work: cells with y+
-    // below the threshold use the low-Re wall BC (k=0, omega=6nu/(beta1*y^2)),
-    // cells above it use wall-function BCs.
+    // Per-cell low-Re / wall-function BCs by local y+ before transport solves.
     updateWallBCs_(velocity);
     computeScalarGradients(gradK_, k_, kBCMask_, kBCVals_);
     computeScalarGradients(gradOmega_, omega_, omegaBCMask_, omegaBCVals_);
@@ -362,8 +328,6 @@ void SSTModel<Dim>::solveIteration(const VectorField<Dim>& velocity,
     solveTransport_(velocity, scheme, 0.0, 0.0, TimeScheme::Euler, nullptr, nullptr, false);
     computeEddyViscosity();
     computeWallDiagnostics(velocity);
-    // applyWallFunctions() removed: wall values are set per-cell by
-    // updateWallBCs_() before the solve, not overwritten after it.
 }
 
 template<std::size_t Dim>
@@ -384,8 +348,6 @@ Field<Dim>& SSTModel<Dim>::k() { return k_; }
 template<std::size_t Dim>
 Field<Dim>& SSTModel<Dim>::omega() { return omega_; }
 
-// --- Private method implementations ---
-
 template<std::size_t Dim>
 void SSTModel<Dim>::computeScalarGradients(
     std::array<Field<Dim>, Dim>& out,
@@ -396,7 +358,6 @@ void SSTModel<Dim>::computeScalarGradients(
 
     const std::size_t n = mesh_.nCells();
     const std::size_t nF = mesh_.nFaces();
-    // invVol_ is cached (mesh volumes are immutable for this model).
     const std::size_t* ownerPtr = mesh_.ownerPtr();
     const std::size_t* neighborPtr = mesh_.neighborPtr();
     const double* areaPtr = mesh_.faceAreaPtr();
@@ -414,14 +375,8 @@ void SSTModel<Dim>::computeScalarGradients(
         const std::size_t N = neighborPtr[f];
         double phiFace;
         if (N == std::size_t(-1)) {
-            // Boundary face: use the prescribed value where there is one
-            // instead of the owner cell value (the old behaviour zeroed the
-            // boundary contribution of a Dirichlet wall entirely).
             phiFace = cellValue(P);
         } else {
-            // Exact linear interpolation between the cell centres (shared
-            // helper), limited to the adjacent cell values to avoid
-            // overshoots on stretched meshes.
             phiFace = std::clamp(faceValueFromCentres(cellValue(P), cellValue(N), weightPtr[f]),
                                  std::min(cellValue(P), cellValue(N)),
                                  std::max(cellValue(P), cellValue(N)));
@@ -444,7 +399,6 @@ void SSTModel<Dim>::computeStrainRate(const VectorField<Dim>& velocity) {
 
     S_.assign(0.0);
 
-    // Reuse pre-allocated buffer to avoid O(Dim^2 * n) allocation per iteration
     auto& dUdx = dUdxBuffer_;
     if (!dUdxInitialized_) {
         for (std::size_t i = 0; i < Dim; ++i)
@@ -457,7 +411,6 @@ void SSTModel<Dim>::computeStrainRate(const VectorField<Dim>& velocity) {
                 dUdx[i][j].assign(0.0);
     }
 
-    // invVol_ is cached (mesh volumes are immutable for this model).
     const std::size_t* ownerPtr = mesh_.ownerPtr();
     const std::size_t* neighborPtr = mesh_.neighborPtr();
     const double* areaPtr = mesh_.faceAreaPtr();
@@ -516,13 +469,11 @@ void SSTModel<Dim>::updateWallBCs_(const VectorField<Dim>& velocity) {
     const double Cmu = 0.09;
     const double yPlusCrit = config_.yPlusThreshold;
 
-    // Reset active masks from fixed (wall/inlet) masks.
     kBCMask_ = kFixedMask_;
     kBCVals_ = kFixedVals_;
     omegaBCMask_ = omegaFixedMask_;
     omegaBCVals_ = omegaFixedVals_;
 
-    // Per-cell treatment: default low-Re everywhere.
     std::fill(cellIsHighRe_.begin(), cellIsHighRe_.end(), 0);
     std::fill(cellYPlus_.begin(), cellYPlus_.end(), 0.0);
     maxYPlus_ = 0.0;
@@ -534,9 +485,6 @@ void SSTModel<Dim>::updateWallBCs_(const VectorField<Dim>& velocity) {
         const double y = std::max(wallDist_[P], minFaceDist);
         if (y < 1e-12) continue;
 
-        // Estimate friction velocity from current velocity at the wall-adjacent
-        // cell. Iterative solution of u+ = (1/kappa) ln(y+) + B with the
-        // viscous-sublayer branch u+ = y+ for y+ < 11.225.
         double uMag = 0.0;
         const double* wallVel = faceVelocity_[f].data();
         for (std::size_t d = 0; d < Dim; ++d) {
@@ -563,19 +511,15 @@ void SSTModel<Dim>::updateWallBCs_(const VectorField<Dim>& velocity) {
         cellYPlus_[P] = std::max(cellYPlus_[P], yPlus);
         if (std::isfinite(yPlus)) maxYPlus_ = std::max(maxYPlus_, yPlus);
 
-        // Decide per-cell treatment.
         bool useWallFunction = false;
         if (config_.wallTreatment == Config::WallTreatment::HighRe) {
             useWallFunction = true;
         } else if (config_.wallTreatment == Config::WallTreatment::AllYPlus) {
             useWallFunction = (yPlus >= yPlusCrit);
         }
-        // LowRe: useWallFunction = false (keep low-Re BC).
-
         cellIsHighRe_[P] = useWallFunction ? 1 : 0;
 
         if (useWallFunction) {
-            // Wall-function (high-Re) boundary values.
             double kVal, omegaVal, nutVal;
             if (yPlus < 11.225) {
                 // Fallback to viscous-sublayer values if y+ ended up low.
@@ -592,7 +536,6 @@ void SSTModel<Dim>::updateWallBCs_(const VectorField<Dim>& velocity) {
             omegaBCMask_[P] = 1;
             omegaBCVals_[P] = std::clamp(omegaVal, config_.omegaMin, config_.omegaMax);
         } else {
-            // Low-Re boundary values (resolve viscous sublayer).
             kBCMask_[P] = 1;
             kBCVals_[P] = 0.0;
             omegaBCMask_[P] = 1;
@@ -600,14 +543,11 @@ void SSTModel<Dim>::updateWallBCs_(const VectorField<Dim>& velocity) {
         }
     }
 
-    // Also apply backflow BCs on outlet faces that are ingesting, since
-    // updateBackflowBCs_() was called before this and its masks may have been
-    // reset above. Re-merge: fixed masks win, backflow only where no fixed BC.
+    // Re-merge backflow Dirichlet after wall BC reset; fixed masks win.
     for (std::size_t f = 0; f < mesh_.nFaces(); ++f) {
         if (mesh_.neighbor(f) != std::size_t(-1)) continue;
         if (!faceIsOutlet_[f]) continue;
         const std::size_t P = mesh_.owner(f);
-        // Only add backflow Dirichlet if no wall/inlet condition already set.
         if (kBCMask_[P] && kFixedMask_[P]) continue;
         if (!(outletBackflowK_[f] > 0.0) || !(outletBackflowOmega_[f] > 0.0))
             continue;
@@ -621,9 +561,6 @@ void SSTModel<Dim>::updateWallBCs_(const VectorField<Dim>& velocity) {
 
 template<std::size_t Dim>
 void SSTModel<Dim>::computeWallDiagnostics(const VectorField<Dim>& velocity) {
-    // Per-cell y+ was already computed by updateWallBCs_() before the
-    // transport solves. Read it here for reporting; recompute only if
-    // updateWallBCs_() hasn't run yet (defensive).
     bool needRecompute = true;
     for (std::size_t i = 0; i < cellYPlus_.size(); ++i) {
         if (cellYPlus_[i] > 0.0) { needRecompute = false; break; }
@@ -634,8 +571,6 @@ void SSTModel<Dim>::computeWallDiagnostics(const VectorField<Dim>& velocity) {
     if (!(nu > 0.0)) return;
 
     if (needRecompute) {
-        // Fallback: compute y+ directly using the viscous-sublayer shear
-        // estimate (same as the pre-all-y+ behavior).
         for (std::size_t f = 0; f < mesh_.nFaces(); ++f) {
             if (mesh_.neighbor(f) != std::size_t(-1)) continue;
             if (f >= faceIsWall_.size() || !faceIsWall_[f]) continue;
@@ -660,9 +595,6 @@ void SSTModel<Dim>::computeWallDiagnostics(const VectorField<Dim>& velocity) {
                 maxYPlus_ = std::max(maxYPlus_, cellYPlus_[i]);
         }
     }
-
-    // Removed: global auto-switch from low-Re to wall functions based on
-    // maxYPlus_. All-y+ treatment now decides per-cell in updateWallBCs_().
 }
 
 template<std::size_t Dim>
@@ -687,10 +619,6 @@ void SSTModel<Dim>::computeBlendingFunctions() {
         double CDomega = std::max(
             2.0 * c.sigma_w2 * dotProd / (w + eps), 1e-10);
 
-        // Density-free: the transport equations are kinematic and CDomega is
-        // kinematic too. The old 4*rho*sigma_w2*k/(CDomega*y^2) made F1 depend
-        // on density, so for water (rho=1000) F1 was pushed towards the
-        // k-epsilon branch across the entire boundary layer.
         double arg1c = 4.0 * c.sigma_w2 * k / (CDomega * y2 + eps);
 
         double arg1 = std::min(std::max(arg1a, arg1b), arg1c);
@@ -725,7 +653,6 @@ void SSTModel<Dim>::computeKDiffusionSource_(Field<Dim>& diff,
     const std::size_t n = mesh_.nCells();
     const auto& c = config_.constants;
     for (std::size_t i = 0; i < n; ++i) {
-        // Harmonic mean blending (Eq 4.5-37): ÃÆ’_k = 1/(FÃ¢â€šÂ/ÃÆ’_k1 + (1-FÃ¢â€šÂ)/ÃÆ’_k2)
         const double sigmaK = 1.0 / (F1_[i] / c.sigma_k1 + (1.0 - F1_[i]) / c.sigma_k2);
         diff[i] = (mu_ / rho_) + sigmaK * std::max(nut_[i], 0.0);
 
@@ -742,7 +669,6 @@ void SSTModel<Dim>::computeOmegaDiffusionSource_(Field<Dim>& diff,
     const std::size_t n = mesh_.nCells();
     const auto& c = config_.constants;
     for (std::size_t i = 0; i < n; ++i) {
-        // Harmonic mean blending (Eq 4.5-38): ÃÆ’_Ãâ€° = 1/(FÃ¢â€šÂ/ÃÆ’_Ãâ€°1 + (1-FÃ¢â€šÂ)/ÃÆ’_Ãâ€°2)
         const double sigmaW = 1.0 / (F1_[i] / c.sigma_w1 + (1.0 - F1_[i]) / c.sigma_w2);
         diff[i] = (mu_ / rho_) + sigmaW * std::max(nut_[i], 0.0);
 
@@ -750,10 +676,7 @@ void SSTModel<Dim>::computeOmegaDiffusionSource_(Field<Dim>& diff,
         const double k = std::max(k_[i], config_.kMin);
         const double alpha = F1_[i] * c.alpha1 + (1.0 - F1_[i]) * c.alpha2;
 
-        // Production with the same limiter used by the k equation, written in
-        // the bounded form alpha * min(S^2, lim/(nut)) so it stays finite as
-        // nut -> 0 and never needs the branch-dependent 1e3 clamp the old
-        // steady path used.
+        // Same k-equation limiter in bounded form to stay finite as nut -> 0.
         const double prodLimit = sstProductionLimitFactor * c.beta_star * w * k;
         const double nutSafe = std::max(nut_[i], 1e-20);
         const double S2 = S_[i] * S_[i];
@@ -812,13 +735,8 @@ void SSTModel<Dim>::solveIterationTransient(const VectorField<Dim>& velocity,
     solveTransport_(velocity, scheme, dt, dtPrev, timeScheme, &omegaOld, omegaOldPrev, false);
     computeEddyViscosity();
     computeWallDiagnostics(velocity);
-    // applyWallFunctions() removed: see solveIteration().
 }
 
-// One generic scalar transport system — the k or the omega transport of this
-// model. This is the single seam for transport assembly+solve: the k and
-// omega Impls were two near-duplicates of the same shape, and every future
-// transport bug fix now lands in this function instead of two places.
 template<std::size_t Dim>
 void SSTModel<Dim>::solveTransport_(const VectorField<Dim>& velocity,
                                     ConvectionScheme scheme,
@@ -859,25 +777,18 @@ void SSTModel<Dim>::solveTransport_(const VectorField<Dim>& velocity,
     A.makeCompressed();
     for (std::size_t i = 0; i < n; ++i) {
         if (mask[i]) continue;
-        // k: the blended beta_star diagonal term; omega: the F1-blended
-        // beta1/beta2 term. Both add the production term to the diagonal of
-        // the transport operator.
         const double blend = isK ? c.beta_star
                                  : (F1_[i] * c.beta1 + (1.0 - F1_[i]) * c.beta2);
         const double diagInc = blend * std::max(omega_[i], config_.omegaMin) * mesh_.cellVolume(i);
         if (double* diag = diagonalPtr(A, i)) *diag += diagInc;
     }
 
-    // Transient term. A non-positive dt means the caller did not provide a
-    // usable step, which is an error: silently solving the steady equation
-    // (the old fallback) hides a broken time configuration.
     ImplicitTimeCoeffs tc{};
     const bool useTime = (old != nullptr && dt > 0.0 && dt < 1e14);
     if (useTime) {
         if (timeScheme == TimeScheme::BDF2 && oldPrev != nullptr) {
             tc = implicitTimeCoeffs(dt, dtPrev);
         } else {
-            // Explicit Euler (or BDF2 without previous step): (phi^{n+1} - phi^n)/dt
             tc.c0 = 1.0 / dt;
             tc.cOld = 1.0 / dt;
             tc.secondOrder = false;
@@ -894,9 +805,6 @@ void SSTModel<Dim>::solveTransport_(const VectorField<Dim>& velocity,
         }
     }
 
-    // Same under-relaxation as the steady path; the transient path used to
-    // blend the solution after the solve, which let boundary cells approach
-    // their prescribed value asymptotically instead of enforcing it.
     applyUnderRelaxation_(A, b, phi, alpha, mask);
 
     Eigen::VectorXd x = solveSystem_(A, b, phi, isK ? kDispatcher_ : omegaDispatcher_,
@@ -914,8 +822,6 @@ Eigen::VectorXd SSTModel<Dim>::solveSystem_(const SparseMatrix& A, const Eigen::
                                             const Field<Dim>& phi,
                                             LinearSolverDispatcher<Dim>& dispatcher,
                                             const char* label) {
-    // Warm start from the current field so AMG hierarchy reuse and Krylov
-    // convergence benefit from the previous iteration's solution.
     Eigen::VectorXd warmStart(static_cast<Eigen::Index>(phi.size()));
     for (std::size_t i = 0; i < phi.size(); ++i)
         warmStart(static_cast<Eigen::Index>(i)) = phi[i];

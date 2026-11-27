@@ -34,10 +34,7 @@ public:
         double omegaMin   = 1e-14;
         double kMax       = 1e3;
         double omegaMax   = 1e6;
-        // Wall treatment mode:
-        //   LowRe    - resolve viscous sublayer everywhere (y+ ~ 1 required)
-        //   HighRe   - use wall functions everywhere (y+ > 30 required)
-        //   AllYPlus - per-cell: low-Re where y+ < threshold, wall function where y+ >= threshold
+        // Low-Re, wall-function, or per-cell y+ switching.
         enum class WallTreatment { LowRe, HighRe, AllYPlus };
         static WallTreatment wallTreatmentFromInt(int v) {
             if (v == 1) return WallTreatment::HighRe;
@@ -48,14 +45,8 @@ public:
         // y+ threshold for AllYPlus switching (standard: 11.225, edge of viscous sublayer).
         double yPlusThreshold = 11.225;
         bool wallFunction = false; // Deprecated: use wallTreatment. true => AllYPlus.
-        // Cap on nut/nu. A numerical guard, not a physical model constant.
         double nutMaxFactor = 1e5;
 
-        // Turbulence linear-solver multigrid configuration, forwarded to the
-        // LinearSolverDispatcher for both the k and omega transport equations.
-        // Same defaults as momentum (standalone AMG, acceleration None): the
-        // transport equations are nonsymmetric, so a Krylov acceleration and
-        // proportional scaling are not appropriate.
         cfd::AmgSettings turbulenceAmgConfig = cfd::AmgSettings::momentumDefaults();
 
         int turbulenceAmgCycles = 1;
@@ -93,14 +84,9 @@ public:
     Field<Dim>& k();
     Field<Dim>& omega();
 
-    // Relative linear-solve residuals |b - A x| / |b| of the last k/omega
-    // transport solve, so they are comparable across meshes and source scales.
     double finalKResid() const { return kResidual_; }
     double finalOmegaResid() const { return omegaResidual_; }
 
-    // Turbulence linear-solver timing (cumulative): AMG setup vs cycle time
-    // across both the k and omega transport solves. Lets the caller attribute
-    // the turbulence phase to setup versus smoothing.
     double turbulenceBuildSeconds() const {
         return kDispatcher_.buildSeconds() + omegaDispatcher_.buildSeconds();
     }
@@ -111,10 +97,6 @@ public:
         return kDispatcher_.amgBuilds() + omegaDispatcher_.amgBuilds();
     }
 
-    // Largest y+ over the wall-adjacent cells. The model is a low-Re
-    // formulation: y+ should be O(1). A large value means the first cell is
-    // inside the log layer and the wall shear is not resolved (unless wall
-    // functions are used), so the caller should warn.
     double maxYPlus() const { return maxYPlus_; }
 
 private:
@@ -125,13 +107,9 @@ private:
         return t == VelocityBCType::Inlet;
     }
 
-    // Which faces the caller declared. `faceBCs` may be empty, in which case
-    // every boundary face keeps the historical no-slip fallback.
     VelocityBCType faceBCType_(const std::vector<FaceVelocityBC>& faceBCs,
                                std::size_t f) const;
 
-    // Fills `out` with the gradient of `phi`; writing straight into the
-    // caller's array avoids a Dim-field copy per call.
     void computeScalarGradients(
         std::array<Field<Dim>, Dim>& out,
         const Field<Dim>& phi,
@@ -140,21 +118,14 @@ private:
 
     void computeStrainRate(const VectorField<Dim>& velocity);
     void computeWallDiagnostics(const VectorField<Dim>& velocity);
-    // Update per-cell wall boundary conditions based on current velocity and
-    // local y+. Called each iteration before the k/omega transport solves so
-    // that wall-adjacent cells use low-Re or wall-function BCs according to
-    // wallTreatment and the current local y+.
+    // Per-cell low-Re / wall-function BCs by local y+, before transport solves.
     void updateWallBCs_(const VectorField<Dim>& velocity);
-    // Rebuild the active masks from the fixed (wall/inlet) ones and add a
-    // Dirichlet k/omega condition on outlet faces that are actually ingesting
-    // fluid. Without this the backflow k/omega UI controls were dead and a
-    // reversed outlet fed the domain with no turbulence at all.
+    // Merge ingested-outlet Dirichlet k/omega into masks rebuilt from fixed ones.
     void updateBackflowBCs_(const VectorField<Dim>& velocity);
     void computeBlendingFunctions();
     void computeEddyViscosity();
 
-    // Shared by the steady and transient paths so the two formulations cannot
-    // drift apart again (the transient path used to lack the source caps).
+    // Shared by steady/transient so source caps cannot drift apart.
     void computeKDiffusionSource_(Field<Dim>& diff, Field<Dim>& src) const;
     void computeOmegaDiffusionSource_(Field<Dim>& diff, Field<Dim>& src) const;
 
@@ -162,19 +133,10 @@ private:
                                const Field<Dim>& phi, double alpha,
                                const std::vector<char>& mask) const;
 
-    // Boundary cells are assigned their prescribed value; interior cells are
-    // clamped into [lo, hi].
     void limitField_(Field<Dim>& phi, double lo, double hi,
                      const std::vector<char>& mask,
                      const std::vector<double>& vals) const;
 
-    // One generic scalar transport system â€” the k or the omega transport of
-    // this model. Assembles the Poisson + convection + production operator
-    // (diffusion source via computeKDiffusionSource_/computeOmegaDiffusionSource_),
-    // adds the steady/transient time terms and the blended diagonal production
-    // term, solves through the linear-solver dispatcher, and clamps the field.
-    // This single implementation is the seam: bug fixes to a transport now
-    // live here instead of in two near-duplicate Impls.
     void solveTransport_(const VectorField<Dim>& velocity,
                          ConvectionScheme scheme,
                          double dt,
@@ -184,8 +146,6 @@ private:
                          const Field<Dim>* oldPrev,
                          bool isK);
 
-    // Dispatcher + warm-start solve for one transport system; returns the
-    // sanitized solution vector.
     Eigen::VectorXd solveSystem_(const SparseMatrix& A, const Eigen::VectorXd& b,
                                  const Field<Dim>& phi, LinearSolverDispatcher<Dim>& dispatcher,
                                  const char* label);
@@ -205,7 +165,6 @@ private:
     Field<Dim> F2_;
     std::array<Field<Dim>, Dim> gradK_{};
     std::array<Field<Dim>, Dim> gradOmega_{};
-    // Reusable strain-rate buffer to avoid per-iteration Field allocations (Dim x Dim fields)
     mutable std::array<std::array<Field<Dim>, Dim>, Dim> dUdxBuffer_{};
     mutable bool dUdxInitialized_ = false;
 
@@ -213,36 +172,23 @@ private:
     std::vector<double> kBCVals_;
     std::vector<char>   omegaBCMask_;
     std::vector<double> omegaBCVals_;
-    // The faceBCs from setBoundaryConditions(): shared by the masks, the
-    // transports and — now — ConvectionBCs, so the transport convection uses
-    // the momentum boundary-face policy (no-penetration, backflow).
     std::vector<FaceVelocityBC> faceBCs_;
 
-    // Per-cell y+ at wall-adjacent cells (zero elsewhere). Populated by
-    // computeWallDiagnostics().
     std::vector<double> cellYPlus_;
-    // Per-cell wall treatment: 1 = wall function (high-Re), 0 = low-Re.
-    // Populated by computeWallDiagnostics() when wallTreatment == AllYPlus.
     std::vector<char>   cellIsHighRe_;
 
-    // Fixed wall/inlet conditions. The active masks above start from these
-    // every iteration and add the current outlet-backflow cells.
+    // Fixed wall/inlet conditions; active masks start here and add backflow.
     std::vector<char>   kFixedMask_;
     std::vector<double> kFixedVals_;
     std::vector<char>   omegaFixedMask_;
     std::vector<double> omegaFixedVals_;
-    // Per-face outlet data (pressure outlet and plain outlet).
     std::vector<char>   faceIsOutlet_;
     std::vector<double> outletBackflowK_;
     std::vector<double> outletBackflowOmega_;
 
-    // Per-face classification, used by the strain rate and the gradients so
-    // boundary faces use the prescribed velocity instead of the owner value.
     std::vector<char> faceIsWall_;
     std::vector<char> faceIsInlet_;
     std::vector<std::array<double, Dim>> faceVelocity_;
-    // A cell may own both a wall face and an inlet face (a channel corner).
-    // Wall conditions win there, independently of the face iteration order.
     std::vector<char> cellIsWall_;
 
     double kResidual_ = 0.0;
@@ -253,9 +199,6 @@ private:
     Poisson<Dim>    poisson_;
     Convection<Dim> convection_;
 
-    // Map the turbulence config onto the shared linear-solver dispatcher.
-    // The k and omega transport equations each own one dispatcher; `label`
-    // distinguishes them in the solver log.
     static typename LinearSolverDispatcher<Dim>::Config
     dispatcherConfig_(const Config& config, const char* label) {
         typename LinearSolverDispatcher<Dim>::Config c;
@@ -266,8 +209,6 @@ private:
         return c;
     }
 
-    // AMG-preconditioned Krylov solvers for the k and omega transport equations,
-    // mirroring the momentum setup in SIMPLE::linearSolverDispatcher_.
     LinearSolverDispatcher<Dim> kDispatcher_;
     LinearSolverDispatcher<Dim> omegaDispatcher_;
 };

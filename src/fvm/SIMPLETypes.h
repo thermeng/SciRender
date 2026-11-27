@@ -15,9 +15,6 @@ inline std::string solverTypeToString(SolverType t) {
     }
 }
 
-// Velocity boundary condition types — dimension-independent.
-// Extracted from SIMPLE<Dim>::VelocityBCType to break the god-file cycle.
-// SIMPLE<Dim> re-exports these as nested aliases for backward compatibility.
 enum class VelocityBCType { NoSlip, Inlet, Outlet, PressureOutlet, Symmetry, SlipWall, MovingWall };
 
 struct VelocityBC {

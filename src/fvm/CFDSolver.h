@@ -36,15 +36,8 @@ class SIMPLE;
 template<std::size_t Dim>
 class TransientDriver;
 
-// Resident set size of this process in MiB (used by both the steady and the
-// transient iteration tables).
 double residentSetMiB();
 
-// Shared context + machinery of the CFD solvers: the fields, the operators,
-// and the residual/convergence/print bookkeeping. Both sides of the solver
-// — the steady driver (SIMPLE) and the transient driver (TransientDriver) —
-// operate on this base. New solver/scheme modules plug into the operators
-// and into this context.
 template<std::size_t Dim>
 class CFDSolver : public Cancellable {
 public:
@@ -62,15 +55,12 @@ public:
             static_cast<cfd::CaseSettings&>(*this) = s;
             return *this;
         }
-        // Freestream turbulence. Not part of CaseSettings: the session sets
-        // these from Initialize(), and enableTurbulence() copies them in.
         double kInf = 1e-3;
         double omegaInf = 1.0;
         SolverType solverType = SolverType::SIMPLE;
         ConvectionScheme convectionScheme = ConvectionScheme::SecondOrderUpwind;
         GradientScheme gradientScheme = GradientScheme::LeastSquares;
         bool pressureUseAMGPreconditioner = true;
-        // Override CaseSettings defaults where the solver needs different values:
         int pressureCorrectors = 1;           // standard steady SIMPLE; >1 is PIMPLE-style
         bool limitPressureCorrection = true;   // CaseSettings: false
         double pressureCorrectionLimit = 1e6;  // CaseSettings: 5.0
@@ -83,8 +73,6 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         std::function<void(int, double, const VectorField<Dim>&, const Field<Dim>&)> transientCallback;
         CheckpointConfig checkpoint;
         TransientConfig transient;
-        // Resolved stopping policy (populated by solver_config_bridge). The
-        // iteration loop consults this instead of raw optional fields.
         cfd::ResolvedStoppingPolicy stoppingPolicy;
     };
 
@@ -97,15 +85,6 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
     // Defined in CFDSolver.cpp: the transient driver member is incomplete here.
     virtual ~CFDSolver();
 
-    // Why the run ended. Shared by both drivers: the transient side
-    // finishes with Completed, the steady side with Converged.
-    //
-    // A run that reaches maxIterations without meeting the tolerance is NOT
-    // a converged solution, and the difference has to be visible: the caller
-    // (the application, a test) must be able to tell a steady state from a
-    // field that merely stopped changing because the iteration budget ran
-    // out. Before this existed every run reported "complete", so a diverged
-    // or unconverged result was presented exactly like a converged one.
     enum class Status {
         NotConverged,  // the iteration budget ran out before the tolerance
         Converged,     // the tolerance was met (and held) before the budget
@@ -113,9 +92,6 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         Aborted,       // NaN/Inf residual or a detected divergence
         Cancelled      // the user cancelled the run
     };
-    // Why an aborted run stopped. `None` for every other status, so a caller
-    // can tell "ran out of iterations" from "the numerics broke" without
-    // scraping the log output.
     enum class Failure {
         None,
         NonFiniteContinuity,   // the continuity residual became NaN/Inf
@@ -140,9 +116,6 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
     SSTModel<Dim>* turbulence();
     const SSTModel<Dim>* turbulence() const;
 
-    // Per-direction momentum linear residuals, in the same order as the
-    // "x-velocity"/"y-velocity" columns of the iteration table. The summary
-    // "momentum residual" is the max of these.
     std::array<double, Dim> finalMomentumResiduals() const {
         std::array<double, Dim> r{};
         r[0] = lastMomResidU_;
@@ -151,14 +124,12 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         return r;
     }
 
-    // Momentum AMG diagnostics (for tests / profiling).
     std::size_t momentumAmgSolves() const { return linearSolverDispatcher_.amgSolves(); }
     std::size_t momentumAmgStandaloneSolves() const {
         return linearSolverDispatcher_.amgStandaloneSolves();
     }
     std::size_t momentumAmgBuilds() const { return linearSolverDispatcher_.amgBuilds(); }
-    // Per-outer-iteration relative velocity change. Diagnostic only: it tracks
-    // iteration progress rather than equation satisfaction.
+    // Iteration progress, not equation satisfaction (diagnostic only).
     double finalMomentumChange() const { return lastMomChange_; }
 
     int lastIterations() const;
@@ -168,9 +139,7 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
     double finalMassImbalance() const;
     double finalMomentumResidual() const;
 
-    // Everything needed to resume a run from a saved case.
     struct RestartState {
-        // Steady continuation: resume the iteration counter and residual state.
         bool hasSteady = false;
         int steadyIteration = 0;
         double steadyCont = 0.0;
@@ -196,19 +165,14 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
     void setRestartState(RestartState state) { restartState_ = std::move(state); }
     bool hasRestartState() const { return restartState_.has_value(); }
 
-    // The transient-side driver: SIMPLE::solveTransient and the SIMPLE
-    // transient read accessors go through it.
     std::unique_ptr<TransientDriver<Dim>> transientDriver_;
-    // Set when a RestartState with transient state was applied by
-    // initializeSolve_ (drives SIMPLE::hasTransientState()).
     bool hasRestoredTransientState_ = false;
 
 private:
     friend class SIMPLE<Dim>;
     friend class TransientDriver<Dim>;
 
-    // Exposes the Cancellable flag so the drivers pass it to the
-    // linear-solver calls without friendship reaching into the base class.
+    // Exposes the cancel flag without widening friendship.
     std::atomic<bool>* cancelFlag() { return &cancelRequested_; }
 
     const Field<Dim>& zeroSource_() const;
@@ -216,14 +180,10 @@ private:
     // The compiled boundary view is owned by the BC spec; callers never cache it.
     const BCDiscretization& bcDiscretization() const { return bc_.discretization(); }
 
-    // Under-relax the current turbulence viscosity toward the supplied previous field.
     void relaxNut_(const Field<Dim>& previous, double alpha = nutUnderRelax);
 
     void initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pressure);
-    // Steady loop internals (now shared by the base since the loop mechanics
-    // are identical for both sides).
     void performIteration_(VectorField<Dim>& velocity, Field<Dim>& pressure, std::size_t iter);
-    // One momentum solve for steady and transient callers alike (TransientParams).
     void solveMomentumComponent_(std::size_t d, VectorField<Dim>& uStar,
                                  const VectorField<Dim>& velocityOld,
                                  const std::array<Field<Dim>, Dim>& pressureGrad,
@@ -236,36 +196,16 @@ private:
     void saveCheckpoint_(std::size_t iter);
     void saveCheckpoint_(std::size_t iter, const TransientBlock<Dim>* transient);
 
-    // Shared pressure-correction core: solve p', optionally apply the p'
-    // limiter, snapshot the diag for residual diagnostics, correct u*, and
-    // add p' to the pressure with under-relaxation alphaP. The steady loop,
-    // the transient iteration, and the PISO corrector all call this — one
-    // place for pressure-correction bug fixes.
     void applyPressureCorrection_(VectorField<Dim>& uStar, double alphaP,
                                   bool applyLimiter, bool capturePreCorrector,
                                   const std::vector<double>* faceVolFlux = nullptr);
     void updateResiduals_();
-    // Capture the mass imbalance of the momentum predictor u* (the field the
-    // pressure correction is about to project).
     void capturePredictedContinuity_();
-    // Provisional Rhie-Chow face volume flux (u_f* . S_f) for the current
-    // outer iteration. The momentum assembly, the pressure-correction RHS and
-    // the continuity residual all consume this same array. Empty/unused on the
-    // transient path until Phase 1.5.
-    // `velocity` defaults to the bound field; pass `&uStar_` after the momentum
-    // predictor so the correction RHS sees the divergence of the fresh u*.
     void computeProvisionalFaceFlux_(const VectorField<Dim>* velocity = nullptr);
-    // The pressure force is sum_f p_f A_f n with face pressures
-    // interpolated with 1/a_P (= dCoeff) weights. This single operator feeds
-    // momentum, Rhie-Chow and the cell-velocity correction.
     void computeFaceBasedPressureGradient_(const Field<Dim>& p,
                                            std::array<Field<Dim>, Dim>& grad) const;
-    // Apply the pressure-correction flux to the stored face flux.
     void correctFaceFluxWithPressure_(const Field<Dim>& pPrime);
-    // Normalised linear residual |A u - b| / sum|b| of the momentum system
-    // for component d, evaluated at the current velocity.
     double momentumResidual_(std::size_t d) const;
-    // Returns true when the caller should stop solving.
     bool checkConvergence_(std::size_t iter, bool checkTolerance = true,
                            bool checkCancel = true);
 
@@ -275,7 +215,6 @@ private:
     void printPressureSolverStats_() const;
     mutable int headerCounter_ = 0; // for repeating header every N lines
 
-    // Scale p' down if it exceeds limit * rho * U_ref^2.
     bool limitPressureCorrection_(Field<Dim>& pPrime);
 
     void applyPressureSolverConfig_();
@@ -285,8 +224,7 @@ private:
     const Mesh<Dim>& mesh_;
     double rho_, nu_;
     Config config_;
-    // Gradient instances declared before pressureCorrection_ so they are
-    // destroyed AFTER it (reverse declaration order).
+    // Declared before pressureCorrection_ so they outlive it (reverse destruction).
     std::unique_ptr<Gradient<Dim>> gradientCalc_;
     std::unique_ptr<Gradient<Dim>> pressureGradientCalc_;
 
@@ -301,10 +239,7 @@ private:
     std::array<Field<Dim>, Dim> dpdx_{};
     std::array<Field<Dim>, Dim> diag_{};
     std::array<std::vector<double>, Dim> dCoeff_;
-    // Provisional Rhie-Chow face volume flux, size mesh_.nFaces().
     std::vector<double> faceVolFlux_;
-    // True on the steady path once computeProvisionalFaceFlux_ has run. The
-    // transient path leaves it false and keeps the old divergence.
     bool useProvisionalFlux_ = false;
 
     std::optional<std::reference_wrapper<VectorField<Dim>>> velocity_;
@@ -319,7 +254,6 @@ private:
     mutable Field<Dim> momDiag_;
     mutable std::array<Field<Dim>, Dim> velGrad_;
     mutable std::array<Field<Dim>, Dim> pressureGrad_;
-    // Diagnosis is emitted once per run, not on every iteration row.
     bool amgDiagnosisPrinted_ = false;
 
     LinearSolverDispatcher<Dim> linearSolverDispatcher_;
@@ -333,9 +267,6 @@ private:
     double lastContResidRaw_ = 0.0;
     double lastContResidPost_ = 0.0;
     double predictedContinuity_ = 0.0;
-    // Continuity imbalance the current PISO corrector is about to remove
-    // (u~ before the pressure solve). Written by TransientDriver; read by
-    // updateResiduals_().
     double lastPisoPreCorrectorResidual_ = 0.0;
     double contResidRef_ = 0.0;
     std::size_t contResidRefSamples_ = 0;
@@ -359,14 +290,11 @@ private:
     std::size_t divergenceCount_ = 0;
     std::vector<double> residualHistory_;
 
-    // Why the run ended (see Status).
     Status status_ = Status::NotConverged;
     bool aborted_ = false;
-    // First hard failure of the run; see Failure.
     Failure failure_ = Failure::None;
 
     double maxInletSpeed_ = 0.0;
-    // Set when the p' magnitude limiter had to clip, so the run can be flagged.
     std::size_t pPrimeLimiterHits_ = 0;
 
     mutable Field<Dim> zeroSourceCache_;
@@ -375,27 +303,20 @@ private:
     // --- transient-side state ---
     bool restarting_ = false;
     bool hasVelocityHistory_ = false;
-    // Restart payload queued by setRestartState(), consumed by initializeSolve_.
     std::optional<RestartState> restartState_;
-    // Run bookkeeping shared by the drivers: the iteration the run started
-    // at, and the current time-level counter advanced by the transient
-    // driver.
     std::size_t startIteration_ = 0;
     int timeStep_ = 0;
 
     // --- steady-side members (used by the steady driver / shared machinery) ---
     std::unique_ptr<cfd::ConvergenceMonitor> convergenceMonitor_;
-    // Steady-path wall-time accumulators (seconds).
     double steadyTotalSeconds_ = 0.0;
     double steadyMomentumSeconds_ = 0.0;
     double steadyMomentumAssemblySeconds_ = 0.0;
     double steadyPredictedContinuitySeconds_ = 0.0;
     double steadyPressureSeconds_ = 0.0;
     double steadyResidualSeconds_ = 0.0;
-    // Turbulence (k + omega transport) is not part of any other timer; without
-    // this the steady breakdown leaves the largest phase unaccounted for.
+    // No other timer covers k/omega transport.
     double steadyTurbulenceSeconds_ = 0.0;
-    // Wall-clock time at the start of the current outer iteration.
     std::chrono::steady_clock::time_point m_iterStart;
 };
 

@@ -20,9 +20,6 @@ struct MomentumBCs {
     const std::vector<FaceVelocityBC>* faceBC = nullptr;
 };
 
-// Time terms for the implicit momentum assembly (transient path): the
-// old-time and old-time-prev fields plus the time scheme. The steady path
-// passes the default and no time terms are added.
 template<std::size_t Dim>
 struct TransientParams {
     bool hasTime = false;
@@ -38,9 +35,6 @@ class Momentum {
 public:
     Momentum(const Mesh<Dim>& mesh, double rho, double nu);
 
-    // Assemble the momentum operator (convection + diffusion) into A and b.
-    // With `tp.hasTime` the BDF2/Euler time terms are added on top (the
-    // transient path); the steady path passes the default, which adds none.
     void assembleWithConvection(
         std::size_t d,
         const VectorField<Dim>& velocity,
@@ -58,9 +52,6 @@ public:
         const MomentumBCs& bcs = {},
         const TransientParams<Dim>& tp = TransientParams<Dim>{});
 
-    // The slope limiter applied to the second-order-upwind reconstruction of the
-    // momentum components. It limits the face value, never the base upwind
-    // operator, so it cannot change the upwind or central schemes.
     void setLimiter(const SlopeLimiterConfig& config) { limiter_.configure(config); }
 
     void computeDCoeffAndRelax(SparseMatrix& A, Eigen::VectorXd& b,
@@ -84,11 +75,9 @@ private:
     mutable std::vector<Triplet> triplets_;
     mutable bool workspaceInitialized_ = false;
 
-    // Pattern cache: O(nnz log nnz) sort only on topology change, otherwise O(nnz) scatter
     mutable std::array<std::size_t, 3> momPatternHash_{};
     mutable std::array<std::vector<int>, 3> momTripletPos_{};
     mutable std::array<bool, 3> momPatternBuilt_{};
-    // Diagonal positions for O(n) dCoeff (avoids O(n*degree) coeff scan)
     mutable std::array<std::vector<int>, 3> momDiagPos_{};
 
     void ensureWorkspace_(std::size_t n) const;

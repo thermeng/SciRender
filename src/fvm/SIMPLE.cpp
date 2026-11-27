@@ -28,14 +28,8 @@ namespace fvm {
 using cfd::ResolvedStoppingPolicy;
 using cfd::ResidualEquation;
 
-// Resident set size of this process in MiB -- Task Manager's Memory column,
-// i.e. the private working set. The whole working set also counts pages shared
-// with system DLLs, which is why it reads ~100 MiB higher than Task Manager.
-// Printed once per printed solver row (steady iteration or transient step) so a
-// long run can be watched for memory drift without an external sampler.
 #ifdef _WIN32
-// ABI defined by the Windows SDK (Windows 10); the MinGW headers ship an older
-// psapi.h without it. GetProcessMemoryInfo fills it when cb is its size.
+// MinGW's psapi.h lacks this Win10 ABI; cb must be sizeof(pmc).
 struct ProcessMemoryCountersEx2 {
     DWORD cb;
     DWORD PageFaultCount;
@@ -74,11 +68,8 @@ double residentSetMiB() {
 template<std::size_t Dim>
 SIMPLE<Dim>::SIMPLE(const Mesh<Dim>& mesh, double rho, double nu, const typename CFDSolver<Dim>::Config& config)
     : CFDSolver<Dim>(mesh, rho, nu, config) {
-    // The transient driver runs the transient path (time loop, PISO, BDF2,
-    // adaptive dt) on this solver's shared context.
     this->transientDriver_ = std::make_unique<TransientDriver<Dim>>(*this);
     this->applyPressureSolverConfig_();
-    // Slope limiter for the SOU reconstruction (momentum + turbulence).
     this->momentum_.setLimiter(fvm::SlopeLimiterConfig{
         static_cast<fvm::LimiterKind>(this->config_.limiterKind),
         static_cast<fvm::LimiterAggregation>(this->config_.limiterAggregation),
@@ -90,9 +81,6 @@ SIMPLE<Dim>::SIMPLE(const Mesh<Dim>& mesh, double rho, double nu, const typename
     for (auto& g : this->pressureGrad_) g = Field<Dim>(mesh, 0.0);
     this->pressureGradientCalc_ = std::make_unique<Gradient<Dim>>(
         mesh, GradientScheme::LeastSquares);
-    // Arm the user-configured slope limiter on the pressure-gradient operator
-    // (the same config the momentum convection uses); the boundness applies to
-    // every Dim, not only 3D.
     this->pressureGradientCalc_->setLimitGradients(false);
     this->pressureGradientCalc_->setLimiter(fvm::SlopeLimiterConfig{
         static_cast<fvm::LimiterKind>(this->config_.limiterKind),
@@ -191,8 +179,7 @@ template<std::size_t Dim>
 void SIMPLE<Dim>::enableTurbulence(double kInf, double omegaInf,
                                     double alphaK, double alphaOmega,
                                     bool wallFunction) {
-    // Reject the values that used to produce a silently wrong first momentum
-    // solve: kInf=0 makes the model laminar, omegaInf=0 makes nut infinite.
+    // kInf=0 makes the flow laminar, omegaInf=0 makes nut infinite; clamp both.
     if (!(kInf > 0.0) || !std::isfinite(kInf)) kInf = 1e-3;
     if (!(omegaInf > 0.0) || !std::isfinite(omegaInf)) omegaInf = 1.0;
 
@@ -203,10 +190,7 @@ void SIMPLE<Dim>::enableTurbulence(double kInf, double omegaInf,
     this->config_.alphaOmega = std::clamp(alphaOmega, 1e-3, 1.0);
     this->config_.wallFunction = wallFunction;
 
-    // Create the model HERE, not in this->initializeSolve_. The application caches
-    // turbulence() before solve() starts (cfd_session hands the pointer to the
-    // render callback), so it must already be valid. this->initializeSolve_ reuses
-    // this instance so that pointer stays stable for the whole run.
+    // Create here: callers cache turbulence() before solve(); initializeSolve_ reuses it.
     if (!this->turbulence_) {
         typename SSTModel<Dim>::Config sstCfg;
         sstCfg.kInf       = this->config_.kInf;
@@ -257,9 +241,7 @@ void SIMPLE<Dim>::solve(VectorField<Dim>& velocity, Field<Dim>& pressure) {
 
     for (std::size_t iter = this->startIteration_; iter < this->config_.stoppingPolicy.steady.iterationLimit; ++iter) {
         this->m_iterStart = std::chrono::steady_clock::now();
-        // Pause/step boundary. Placed before the iteration so a pause issued
-        // after the previous iteration is observed before doing more work, and
-        // the fields the UI published are always a completed iteration.
+        // Check pause before work so published fields are always a completed iteration.
         if (!this->waitIfPaused()) {
             this->status_ = Status::Cancelled;
             break;
@@ -281,9 +263,6 @@ void SIMPLE<Dim>::solve(VectorField<Dim>& velocity, Field<Dim>& pressure) {
         if (this->config_.iterationCallback) {
             this->config_.iterationCallback(static_cast<int>(iter + 1), this->lastContResid_, this->lastMomResid_);
         }
-        // Publish a render frame each iteration for steady runs (and each time
-        // step for transient runs). The caller decides how often to refresh the
-        // UI from these; see RunHooks.frame / visualizationInterval.
         if (this->config_.renderCallback) {
             this->config_.renderCallback(static_cast<int>(iter + 1), 0.0, velocity, pressure);
         }
@@ -291,9 +270,6 @@ void SIMPLE<Dim>::solve(VectorField<Dim>& velocity, Field<Dim>& pressure) {
         this->saveCheckpoint_(iter);
 
         if (this->checkConvergence_(iter)) {
-            // Distinguish the three reasons the loop can end: the tolerance was
-            // met, the run blew up, or the user cancelled it. Reporting "done"
-            // for all three is what made an unconverged result look converged.
             if (this->aborted_) {
                 this->status_ = Status::Aborted;
             } else if (this->cancelRequested_.load(std::memory_order_acquire)) {
@@ -321,16 +297,11 @@ void SIMPLE<Dim>::solve(VectorField<Dim>& velocity, Field<Dim>& pressure) {
 
 
 
-// (cancel control now inherited from Cancellable)
-
-// --- Private method implementations ---
 
 
 
 template<std::size_t Dim>
 void SIMPLE<Dim>::solveTransient(VectorField<Dim>& velocity, Field<Dim>& pressure) {
-    // The transient path (time loop, PISO, BDF2, adaptive dt) lives in
-    // TransientDriver now; see its run().
     this->transientDriver_->run(velocity, pressure);
 }
 

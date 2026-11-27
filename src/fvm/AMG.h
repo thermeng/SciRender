@@ -14,22 +14,13 @@ struct AMGLevel {
     SparseMatrix P;
     SparseMatrix R;
     Eigen::SparseMatrix<double, Eigen::RowMajor> ARM;
-    // Cached inverse diagonal (1/diag, 0 where the row has no usable
-    // diagonal) and the row-local position of the diagonal entry. A
-    // Gauss-Seidel sweep then sums the off-diagonals without searching each
-    // row for its diagonal.
     std::vector<double> invDiag;
     std::vector<int> diagPos;
-    // Row i of AT is column i of ARM. Relaxing row i changes x[i] by delta,
-    // which changes r by -delta * A[:, i]; AT makes that update an O(nnz)
-    // sweep instead of a full matvec.
     Eigen::SparseMatrix<double, Eigen::RowMajor> AT;
     std::vector<int> cfSplit;
     int nCoarse = 0;
 };
 
-// Cached-aggregation multigrid hierarchy. Aggregation is this module's
-// implementation, not a swappable seam.
 class AMGHierarchy {
 public:
     using Config = cfd::AmgSettings;
@@ -42,16 +33,12 @@ public:
     AMGHierarchy(AMGHierarchy&&) = default;
     AMGHierarchy& operator=(AMGHierarchy&&) = default;
 
-    // Build with a sparsity hash the caller already computed, so a cached
-    // hierarchy can skip the O(nnz) hash pass.
+    // Precomputed pattern hash lets a cached build skip the O(nnz) hash pass.
     void build(const SparseMatrix& A, std::size_t patternHash);
 
     bool solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                const std::atomic<bool>* cancel = nullptr);
 
-    // One multigrid cycle applied to the caller's current guess `x`. Pass a
-    // zeroed x for an independent cycle; calling it repeatedly on the growing
-    // x applies multiple cycles. Never discards the incoming x.
     bool applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x) const;
 
     bool isBuilt() const { return built_; }
@@ -63,7 +50,6 @@ public:
     double lastResidual() const { return lastResidual_; }
     const std::vector<double>& lastResidualHistory() const { return lastResidualHistory_; }
 
-    // Verbose per-component diagnostic (residual history + level table + memory).
     void printHierarchy(const char* name, std::ostream& os) const;
     void printVerbose(const char* name, std::ostream& os) const;
 
@@ -85,18 +71,11 @@ private:
     mutable int lastIterations_ = 0;
     mutable double lastResidual_ = 0.0;
     mutable std::vector<double> lastResidualHistory_;
-    // SparseMatrix (ColMajor) value index -> levels_[0].ARM (RowMajor) value
-    // index. Built once per sparsity pattern so a value refresh is a flat
-    // scatter instead of a structural conversion.
     std::vector<int> fineScatter_;
     bool fineScatterReady_ = false;
-    // Per-level scratch for the Flexible-cycle coarse correction, so a cycle
-    // does not allocate rCoarse/xCoarse on every level visit. The recursion is
-    // depth-first, so each level owns its slot.
     mutable std::vector<Eigen::VectorXd> flexRCoarseScratch_;
     mutable std::vector<Eigen::VectorXd> flexXCoarseScratch_;
     std::vector<double> scale_;
-    // Verbose-diagnostic timing (mutable: accumulated during const solves).
     mutable double buildSeconds_ = 0.0;
     mutable double solveSeconds_ = 0.0;
     mutable std::vector<double> levelSeconds_;
@@ -119,20 +98,13 @@ private:
                             const std::atomic<bool>* cancel) const;
     void fineGaussSeidel_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                           int sweeps) const;
-    // One Flexible cycle on `level`, updating x in place. b is the level right
-    // hand side. outResNorm (optional) receives ||b - A x|| on exit so the
-    // caller does not recompute it with a full matvec.
     void flexCycleImpl_(int level, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                         double* outResNorm) const;
-    // Restrict r to the next level, run one Flexible cycle there, prolong the
-    // correction back into x. Used by both Flexible-cycle exits.
     void coarsenAndProlong_(int level, const Eigen::VectorXd& r,
                             Eigen::VectorXd& x) const;
     void gaussSeidel(const AMGLevel& level,
                      const Eigen::VectorXd& b, Eigen::VectorXd& x,
                      int numSweeps, bool forward) const;
-    // Gauss-Seidel sweep that also maintains r = b - A x incrementally, using
-    // the cached per-level transpose. r must be current on entry.
     void gaussSeidelResidual_(const AMGLevel& level, const Eigen::VectorXd& b,
                               Eigen::VectorXd& x, Eigen::VectorXd& r,
                               int numSweeps, bool forward) const;
@@ -152,9 +124,6 @@ public:
         }
     }
 
-    // Multigrid cycles applied per preconditioner application. More cycles
-    // make the preconditioner stronger at proportional cost; 1 (a single
-    // V/F-cycle) is the usual choice for a Krylov preconditioner.
     void setCycles(int cycles) { cycles_ = cycles < 1 ? 1 : cycles; }
     inline bool isReady() const { return amg_ && amg_->isBuilt(); }
 

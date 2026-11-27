@@ -14,14 +14,6 @@
 
 namespace fvm {
 
-// u = u* - d * grad(p').
-//
-// The gradient here IS the operator whose divergence the pressure matrix is
-// assembled from (the per-cell least-squares gradient, see Gradient.h): the
-// pressure equation solves div(d grad p') = div(u*), so the correction below
-// cancels the divergence it was built for EXACTLY - on every cell, not only
-// in total. A different gradient would make the two operators disagree where
-// p' has a local feature, which is where the mass balance then leaks.
 template<std::size_t Dim>
 inline void correctVelocity(
     const Mesh<Dim>& mesh,
@@ -40,16 +32,6 @@ inline void correctVelocity(
     bool reconstructFromFaceFlux = false  // derive u from corrected face fluxes
 ) {
 
-    // Standard SIMPLE always applies the FULL velocity correction
-    // u = u* - d grad p'. The pressure equation solves
-    // div(d grad p') = div(u*), so the corrected field carries zero residual
-    // (divergence-free) on every cell. Pressure under-relaxation p += alphaP p'
-    // is applied separately by the caller and is independent of this step.
-
-    // The gradient of p' is computed directly into dpdx, the buffer the update
-    // below consumes. `reusableGradient` lets the solver reuse its least-squares
-    // workspace (geometry matrix, scratch) across correctors; without one a
-    // fresh Gradient is used, which allocates nothing until compute() is called.
     if (!skipGradientCompute) {
         Gradient<Dim> localGradient(mesh, GradientScheme::LeastSquares);
         Gradient<Dim>& gradient = reusableGradient ? *reusableGradient : localGradient;
@@ -59,9 +41,6 @@ inline void correctVelocity(
     }
 
     if (reconstructFromFaceFlux) {
-        // The corrected face flux is the conserved quantity.
-        // Reconstruct the cell velocity from the same compact face corrections
-        // the pressure operator enforces, so cell and face fluxes agree.
         #pragma omp parallel for schedule(static)
         for (std::size_t P = 0; P < mesh.nCells(); ++P) {
             bool prescribed = false;
@@ -105,14 +84,9 @@ inline void correctVelocity(
     }
     }
 
-    // Velocity amplitude damping: cap per-iteration growth rate, but only when
-    // the cell speed exceeds maxUnlimitedSpeed. Below this threshold no damping
-    // is applied. Growth rate is always limited (reduction rate is unlimited).
-    // Dirichlet cells keep their prescribed velocity exactly and are not damped.
     if (maxGrowthRate >= 0.0) {
         #pragma omp parallel for schedule(static)
         for (std::size_t i = 0; i < mesh.nCells(); ++i) {
-            // Skip cells with any prescribed velocity component.
             bool isDirichlet = false;
             for (std::size_t d = 0; d < Dim; ++d)
                 if (dirichletMask[d][i]) { isDirichlet = true; break; }
@@ -134,7 +108,6 @@ inline void correctVelocity(
                         velocity[d][i] *= scale;
                 }
             }
-            // No limit on reduction rate.
         }
     }
 
@@ -147,8 +120,6 @@ inline void correctVelocity(
             if (isSlipVelocityBC(t)) {
                 std::size_t P = mesh.owner(f);
                 const auto& n = mesh.faceNormal(f);
-                // Same no-penetration projection the momentum assembly and the
-                // pressure correction use for a slip face.
                 double un = 0.0;
                 for (std::size_t d = 0; d < Dim; ++d) un += velocity[d][P] * n[d];
                 for (std::size_t d = 0; d < Dim; ++d) velocity[d][P] -= un * n[d];

@@ -14,25 +14,6 @@
 
 namespace fvm {
 
-// Assembles
-//
-//     div(Gamma grad(phi)) = source
-//
-// over the mesh, with an identity row for every Dirichlet cell and a zero-flux
-// (no matrix contribution) boundary face otherwise.
-//
-// `faceDiffusivity(f, owner, neighbour)` supplies Gamma on face `f`: a constant
-// for the Laplacian, an interpolated cell field for Poisson. Keeping the whole
-// face loop here means the sign convention, the Dirichlet row handling and the
-// non-orthogonal correction are written once, so the two operators cannot
-// drift apart.
-//
-// The face coefficient is Gamma * |S_f| * (d . n) / |d|^2. It carries the sign
-// of the cosine between the face normal and the centre-to-centre vector: the
-// mesh orients every internal normal owner -> neighbour, so the coefficient is
-// positive on a valid mesh. Faces with a degenerate centre-to-centre distance
-// are skipped rather than divided through, which previously produced an
-// infinite coefficient and an undefined correction.
 template<std::size_t Dim, class FaceDiffusivity>
 void assembleDiffusion(const Mesh<Dim>& mesh,
                        SparseMatrix& A,
@@ -68,8 +49,6 @@ void assembleDiffusion(const Mesh<Dim>& mesh,
         const std::size_t P = ownerPtr[f];
         const std::size_t N = neighborPtr[f];
         if (N == std::size_t(-1)) {
-            // Boundary face: Dirichlet cells get an identity row below; every
-            // other boundary type is homogeneous Neumann (zero flux).
             continue;
         }
 
@@ -92,8 +71,6 @@ void assembleDiffusion(const Mesh<Dim>& mesh,
 
         double correction = 0.0;
         if (hasGrad) {
-            // Cross-diffusion part of the face area vector:
-            //   S_f - (d . S_f) d / |d|^2
             const double dot_f_dhat = dotSfd / dist;
             double Sf_nonorth[Dim];
             for (std::size_t k = 0; k < Dim; ++k)

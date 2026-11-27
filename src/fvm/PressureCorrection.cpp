@@ -96,7 +96,6 @@ void PressureCorrection<Dim>::solve(
     const std::size_t* neighborPtr = mesh_.neighborPtr();
     const double* areaPtr = mesh_.faceAreaPtr();
 
-    // Reuse pre-allocated buffers
     triplets_.clear();
     triplets_.reserve(n * (2 * Dim + 4));
     bVec_.resize(n);
@@ -122,16 +121,10 @@ void PressureCorrection<Dim>::solve(
     for (std::size_t i = 0; i < n; ++i) {
         if (isPressureOutlet_[i]) { hasPressureOutlet = true; break; }
     }
-    // Explicit pressure datum: an explicitly configured reference cell or a
-    // pressure-outlet boundary. (The old pMask_-based detector could not see
-    // these: the mask is rebuilt later in this function.)
     const bool hasPressureDatum = (config_.pressureRefCell < n) || hasPressureOutlet;
     if (!hasPressureDatum) {
         std::size_t refCell = config_.pressureRefCell;
         if (refCell >= n) {
-            // Deterministic reference cell: the cell closest to the domain
-            // centroid. Interior-biased and corner-free, so the pin breaks the
-            // pure-Neumann null space without favouring a domain corner.
             double cx = 0.0, cy = 0.0, cz = 0.0;
             for (std::size_t i = 0; i < n; ++i) {
                 const auto& c = mesh_.cellCenter(i);
@@ -200,9 +193,6 @@ void PressureCorrection<Dim>::solve(
 
         double flux;
         if (faceVolFlux != nullptr) {
-            // Provisional Rhie-Chow face volume flux: already includes the
-            // Rhie-Chow term and the boundary face state. The outlet pressure
-            // term is a pressure-correction boundary term and is added here.
             flux = (*faceVolFlux)[f];
             if (N == kNoNeighbor && bc.isPressureDirichletFace(f)) {
                 const double* xP = mesh_.cellCenterPtr(P);
@@ -246,13 +236,6 @@ void PressureCorrection<Dim>::solve(
                                                        &bc.dirichletMask(), &bc.dirichletVals()), fn);
             }
 
-            // Rhie-Chow dissipation for the compact pressure equation: the
-            // collocated two-point flux differs from the wide least-squares face
-            // flux of the CURRENT pressure by exactly rhieChowCorrection(). Adding
-            // it back is what damps the checkerboard mode and makes the compact
-            // operator's RHS consistent with the compact matrix. The SAME function
-            // (single source of truth) is used by the continuity residual, so the
-            // operator and the residual can never drift apart.
             if (N != std::size_t(-1)) {
                 un += rhieChowCorrection<Dim>(mesh_, f, dCoeff, pressure, pressureGrad_, pMask_);
             }
@@ -276,13 +259,6 @@ void PressureCorrection<Dim>::solve(
     }
     for (auto& r : rowAcc_) r.reserve(2 * Dim + 2);
 
-    // Compact Rhie-Chow operator: the two-point face-normal Laplacian.
-    // The right-hand side above already carries the Rhie-Chow correction,
-    // so this matrix and that face flux use the same d_f. Boundary faces
-    // are deliberately absent: a prescribed-velocity face has a fixed
-    // flux, and a pressure boundary carries p' = 0 (its cell is a
-    // Dirichlet row), so neither has a p' sensitivity. That is the
-    // standard zero-normal-gradient treatment of an open boundary.
     for (std::size_t f = 0; f < nF; ++f) {
         const std::size_t P = ownerPtr[f];
         const std::size_t N = neighborPtr[f];
@@ -308,33 +284,14 @@ void PressureCorrection<Dim>::solve(
         if (dist <= 1e-30) continue;
         const double normalFactor = dotSfd / (dist * dist);
         const double coeff = dFace * area * normalFactor;
-        // Drop faces whose normal projection does not point from owner to
-        // neighbour (skewed / non-orthogonal cells): a negative transmissibility
-        // would break the SPD M-matrix property. Zero-transmissibility faces
-        // were already skipped above.
         if (!(coeff > 0.0)) continue;
 
-        // d_f = sum_d d_d n_d^2. The assembled matrix is -div(d_f grad),
-        // i.e. positive diagonal / negative off-diagonal (an M-matrix);
-        // the right-hand side is negated to match. Solving -A p' = -b
-        // gives the same p' as A p' = b but lets CG/AMG operate on a
-        // positive-definite system.
         rowAcc_[P].emplace_back(P, +coeff);
         rowAcc_[P].emplace_back(N, -coeff);
         rowAcc_[N].emplace_back(N, +coeff);
         rowAcc_[N].emplace_back(P, -coeff);
     }
 
-    // Pressure-outlet boundary (compact mode): a fixed-pressure outlet is a
-    // Dirichlet boundary for p' (p' = 0 at the face). The face normal
-    // gradient of p' is (p'_P - 0)/dn, which responds ONLY to the owner
-    // cell -- a symmetric POSITIVE diagonal contribution, exactly like the
-    // interior two-point terms. Using the least-squares gradient here (the
-    // old ring) added the wide, signed LS stencil, which is both asymmetric
-    // (it broke asymMax = 0) and gave a negative self-weight (negative
-    // diagonals at the outlet cells), destroying the SPD property. The
-    // prescribed pressure itself enters the RHS through the corrected outlet
-    // flux in the divergence loop.
     for (std::size_t f = 0; f < nF; ++f) {
         if (mesh_.neighbor(f) != std::size_t(-1)) continue;
         if (!bc.isPressureDirichletFace(f)) continue;
@@ -353,14 +310,11 @@ void PressureCorrection<Dim>::solve(
         const double dist = mesh_.faceDist(f);
         if (dist <= 1e-30) continue;
         const double normalFactor = dn / (dist * dist);
-        // Positive diagonal: the Dirichlet face stiffness.
         rowAcc_[P].emplace_back(P, dFace * area * normalFactor);
     }
 
     for (std::size_t r = 0; r < n; ++r) {
         if (pMask_[r]) {
-            // Identity row: p' is prescribed here (reference cell, isolated
-            // or degenerate cell).
             triplets_.emplace_back(r, r, 1.0);
             bVec_(r) = pVals_[r];
             rowAcc_[r].clear();
@@ -380,9 +334,6 @@ void PressureCorrection<Dim>::solve(
                 for (std::size_t k = last; k < idx; ++k) val += entries[k].second;
 
                 const std::size_t col = entries[last].first;
-                // For compact (SPD) operator: eliminate column entries to pinned cells
-                // by shifting their known contribution to the RHS. This preserves
-                // symmetry: A_ij = A_ji = 0 for pinned j, and b_i += val * p_j.
                 if (col < pMask_.size() && pMask_[col]) {
                     rowB += val * pVals_[col];
                 } else {
@@ -394,8 +345,6 @@ void PressureCorrection<Dim>::solve(
         }
         bVec_(r) = rowB;
         if (emitted == 0) {
-            // Degenerate row (e.g. all incident dCoeff are zero): pin it so
-            // the system stays invertible.
             pMask_[r] = true;
             pVals_[r] = 0.0;
             triplets_.emplace_back(r, r, 1.0);
@@ -403,7 +352,6 @@ void PressureCorrection<Dim>::solve(
         }
     }
 
-    // --- Reverse flow diagnostic (no topology change) ---
     std::size_t nReverseFlow = 0;
     for (std::size_t f = 0; f < nF; ++f) {
         const std::size_t P = mesh_.owner(f);
@@ -414,19 +362,12 @@ void PressureCorrection<Dim>::solve(
         for (std::size_t d = 0; d < Dim; ++d) un += uStar[d][P] * mesh_.faceNormal(f)[d];
         if (un < 0.0) ++nReverseFlow;
     }
-    // Recorded, not printed: every corrector runs this solve, so printing here
-    // repeated the same line once per corrector. The caller reports it once per
-    // time step, where it describes the state of the flow rather than one solve.
     lastReverseFlowFaces_ = nReverseFlow;
 
     for (std::size_t P = 0; P < n; ++P) {
         divU_[P] /= mesh_.cellVolume(P);
     }
 
-    // Warm start the pressure correction from the previous p' value:
-    // the SIMPLE outer iterations change the operator only slightly, so
-    // the previous correction is a much better initial guess than zero and
-    // the Krylov iteration converges in fewer steps.
     Eigen::VectorXd x(n);
     for (std::size_t i = 0; i < n; ++i)
         x(static_cast<Eigen::Index>(i)) = pPrime[i];
@@ -444,7 +385,6 @@ void PressureCorrection<Dim>::solve(
         A_.makeCompressed();
         aPatternBuilt_ = true;
         aPatternHash_ = patternHash;
-        // Build O(nnz) scatter map: triplet idx -> valuePtr idx (ColMajor: outer=col)
         aTripletToValuePos_.resize(triplets_.size());
         const int* outer = A_.outerIndexPtr();
         const int* inner = A_.innerIndexPtr();
@@ -457,8 +397,6 @@ void PressureCorrection<Dim>::solve(
             aTripletToValuePos_[t] = pos;
         }
     } else {
-        // O(nnz) direct scatter — no sort, no hash, no allocation
-        // Rebuild map if size mismatch (defensive)
         if (aTripletToValuePos_.size() != triplets_.size()) {
             const int* outer = A_.outerIndexPtr();
             const int* inner = A_.innerIndexPtr();
@@ -473,8 +411,6 @@ void PressureCorrection<Dim>::solve(
             }
         }
         double* vals = A_.valuePtr();
-        // setFromTriplets SUMS duplicate (row,col) entries; the cached-pattern
-        // scatter must do the same, not overwrite.
         const Eigen::Index nnz = A_.nonZeros();
         for (Eigen::Index k = 0; k < nnz; ++k) vals[static_cast<std::size_t>(k)] = 0.0;
         for (std::size_t t = 0; t < triplets_.size(); ++t) {
@@ -485,10 +421,6 @@ void PressureCorrection<Dim>::solve(
 
 
     { // SPD / M-matrix probe of the assembled pressure operator.
-        // Reports once on first assembly (cheap sanity check) and on every
-        // solve when pressureSolverStats is enabled. A_ is column-major, so
-        // outerIndexPtr() ranges over columns; per-row quantities are gathered
-        // by scattering each stored (row,col,value) into its row.
         static bool firstReport = true;
         if (config_.pressureSolverStats || firstReport) {
             firstReport = false;
@@ -540,7 +472,6 @@ void PressureCorrection<Dim>::solve(
                       << " asymMax=" << asymMax << "\n";
         }
     }
-    // --- Unified linear-solver dispatch (replaces inline AMG + Krylov) ---
     Eigen::VectorXd warmStart(n);
     for (std::size_t i = 0; i < n; ++i)
         warmStart(static_cast<Eigen::Index>(i)) = pMask_[i] ? pVals_[i] : x(static_cast<Eigen::Index>(i));
@@ -552,7 +483,6 @@ void PressureCorrection<Dim>::solve(
     if (!converged) pressureStats_.amgRejected++;
     amgBuilt_ = linearSolver_.amgBuilt(0);
     pressureStats_.amgSolves++;
-    // Wire stats from the dispatcher (owns AMG build/solve/krylov counters).
     pressureStats_.amgBuilds = linearSolver_.amgBuilds();
     pressureStats_.amgKrylovIters = linearSolver_.krylovIters();
     pressureStats_.amgSeconds = linearSolver_.amgSeconds();
@@ -569,10 +499,6 @@ void PressureCorrection<Dim>::solve(
             pPrime[i] = val;
         }
     }
-    // Eigen can report a breakdown while returning an all-zero vector, so a
-    // finite result on its own is not proof of success. Any solver chain that
-    // ended without convergence *and* with a non-finite residual is a hard
-    // failure; a finite but inexact result keeps the historical behaviour.
     if (!converged && (!std::isfinite(lastSolveResidual_) || !x.allFinite()))
         nonFinite = true;
     lastSolveProducedNonFinite_ = nonFinite;

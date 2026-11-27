@@ -42,15 +42,9 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
 
     const std::size_t n = b.size();
 
-    // A non-finite right-hand side is already a broken system: every path
-    // below would either repair it to a zero solution (AMG) or return NaN.
-    // Report the failure so SIMPLE aborts with a reason instead of continuing
-    // on a silently repaired field.
+    // Non-finite RHS must fail loudly; otherwise it is silently repaired to zero.
     if (!b.allFinite()) return {Eigen::VectorXd::Zero(n), true, 0};
 
-    // STAR parity: Acceleration Method = None means the AMG hierarchy *is*
-    // the solver (its own Max Cycle / Convergence Tolerance drive it), not a
-    // preconditioner. The explicit amgAsSolver switch forces the same path.
     const bool standaloneAmg =
         config_.amgAsSolver ||
         config_.amgConfig.acceleration == cfd::AmgSettings::Acceleration::None;
@@ -88,20 +82,12 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
                       << ": WARNING: matrix has positive off-diagonals; AMG robustness may suffer\n";
         }
     } else {
-        // Cached aggregation: the maps depend only on the sparsity pattern,
-        // so the level operators are refreshed from the current values by an
-        // O(nnz) restriction - no re-coarsening, no strength matrix, no
-        // interpolation weights. That keeps the standalone residual test valid
-        // without paying for a full AMG setup every iteration.
         const auto tRefresh = std::chrono::steady_clock::now();
         amg_[component].build(A, hash);
         stats_.buildSeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - tRefresh).count();
     }
 
-    // A hierarchy may have been built before the requested verbosity was
-    // applied (e.g. during initialization), so print on the first solve that
-    // actually asks for it, not only on a rebuild.
     if (!amgHierarchyLogged_[component] && amg_[component].isBuilt() &&
         config_.amgConfig.verbosity >= cfd::AmgSettings::Verbosity::High) {
         amg_[component].printHierarchy(label_(component).c_str(), std::cerr);
@@ -123,8 +109,6 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
         stats_.amgSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         stats_.amgCycleIters += static_cast<std::size_t>(amg_[component].lastIterations());
 
-        // Verbose per-component diagnostic (STAR-CCM+ style: residual history,
-        // level table, memory) for the standalone AMG path.
         if (config_.solverStats && amg_[component].isBuilt()) {
             amg_[component].printVerbose(label_(component).c_str(), std::cerr);
         }
@@ -232,9 +216,6 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
     }
     stats_.amgSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    // Verbose per-component diagnostic (residual history + level table + memory),
-    // STAR-CCM+ style. Most meaningful for the standalone AMG path; the CG path
-    // prints the last preconditioner cycle's history.
     if (config_.solverStats && amg_[component].isBuilt()) {
         amg_[component].printVerbose(label_(component).c_str(), std::cerr);
     }
@@ -257,8 +238,6 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
     ++stats_.amgSolves;
     return {std::move(x), false, 0};
 }
-
-// solveILU_ removed: AMG is the only solver. If AMG fails, the caller aborts.
 
 template<std::size_t Dim>
 bool LinearSolverDispatcher<Dim>::hasPositiveOffDiagonals_(const SparseMatrix& A) {

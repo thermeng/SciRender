@@ -44,14 +44,7 @@ inline double rhieChowCorrection(
         dFaceN += ((1.0 - w) * dP_eff + w * dN_eff) * nd * nd;
     }
 
-    // The EXACT face flux that correctVelocity() removes: the least-squares
-    // gradient of p' interpolated to the face as the vector (d * grad p) and
-    // dotted with the normal. Using the actual interpolated (d * grad p) --
-    // not dFaceN * (interpolated grad p) -- is what makes the conversion exact
-    // for variable dCoeff and non-orthogonal meshes: the difference
-    // dFaceN * gradP_interp_n - interpolate(d * grad p) is O(1) on a skewed
-    // tet with a varying momentum diagonal, which is precisely the mass
-    // imbalance that made the compact operator unusable on unstructured meshes.
+    // Interpolate d*grad(p), not dFaceN*grad(p): the latter leaves O(1) mass error on skewed meshes.
     double dGradInterp_n = 0.0;
     for (std::size_t d = 0; d < Dim; ++d) {
         const double dP_eff = pMask[P] ? 0.0 : dCoeff[d][P];
@@ -62,10 +55,6 @@ inline double rhieChowCorrection(
 
     double gradP_face_n = (pressure[N] - pressure[P]) * dotSfd / (dist * dist);
 
-    // Convert the LS face flux (what correctVelocity produces) into the compact
-    // two-point face flux the SPD operator is assembled from. The result is
-    // (LS - compact): the Rhie-Chow term that is ADDED to the provisional face
-    // flux so that the compact matrix and the LS velocity correction agree.
     return dGradInterp_n - dFaceN * gradP_face_n;
 }
 

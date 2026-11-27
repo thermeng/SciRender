@@ -10,11 +10,6 @@
 
 namespace fvm {
 
-// ── Helpers ──────────────────────────────────────────────────────────────
-
-// Extract velocity component d (0=x, 1=y, 2=z) from a VelocityBC or
-// FaceVelocityBC. Consolidates the (d == 0 ? u : d == 1 ? v : w) ternary
-// chain that was repeated across 6 sites.
 inline double componentAt(const VelocityBC& bc, std::size_t d) {
     return (d == 0) ? bc.u : (d == 1) ? bc.v : bc.w;
 }
@@ -22,18 +17,14 @@ inline double componentAt(const FaceVelocityBC& fbc, std::size_t d) {
     return (d == 0) ? fbc.u : (d == 1) ? fbc.v : fbc.w;
 }
 
-// Wall index into velBcs_ for dimension d and sign (-1 or +1).
-// Replaces the magic-number arithmetic d*2 + (sign < 0 ? 0 : 1).
 inline std::size_t wallIndex(std::size_t d, int sign) {
     return d * 2 + static_cast<std::size_t>(sign < 0 ? 0 : 1);
 }
 
-// Squared speed magnitude — avoids sqrt when only comparing magnitudes.
 inline double speedMagnitudeSquared(double u, double v, double w) {
     return u * u + v * v + w * w;
 }
 
-// Assign a VelocityBC into a FaceVelocityBC and mark the face as having a BC.
 inline void assignFaceBC(FaceVelocityBC& fb, const VelocityBC& bc,
                          std::vector<char>& faceHasBC, std::size_t f) {
     fb.type = bc.type;
@@ -42,14 +33,12 @@ inline void assignFaceBC(FaceVelocityBC& fb, const VelocityBC& bc,
     faceHasBC[f] = 1;
 }
 
-// Register a pressure-outlet cell (cell index + prescribed pressure).
 inline void registerPressureOutletCell(
         std::vector<std::pair<std::size_t, double>>& pressureOutletCells,
         std::size_t cell, double pressureValue) {
     pressureOutletCells.emplace_back(cell, pressureValue);
 }
 
-// Apply a FaceVelocityBC to every face index in faceIndices.
 template<std::size_t Dim>
 void applyToFaces(const Mesh<Dim>& mesh,
                   const std::vector<std::size_t>& faceIndices,
@@ -78,11 +67,6 @@ void applyWallBCToMasks(const Mesh<Dim>& mesh,
             });
         }
     } else if (bc.type == VelocityBCType::Inlet) {
-        // Inlet: prescribe the WHOLE velocity vector on every boundary face,
-        // for both structured and unstructured meshes. On structured meshes the
-        // old code only prescribed the normal component and marked tangential
-        // components as slip, which let the pressure correction alter the inlet
-        // tangential velocity — violating the prescribed-velocity contract.
         for (std::size_t d = 0; d < Dim; ++d) {
             double val = componentAt(bc, d);
             forEachBoundaryFace(mesh, wall_d, wall_sign, [&](std::size_t f, std::size_t idx) {
@@ -141,13 +125,6 @@ void initializeBuffers(BCDiscretization& disc, const Mesh<Dim>& mesh) {
 template<std::size_t Dim>
 void applyStructuredCellMasks(const Mesh<Dim>& mesh, const BCSpec& spec,
                                BCDiscretization& disc) {
-    // Structured meshes use a cell based boundary treatment: the wall
-    // conditions are imposed on the boundary cells. An unstructured mesh
-    // is treated face by face (see the face loop below), so the cells are
-    // deliberately NOT frozen here - a cell that only owns a boundary face
-    // must stay a free unknown, otherwise the pressure correction loses
-    // the degree of freedom it needs to balance that cell (see
-    // VelocityCorrection.h).
     for (std::size_t wall_d = 0; wall_d < Dim; ++wall_d) {
         applyWallBCToMasks(mesh, wall_d, -1, spec.velBcs[wallIndex(wall_d, -1)],
                            disc.dirichletMask_, disc.dirichletVals_, disc.slipWallMask_);
@@ -159,16 +136,7 @@ void applyStructuredCellMasks(const Mesh<Dim>& mesh, const BCSpec& spec,
 template<std::size_t Dim>
 void applyFaceBasedCellPinning(const Mesh<Dim>& mesh, const BCSpec& spec,
                                 BCDiscretization& disc) {
-    // A cell that owns a boundary face with an explicit FACE condition:
-    //   - Inlet/MovingWall: pin the cell velocity to the prescribed value
-    //     (dirichlet mask) so VelocityCorrection keeps it exact.
-    //   - Other types (Outlet, PressureOutlet, NoSlip, Symmetry, SlipWall):
-    //     keep the cell a free unknown; the face condition drives it via
-    //     boundaryFaceState() in the momentum assembly. Freezing these
-    //     cells would skip the boundary-face flux contributions entirely.
-    // Only set pins here -- never clear dirichletMask_/dirichletVals_ -- so a
-    // face BC for one component/face of a cell cannot wipe a mask set by
-    // another face, by a structured wall slot, or by the corner handler.
+    // Pin only Inlet/MovingWall cells; never clear masks so one face cannot wipe another's pin.
     for (const auto& [faceIdx, fbc] : spec.faceVelBCs) {
         if (faceIdx >= mesh.nFaces() || mesh.neighbor(faceIdx) != std::size_t(-1)) continue;
         const std::size_t cell = mesh.owner(faceIdx);
@@ -262,9 +230,6 @@ void collectStructuredPressureOutletCells(const Mesh<Dim>& mesh, const BCSpec& s
                     registerPressureOutletCell(disc.pressureOutletCells_, cell, bc.pressureValue);
                 });
             }
-            // All other BC types (Outlet, Symmetry, SlipWall, Inlet,
-            // NoSlip, MovingWall) get their faceBCs_ entry in the boundary
-            // face loop below; no separate Neumann flag needed here.
         }
     }
 }
@@ -281,14 +246,6 @@ void applyFaceBasedBCs(const Mesh<Dim>& mesh, const BCSpec& spec,
         if (fbc.type == VelocityBCType::PressureOutlet) {
             registerPressureOutletCell(disc.pressureOutletCells_, cell, fbc.pressureValue);
         }
-        // Pin inlet / moving wall cell-center velocity to the prescribed value.
-        // Face-based BCs drive the momentum flux via faceBCs_, but the cell-center
-        // velocity is a free unknown unless pinned here — otherwise pressure
-        // correction and neighbour influence drift it away from the prescribed
-        // inlet speed (probe/post-processing read cell-centred data).
-        // NOTE: cell pinning for face-based Inlet/MovingWall BCs is performed
-        // once in applyFaceBasedCellPinning(), which runs before
-        // applyStructuredCornerHandling() so corner decisions are not overwritten.
     }
 }
 
@@ -359,13 +316,6 @@ void applyDirectionBasedBCs(const Mesh<Dim>& mesh, const BCSpec& spec,
                 disc.faceHasBC_[f] = 1;
             }
         } else {
-            // Unstructured mesh: deduce the wall direction from the face
-            // normal so that a direction based BC (inlet, outlet, no-slip
-            // wall, moving wall, ...) still applies to this face. The
-            // previous code applied the direction based BCs only when NO face
-            // based BC existed at all, so on an unstructured mesh a single
-            // face based BC silently discarded every direction based BC and
-            // those walls fell back to the default no-slip.
             const auto& fn = mesh.faceNormal(f);
             std::size_t wall_d = 0;
             double maxA = 0.0;
@@ -374,10 +324,6 @@ void applyDirectionBasedBCs(const Mesh<Dim>& mesh, const BCSpec& spec,
                 if (a > maxA) { maxA = a; wall_d = d; }
             }
             const int sign = (fn[wall_d] < 0.0) ? -1 : 1;
-            // The dominant component determines which direction-based BC slot to
-            // use. Apply it to every boundary face whose normal points along
-            // (or near) that axis — even oblique faces must receive the BC so
-            // the flow enters/leaves correctly on all mesh types.
             const bool aligned = maxA >= 0.9;
             const auto& bc = spec.velBcs[wallIndex(wall_d, sign)];
             if (aligned || bc.type == VelocityBCType::Inlet ||
@@ -385,9 +331,7 @@ void applyDirectionBasedBCs(const Mesh<Dim>& mesh, const BCSpec& spec,
                 bc.type == VelocityBCType::Outlet ||
                 bc.type == VelocityBCType::PressureOutlet) {
                 assignFaceBC(disc.faceBCs_[f], bc, disc.faceHasBC_, f);
-                // Pin inlet / moving wall cell-center velocity to the prescribed
-                // value. applyWallBCToMasks() is skipped for unstructured meshes,
-                // so this is the only path that can pin cell velocity here.
+                // Only pinning path for unstructured meshes (applyWallBCToMasks is skipped).
                 if (bc.type == VelocityBCType::Inlet || bc.type == VelocityBCType::MovingWall) {
                     const std::size_t cell = mesh.owner(f);
                     if (cell >= mesh.nCells()) continue;  // S1: guard against invalid owner index
@@ -413,10 +357,6 @@ void applyDirectionBasedBCs(const Mesh<Dim>& mesh, const BCSpec& spec,
 
 template<std::size_t Dim>
 void classifyPressureNeumannCells(const Mesh<Dim>& mesh, BCDiscretization& disc) {
-    // Cell-level pressure condition: a boundary cell is pressure-Neumann only
-    // when EVERY boundary face it owns is Neumann. This must run after the
-    // face BC assignment above, because that is where the fallback no-slip wall
-    // is installed - and the fallback has to contribute its Neumann flag.
     std::vector<int> boundaryFaceCount(mesh.nCells(), 0);
     std::vector<int> pressureNeumannCount(mesh.nCells(), 0);
     for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
@@ -443,8 +383,6 @@ BoundaryConditions<Dim>::BoundaryConditions(const Mesh<Dim>& mesh)
 template<std::size_t Dim>
 void BoundaryConditions<Dim>::setVelocityBC(std::size_t d, int sign, VelocityBCType type,
                                                    double val1, double val2, double val3) {
-    // Velocity inlet values must be finite: a NaN/Inf inlet would corrupt the
-    // momentum assembly, the pressure correction, and every downstream consumer.
     if ((type == VelocityBCType::Inlet || type == VelocityBCType::MovingWall) &&
         (!std::isfinite(val1) || !std::isfinite(val2) || !std::isfinite(val3))) {
         throw std::invalid_argument(
@@ -512,10 +450,6 @@ void BoundaryConditions<Dim>::setVelocityInletNormalOnFaces(
         throw std::invalid_argument(
             "BoundaryConditions::setVelocityInletNormalOnFaces: non-finite or extreme magnitude");
     }
-    // `magnitude` is the signed inflow speed (+ = inflow along −outward normal).
-    // Face velocity = -magnitude * n so a positive magnitude pushes fluid inward
-    // across an outward-pointing unit normal n. Build a fresh FaceVelocityBC per
-    // face so no field can carry stale values between faces.
     for (std::size_t f : faceIndices) {
         if (f >= mesh_.nFaces()) continue;
         const auto& n = mesh_.faceNormal(f);

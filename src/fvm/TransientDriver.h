@@ -16,11 +16,6 @@ namespace fvm {
 template<std::size_t Dim>
 class CFDSolver;
 
-// TransientDriver runs the transient SIMPLE/PISO/PIMPLE path on a CFDSolver
-// (the steady driver): the time loop, adaptive dt, the BDF2 history, the
-// PISO predictor/correctors, and the checkpoint/PVD output. All of the
-// time-dependent half of the solver lives in this module; bug fixes to the
-// transient path land here instead of in the steady loop.
 template<std::size_t Dim>
 class TransientDriver {
 public:
@@ -41,13 +36,9 @@ public:
     const Field<Dim>& omegaNM1() const { return omegaNM1_; }
 
 private:
-    // CFDSolver applies RestartState to driver-owned state in initializeSolve_.
     friend class CFDSolver<Dim>;
 
-    // Driver methods, operating on the shared context through solver_.
-    // Momentum assembly uses the shared CFDSolver::solveMomentumComponent_.
     void solveMomentumTransient_(VectorField<Dim>& uStar, const VectorField<Dim>& velocityOld);
-    // TransientParams for one momentum component, from driver state.
     TransientParams<Dim> momentumTp_(std::size_t d) const;
     void performTransientIteration_(VectorField<Dim>& velocity, Field<Dim>& pressure);
     void performPISOPredictor_();
@@ -61,14 +52,12 @@ private:
     double dt_ = 0.0;
     double dtPrev_ = 0.0;
     int step_ = 0;
-    // BDF2 history.
     VectorField<Dim> velocityN_;
     VectorField<Dim> velocityNM1_;
     Field<Dim> kN_;
     Field<Dim> omegaN_;
     Field<Dim> kNM1_;
     Field<Dim> omegaNM1_;
-    // PISO residual-reduction state.
     double pisoInitialResidual_ = 0.0;
     std::vector<std::string> pvdEntries_;
     std::string pvdBaseName_;

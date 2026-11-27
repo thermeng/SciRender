@@ -41,24 +41,14 @@ inline ResidualResult computeResiduals(
     const std::vector<double>* faceVolFlux = nullptr,
     const Field<Dim>* pPrime = nullptr) {
 
-    // Compute divergence with faceBC-aware, distance-weighted face values
-    // This mirrors PressureCorrection's divergence for consistency
     const std::size_t nF = mesh.nFaces();
     const std::size_t n = mesh.nCells();
     const double* volPtr = mesh.cellVolumePtr();
     std::vector<char> emptyMask;
     const std::vector<char>& maskRef = pMask ? *pMask : emptyMask;
-    // The pressure mask is only populated once PressureCorrection::solve() has
-    // run. The first PISO predictor (and its pre-corrector residual) runs before
-    // that, so fall back to the uncorrected divergence instead of indexing an
-    // empty mask.
+    // Mask is empty before the first solve; use uncorrected divergence then.
     const bool rhieChowActive = maskRef.size() == n;
-    // A cell whose velocity is prescribed in EVERY component has no momentum
-    // equation, so it is excluded from the residual. Every other cell is
-    // included - in particular the shell of cells that merely OWNS a boundary
-    // face, which is where a boundary layer fails first. Excluding the whole
-    // boundary shell (the old mesh.isBoundary() rule) made a divergent
-    // wall/outlet region invisible in the convergence history.
+    // Exclude only fully prescribed cells; boundary owners stay in the residual.
     std::vector<char> prescribed(n, 0);
     for (std::size_t i = 0; i < n; ++i) {
         bool all = true;
@@ -79,11 +69,6 @@ inline ResidualResult computeResiduals(
         const bool hasBC = faceBC && f < faceBC->size() && (*faceBC)[f].type != VelocityBCType::NoSlip;
         double flux;
         if (faceVolFlux != nullptr) {
-            // Provisional Rhie-Chow face volume flux: already contains the
-            // Rhie-Chow term and the boundary face state. Add the compact
-            // pressure-correction flux (the same one the matrix enforces) when
-            // pPrime is supplied, and the outlet pressure term at pressure
-            // outlets.
             flux = (*faceVolFlux)[f];
             if (pPrime != nullptr && N != std::size_t(-1) && dCoeff) {
                 const double* xP = mesh.cellCenterPtr(P);
@@ -123,12 +108,8 @@ inline ResidualResult computeResiduals(
         } else {
             double un;
             if (N == kNoNeighbor && hasBC) {
-                // The face BC owns the boundary value; the shared resolver applies
-                // the no-penetration, prescribed and backflow rules in one place.
                 un = boundaryFaceState<Dim>(velocity, P, fn, (*faceBC)[f]).normalVelocity;
-                // Pressure-gradient correction at pressure outlets: matches the
-                // term PressureCorrection adds to its divergence RHS so the
-                // residual measures the same quantity the pressure equation sees.
+                // Matches the pressure term PressureCorrection adds to its RHS.
                 if (faceBC && f < faceBC->size() &&
                     (*faceBC)[f].type == VelocityBCType::PressureOutlet &&
                     dCoeff && pressure) {
@@ -143,18 +124,11 @@ inline ResidualResult computeResiduals(
                             dFace += (*dCoeff)[d][P] * fn[d] * fn[d];
                         const double dist = mesh.faceDist(f);
                         const double normalFactor = (dist > 1e-30) ? dn / (dist * dist) : 0.0;
-                        // Same sign convention as PressureCorrection: when
-                        // pressure[P] > pressureValue, increase outflow to drive
-                        // pressure down. ADD to the face flux (not subtract).
+                        // Add (not subtract): higher cell pressure drives outflow.
                         un += dFace * normalFactor * ((*pressure)[P] - (*faceBC)[f].pressureValue);
                     }
                 }
             } else {
-                // Interior, or a boundary without a face BC. A prescribed velocity
-                // is the value of its CELL and the neighbour takes priority; this
-                // is the same face value the momentum assembly and the pressure
-                // correction use, so the continuity residual measures exactly the
-                // imbalance the pressure correction drives to zero.
                 const double w = (N == kNoNeighbor) ? 0.0 : mesh.faceWeight(f);
                 un = dotNormal(interpolateFaceVelocity(velocity, P, N, w,
                                                        &dirichletMask, &dirichletVals), fn);
@@ -165,8 +139,6 @@ inline ResidualResult computeResiduals(
             flux = un * area;
         }
         sumFlux += std::abs(flux);
-        // Accumulate the raw flux and divide each cell once after the loop:
-        // one division per cell instead of one per incident face.
         divBuffer[P] += flux;
         if (N != std::size_t(-1)) {
             divBuffer[N] -= flux;
@@ -185,8 +157,6 @@ inline ResidualResult computeResiduals(
         sumAbsDivVol += ad * volPtr[i];
         totalVol += volPtr[i];
     }
-    // Primary residual: sumAbsDivVol normalized by sumFlux (mass imbalance / total flux)
-    // Fallback to maxDiv * L / Uchar if sumFlux is tiny (e.g., all walls)
     double contResid = 0.0;
     if (sumFlux > 1e-30) {
         contResid = sumAbsDivVol / sumFlux;
@@ -230,11 +200,7 @@ inline ResidualResult computeResiduals(
 
     ResidualResult res;
     res.continuity = contResid;
-    // Relative per-outer-iteration change. This is a useful diagnostic but NOT
-    // a linear residual: it is proportional to (1-alphaU) times the correction,
-    // so it measures iteration progress rather than how well the momentum
-    // equation is satisfied. Callers that need a convergence criterion should
-    // use the linear residual |A u - b| / sum|b| instead.
+    // Iteration-progress diagnostic, not a linear residual.
     res.momU = maxUChange / momScale;
     res.momV = maxVChange / momScale;
     if constexpr (Dim == 3) res.momW = maxWChange / momScale;

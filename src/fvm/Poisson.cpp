@@ -29,8 +29,6 @@ void Poisson<Dim>::discretize(SparseMatrix& A, Eigen::VectorXd& b,
     validateDirichlet(n, dirichletMask, dirichletValues);
     ensureWorkspace_(n);
 
-    // Face diffusivity is the distance-weighted interpolation of c between the
-    // two cell centres, matching the momentum operator's face interpolation.
     assembleDiffusion<Dim>(mesh_, A, b, diagSum_, triplets_,
                            dirichletMask, dirichletValues, source.values(),
                            phiGrad,

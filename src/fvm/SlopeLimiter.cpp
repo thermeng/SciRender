@@ -17,9 +17,6 @@ double clamp01(double v) {
 
 constexpr std::size_t kNoCell = std::numeric_limits<std::size_t>::max();
 
-// Barth-Jespersen minmod factor of ONE face: 1 while the reconstruction stays
-// inside the bound set, the exact fraction that lands on the violated bound
-// otherwise.
 double minmodFactor(double lo, double hi, double phiUp, double corr) {
     if (corr > 0.0) {
         const double dmax = hi - phiUp;
@@ -31,23 +28,10 @@ double minmodFactor(double lo, double hi, double phiUp, double corr) {
     return 1.0;
 }
 
-// Venkatakrishnan smooth minmod (Venkatakrishnan 1993; the form used by
-// OpenFOAM and  ). With beta the distance from the upwind value to the
-// violated bound and a = |corr|,
-//
-//   psi = [ (beta^2 + eps^2) a + 2 a^2 beta ] / [ a (beta^2 + 2 a^2 + beta a + eps^2) ]
-//
-// which is (r^2 + 2r)/(r^2 + r + 2) with r = beta/a when eps = 0. It is <= 1
-// only for r <= 2, so the result is clipped to 1 (the usual trade: the clipped
-// function is continuous but not differentiable at the clip point). eps = k *
-// (hi - lo) keeps the smoothing relative to the local field variation, so the
-// limiter behaves the same on any field scale.
 double venkatakrishnan(double lo, double hi, double phiUp, double corr, double k) {
     if (corr == 0.0) return 1.0;
     const double a = std::fabs(corr);
     const double beta = (corr > 0.0) ? (hi - phiUp) : (phiUp - lo);
-    // The bound is already reached (or the field is not a proper bracket): no
-    // reconstruction is admissible, and eps cannot smooth that away.
     if (!(beta > 0.0)) return 0.0;
 
     const double range = hi - lo;
@@ -65,10 +49,6 @@ double venkatakrishnan(double lo, double hi, double phiUp, double corr, double k
     return clamp01(num / den);
 }
 
-// Michalak-Ollivier-Gooch cubic fit (AIAA-2008-776): similar to Venkatakrishnan
-// but a fit that obeys the value and gradient constraints and never exceeds 1.
-// r = beta/a (bound distance over increment); rt is the transition point where
-// the limiter reaches 1 (1..2, OpenFOAM uses 1.5).
 double cubic(double beta, double a, double rt) {
     if (a == 0.0) return 1.0;
     if (!(beta > 0.0)) return 0.0;
@@ -124,9 +104,6 @@ void SlopeLimiter<Dim>::validate(std::size_t cellCount,
                                  const std::vector<char>* mask,
                                  const std::vector<double>* values) const {
     if (!mask || mask->empty()) return;
-    // A masked index must never read past the end of the value list: callers do
-    // pass a mask that is longer than the list, and a masked index is the one
-    // case where the value is read unconditionally.
     if (!values || values->size() < mask->size())
         throw std::invalid_argument(
             "SlopeLimiter: the prescribed-value list is shorter than the mask");
@@ -178,13 +155,7 @@ double SlopeLimiter<Dim>::increment(std::size_t cell, std::size_t face,
         if (other != kNoCell) {
             const double* xO = mesh_.cellCenterPtr(other);
             const double* n = mesh_.faceNormalPtr(face);
-            // Parameter of the intersection of the centroid line with the face
-            // plane: t = n.(xF - xC) / n.(xO - xC). On an orthogonal mesh this
-            // is the face weight, but on a skewed cell it is NOT: faceWeight is
-            // the orthogonal projection of the face centre onto the centroid
-            // line, and the projection point is not where the line crosses the
-            // face. Using the weight there mis-scales the increment and, once
-            // the weight clamps to 0 or 1, disables limiting on that face.
+            // Centroid-line/face-plane intersection; faceWeight is only its projection on orthogonal meshes.
             double num = 0.0, den = 0.0, len2 = 0.0;
             for (std::size_t dd = 0; dd < Dim; ++dd) {
                 const double dx = xO[dd] - xC[dd];
@@ -203,9 +174,6 @@ double SlopeLimiter<Dim>::increment(std::size_t cell, std::size_t face,
             }
         }
         if (!scaled) {
-            // No usable centroid line (a boundary face, or a cell so skewed
-            // that the line misses the face): fall back to the face direction,
-            // which is the default method.
             for (std::size_t dd = 0; dd < Dim; ++dd) d[dd] = xF[dd] - xC[dd];
         }
     } else {
@@ -219,9 +187,7 @@ double SlopeLimiter<Dim>::increment(std::size_t cell, std::size_t face,
 
 template<std::size_t Dim>
 double SlopeLimiter<Dim>::alpha(double lo, double hi, double phiUp, double corr) const {
-    // A non-finite bound or value means the field is already broken; clipping
-    // the cell to first order is the only safe answer (and returning 1 here
-    // would silently disable the limiter exactly when it is needed).
+    // Non-finite input clips to first order; returning 1 would disable the limiter when needed.
     if (!std::isfinite(lo) || !std::isfinite(hi) || !std::isfinite(phiUp) || !std::isfinite(corr))
         return 0.0;
 
@@ -253,17 +219,11 @@ void SlopeLimiter<Dim>::prepare(const Field<Dim>& phi,
     if (limited_.size() != 2 * nF) limited_.assign(2 * nF, 0.0);
     if (alphaCell_.size() != n) alphaCell_.assign(n, 1.0);
 
-    // Per-cell scratch for the face increments and their per-face limiter
-    // values. With CellWide aggregation the cell-wide minimum must be known
-    // before any slot is filled, so the faces are visited once into these
-    // buffers and then written out.
     std::size_t maxFaces = 0;
     for (std::size_t c = 0; c < n; ++c) maxFaces = std::max(maxFaces, mesh_.cellFaces(c).size());
     std::vector<double> corr(maxFaces), factor(maxFaces);
 
     for (std::size_t c = 0; c < n; ++c) {
-        // The bound set is a property of the cell, so it is scanned once and
-        // reused for every face of the cell - not once per face.
         double lo = 0.0, hi = 0.0;
         bounds(c, phi, mask, values, lo, hi);
         const double phiC = value(c, phi, mask, values);
@@ -278,11 +238,6 @@ void SlopeLimiter<Dim>::prepare(const Field<Dim>& phi,
         alphaCell_[c] = aC;
 
         for (std::size_t i = 0; i < faces.size(); ++i) {
-            // CellWide aggregation: the most restrictive face governs every
-            // face of the cell. ComponentWise aggregation: each face keeps its
-            // own factor, so only faces that violate are clipped. A non-finite
-            // increment is dropped rather than multiplied: 0 * NaN is NaN, and
-            // that would put the NaN straight back into the right-hand side.
             const double f =
                 (config_.aggregation == LimiterAggregation::CellWide) ? aC : factor[i];
             limited_[slot(c, faces[i])] = std::isfinite(corr[i]) ? f * corr[i] : 0.0;

@@ -17,16 +17,9 @@ namespace fvm {
 
 using cfd::ResolvedStoppingPolicy;
 
-// True PISO predictor. The momentum equation is assembled and solved once
-// per time step; the pressure-free right-hand side b0 is frozen for the
-// correctors so each one can reconstruct H(u) cheaply.
 template<std::size_t Dim>
 void TransientDriver<Dim>::solveMomentumTransient_(VectorField<Dim>& uStar, const VectorField<Dim>& velocityOld) {
-    // The pressure source in the transient momentum equation must use the same
-    // least-squares operator as the pressure correction. The Green-Gauss
-    // gradient used to be used here, which made the predictor solve a
-    // different pressure term than the corrector cancelled; the mismatch is
-    // largest on skewed/non-uniform meshes.
+    // Must use the same gradient operator as the pressure correction.
     solver_.pressureGradientCalc_->compute(solver_.boundPressure(), solver_.pressureGrad_);
     if constexpr (Dim == 2) {
         solver_.solveMomentumComponent_(0, uStar, velocityOld, solver_.pressureGrad_, nullptr, momentumTp_(0));
@@ -46,9 +39,7 @@ TransientParams<Dim> TransientDriver<Dim>::momentumTp_(std::size_t d) const {
     tp.dtPrev = dtPrev_;
     tp.timeScheme = solver_.config_.transient.timeScheme;
     tp.oldTime = &velocityN_[d];
-    // BDF2 needs two levels of history. dtPrev_ == 0 additionally forces
-    // explicit Euler for this step (handled inside the assembler), which is
-    // what a restart from a fresh field must do.
+    // dtPrev_ == 0 forces Euler (also after a fresh-field restart).
     if (solver_.timeStep_ > 1 && dtPrev_ > 0.0 && solver_.hasVelocityHistory_)
         tp.oldTimePrev = &velocityNM1_[d];
     if (solver_.timeStep_ == 1 && tp.timeScheme == TimeScheme::BDF2) tp.timeScheme = TimeScheme::Euler;
@@ -65,16 +56,9 @@ void TransientDriver<Dim>::performPISOPredictor_() {
     solveMomentumTransient_(solver_.uStar_, solver_.velocityOld_);
     solver_.capturePredictedContinuity_();
 
-    // The corrector reconstructs the explicit momentum residual at the
-    // CURRENT velocity. For the first corrector that current velocity is the
-    // predictor u*, not the old time level: copying it here makes
-    // updatePisoPredictor_ see a zero residual and reproduce u*, exactly as
-    // PISO's first corrector should.
+    // Seed u* so the first corrector reproduces it (zero residual).
     solver_.boundVelocity() = solver_.uStar_;
 
-    // b0 = b + V grad(p^n): the momentum right-hand side with the pressure
-    // source removed. b is the snapshot the linear solve just used, so this
-    // is the exact same operator/source pair.
     const std::size_t n = solver_.mesh_.nCells();
     const double* vol = solver_.mesh_.cellVolumePtr();
     for (std::size_t d = 0; d < Dim; ++d) {
@@ -86,17 +70,6 @@ void TransientDriver<Dim>::performPISOPredictor_() {
     }
 }
 
-// Rebuild u~ = H(u)/aP - d grad(p) from the current velocity and pressure.
-// H(u) is the momentum operator with the off-diagonal terms evaluated
-// explicitly at u and the pressure source removed:
-//
-//   aP u~ = b0 - sum_off a_nb u_nb - V grad(p)
-//         = b0 - A u + aP u - V grad(p)
-//
-// so u~ = u + (b0 - A u - V grad(p)) / aP. With aP = V/dCoeff this is the
-// HbyA form used by PISO: the first corrector (u = u*, p = p^n) reproduces
-// u*, while later correctors see the non-zero momentum residual left by the
-// previous projection.
 template<std::size_t Dim>
 void TransientDriver<Dim>::updatePisoPredictor_() {
     solver_.pressureGradientCalc_->compute(solver_.boundPressure(), solver_.pressureGrad_);
@@ -107,8 +80,6 @@ void TransientDriver<Dim>::updatePisoPredictor_() {
     for (std::size_t d = 0; d < Dim; ++d) {
         if (solver_.momB0_[d].size() != static_cast<Eigen::Index>(n) ||
             solver_.momAsnap_[d].rows() != static_cast<Eigen::Index>(n)) {
-            // Defensive: no frozen predictor (should not happen in the PISO
-            // path). Fall back to the current velocity.
             solver_.uStar_[d] = u[d];
             continue;
         }
@@ -139,34 +110,21 @@ void TransientDriver<Dim>::updatePisoPredictor_() {
 
 template<std::size_t Dim>
 void TransientDriver<Dim>::performPISOCorrector_() {
-    // nonOrthogonalCorrectors is the number of inner PISO passes per outer
-    // corrector. Each pass reconstructs the momentum residual at the velocity
-    // the previous pass produced and projects it again; this is not a no-op
-    // even though the compact face-normal Laplacian is exact for the
-    // orthogonal part of the operator.
     const int nInner = std::max(1, solver_.config_.transient.nonOrthogonalCorrectors);
     for (int inner = 0; inner < nInner; ++inner) {
         updatePisoPredictor_();
 
-        // The imbalance this corrector is about to remove. Captured on u~
-        // before the pressure solve, with the same Rhie-Chow flux the matrix
-        // uses. The post-correction value is ~0 by construction and cannot
-        // drive the PISO reduction test. The mask is only populated once the
-        // first solve has run, so fall back to the uncorrected divergence
-        // until then (same rule as capturePredictedContinuity_).
+        // Pre-corrector imbalance drives the reduction test; post-correction is ~0.
         solver_.applyPressureCorrection_(solver_.uStar_, /*alphaP=*/1.0,
                                          /*applyLimiter=*/false, /*capturePreCorrector=*/true);
-        // Do NOT copy boundVelocity() back into uStar_: the next inner pass
-        // must reconstruct u~ from the corrected velocity, not reuse the
-        // previous projection's input.
+        // Don't copy corrected velocity into uStar_; next pass reconstructs from it.
     }
 }
 
 
 template<std::size_t Dim>
 void TransientDriver<Dim>::saveTransientCheckpoint_(int step, double time) {
-    // Ship the full transient state (time, dt, dt/dtPrev ratio and the BDF2
-    // history) so a restart can resume mid-run instead of replaying from t=0.
+    // Save full transient state so restart resumes mid-run.
     TransientBlock<Dim> tb;
     tb.time = time;
     tb.dt = dt_;
@@ -184,7 +142,6 @@ void TransientDriver<Dim>::saveTransientCheckpoint_(int step, double time) {
 
 template<std::size_t Dim>
 void TransientDriver<Dim>::performTransientIteration_(VectorField<Dim>& velocity, Field<Dim>& pressure) {
-    // PISO: no pressure under-relaxation. PIMPLE keeps SIMPLE relaxation.
     const double alphaP = solver_.isPiso_() ? 1.0 : solver_.config_.alphaP;
 
     for (std::size_t d = 0; d < Dim; ++d)
@@ -196,18 +153,13 @@ void TransientDriver<Dim>::performTransientIteration_(VectorField<Dim>& velocity
     solver_.applyPressureCorrection_(solver_.uStar_, alphaP, /*applyLimiter=*/true, /*capturePreCorrector=*/false);
     if (solver_.turbulence_) {
         solver_.nutOld_ = solver_.turbulence_->nut();
-        // Transient turbulence
         if (solver_.config_.transient.enabled && dt_ > 0) {
             TimeScheme ts = solver_.config_.transient.timeScheme;
             if (solver_.timeStep_ == 1 && ts == TimeScheme::BDF2) ts = TimeScheme::Euler;
-            // Two levels of history are needed for BDF2; dtPrev_ == 0 (fresh
-            // start or restart) makes the assembler fall back to Euler.
             const Field<Dim>* kPrevPrev =
                 (solver_.timeStep_ > 1 && dtPrev_ > 0.0) ? &kNM1_ : nullptr;
             const Field<Dim>* oPrevPrev =
                 (solver_.timeStep_ > 1 && dtPrev_ > 0.0) ? &omegaNM1_ : nullptr;
-            // kN_/omegaN_ hold the previous time level, unchanged across the
-            // outer correctors of this step.
             solver_.turbulence_->solveIterationTransient(solver_.boundVelocity(),
                                                          solver_.config_.convectionScheme, dt_, dtPrev_, ts,
                                                          kN_, omegaN_, kPrevPrev, oPrevPrev);
@@ -220,13 +172,7 @@ void TransientDriver<Dim>::performTransientIteration_(VectorField<Dim>& velocity
 
 template<std::size_t Dim>
 double TransientDriver<Dim>::computeAdaptiveDt_() const {
-    // Cell size for the CFL estimate must be the *controlling* (smallest) cell
-    // dimension, not the geometric mean. sqrt(V)/cbrt(V) over-estimates it on
-    // stretched or anisotropic cells, so the advertised `cfl` value would be
-    // quietly exceeded exactly where PISO needs it most. We use the
-    // hydraulic size 2V/sum(face areas), which is <= the smallest cell
-    // dimension, and still blend 70% average / 30% minimum so a single tiny
-    // cell (e.g. in a cylinder boundary layer) does not collapse dt.
+    // Use hydraulic cell size 2V/sum(A_f); geometric mean overestimates CFL on skewed cells.
     const CFDSolver<Dim>& s = solver_;
     const std::size_t n = s.mesh_.nCells();
     const std::size_t nF = s.mesh_.nFaces();
@@ -259,20 +205,15 @@ double TransientDriver<Dim>::computeAdaptiveDt_() const {
     }
     if (count == 0) return std::min(s.config_.transient.maxDt, std::max(s.config_.transient.dt, s.config_.transient.minDt));
     double avgDx = sumDx / static_cast<double>(count);
-    // Blend: 70% avg, 30% min to avoid single tiny cell dominating; for uniform meshes min~avg
     double charDx = 0.7 * avgDx + 0.3 * minDx;
     if (charDx <= 1e-12) charDx = minDx;
     if (maxVel < 1e-12) return std::min(s.config_.transient.maxDt, std::max(s.config_.transient.dt, s.config_.transient.minDt));
-    // Clamp maxVel to at least the prescribed driving speed so a stalled field
-    // cannot let dt grow without bound.
     double velRef = std::max(maxVel, s.maxInletSpeed_);
     if (velRef < 1e-12) velRef = maxVel;
     double dtCFL = s.config_.transient.cfl * charDx / velRef;
     dtCFL = std::max(s.config_.transient.minDt, std::min(dtCFL, s.config_.transient.maxDt));
 
-    // Diffusive limit. The convective CFL alone ignores the k/omega diffusion
-    // time scale: with a large eddy viscosity an explicit-ish transport update
-    // can go unstable even though the flow CFL is small.
+    // Large nut can destabilize k/omega even at small flow CFL.
     if (s.turbulence_) {
         double maxNut = 0.0;
         const auto& nut = s.turbulence_->nut();
@@ -295,16 +236,8 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
 
     s.applyStoppingPolicy_();
 
-    // --- Transient state -------------------------------------------------
-    // initializeSolve_ may have loaded a checkpoint. If that checkpoint carried
-    // transient state we resume at the stored time with the stored dt and
-    // BDF2 history; otherwise we start a brand new run at t=0. Previously this
-    // was hard-coded to t=0, so "restart" silently replayed the whole run on
-    // top of a mid-run field and lost u^{n-1}.
     bool haveHistory = false;
-    // Driver-owned state resets (mirrors the old initializeSolve_ else
-    // branch); gated so a queued RestartState is not clobbered by the
-    // fresh-run reset.
+    // Gated so a queued RestartState isn't clobbered by the fresh-run reset.
     if (!s.hasRestoredTransientState_) {
         time_ = 0.0;
         velocityN_ = velocity;
@@ -366,14 +299,11 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
         pvdEntries_.clear();
     }
 
-    // Clamp dt to the configured limits, keeping whatever we restored.
     dt_ = std::max(s.config_.transient.minDt, std::min(dt_, s.config_.transient.maxDt));
     dtPrev_ = std::max(s.config_.transient.minDt,
                        std::min(dtPrev_, s.config_.transient.maxDt));
-    // Determine base name for PVD from transient.pvdFile or default
     pvdBaseName_ = s.config_.transient.pvdFile;
     if (pvdBaseName_.empty()) pvdBaseName_ = "transient";
-    // Remove extension if provided
     if (pvdBaseName_.size() > 4 && pvdBaseName_.substr(pvdBaseName_.size()-4) == ".pvd") {
         pvdBaseName_ = pvdBaseName_.substr(0, pvdBaseName_.size()-4);
     }
@@ -397,10 +327,8 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
         nSteps = static_cast<int>(std::ceil(s.config_.stoppingPolicy.transientPolicy.tEnd / dt_));
         if (nSteps < 1) nSteps = 1;
     }
-    // If adaptive, nSteps is just upper bound; we loop on time
     {
         std::string solverName = solverTypeToString(s.config_.solverType);
-        // Legacy piso bool still honored for compat
         if (s.config_.transient.piso && s.config_.solverType==SolverType::SIMPLE) solverName="PISO";
         std::cout << "Transient " << solverName << ": dt=" << dt_ << " tEnd="
                   << s.config_.stoppingPolicy.transientPolicy.tEnd
@@ -415,26 +343,18 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
     const int firstStep = step;
     const std::size_t stepBudget = s.config_.stoppingPolicy.transientPolicy.maxTimeSteps;
     if (!haveHistory) time_ = 0.0;
-    // For adaptive we loop while time < tEnd
     while (time_ < s.config_.stoppingPolicy.transientPolicy.tEnd - 1e-12) {
-        // A diverged run (NaN/inf or repeated residual growth) must stop, not
-        // keep integrating garbage to tEnd while writing output.
         if (s.aborted_) break;
-        // Pause/step boundary: the state below (time_, timeStep_, velocityN_,
-        // velocityNM1_) always describes the previous COMPLETED step, so a
-        // Cancel/Save from here is a valid restart point.
+        // State here always describes the last completed step (valid restart point).
         if (!s.waitIfPaused()) break;
 
         if (s.config_.transient.adaptiveCfl && step > 0) {
             double newDt = computeAdaptiveDt_();
-            // Limit change to 50% per step for stability (was 20%, too restrictive for shedding)
+            // Limit dt change to 50%/step for stability.
             newDt = std::max(0.5*dt_, std::min(newDt, 1.5*dt_));
             dt_ = newDt;
         }
-        // Truncate the final step so we land exactly on tEnd. This must come
-        // AFTER the adaptive limiter and must NOT be undone by the minDt clamp
-        // below, or the run overshoots tEnd (and changes dt without telling the
-        // BDF2 coefficients, which is exactly the inconsistency we fixed).
+        // Final-step truncation must follow the dt limiter and precede minDt clamp.
         if (time_ + dt_ > tEnd) dt_ = tEnd - time_;
         if (dt_ < s.config_.transient.minDt) dt_ = std::min(s.config_.transient.minDt, tEnd - time_);
         time_ += dt_;
@@ -444,12 +364,7 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
         bool isPISO = s.isPiso_();
         int nOuter = std::max(1, s.config_.stoppingPolicy.transientPolicy.maxOuterCorrectors);
         if (isPISO) {
-            // True PISO: 1 momentum predictor + up to nOuter pressure correctors
-            // (frozen dCoeff). No under-relaxation, no adaptive alphaP reduction
-            // inside correctors.
             performPISOPredictor_();
-            // PISO residual reduction: the predictor continuity is the reference
-            // for this time step. Reset it every step, never carry it over.
             pisoInitialResidual_ = s.predictedContinuity_;
             const auto& tp = s.config_.stoppingPolicy.transientPolicy;
             const int minCorrectors =
@@ -460,10 +375,6 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
                 s.updateResiduals_();
                 s.lastIterations_ = step * nOuter + corr + 1;
 
-                // Run at least minCorrectors, then stop once the continuity
-                // residual has fallen to `reduction` times the start-of-step
-                // value. reduction == 0 disables the test (always run to the
-                // cap). A zero initial residual is already converged.
                 bool reductionMet = false;
                 if (reduction > 0.0) {
                     if (!std::isfinite(pisoInitialResidual_)) {
@@ -477,14 +388,9 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
                 }
                 if (corr + 1 >= minCorrectors && reductionMet) break;
             }
-            // checkConvergence_ detects NaN/inf divergence; act on it instead of
-            // discarding the result and marching on to tEnd. Cancellation is
-            // deliberately NOT checked here: it is honoured at the step
-            // boundary, so the step we are in finishes consistently.
+            // Cancel is honoured only at the step boundary, so this step finishes.
             if (s.checkConvergence_(static_cast<std::size_t>(step), false, false)) break;
-            // Turbulence updated once per time step after PISO correctors (frozen during correctors)
             if (s.turbulence_ && s.config_.transient.enabled && dt_ > 0) {
-                // One turbulence iteration with the corrected velocity
                 TimeScheme ts = s.config_.transient.timeScheme;
                 if (s.timeStep_ == 1 && ts == TimeScheme::BDF2) ts = TimeScheme::Euler;
                 const Field<Dim>* kPrevPrev =
@@ -492,14 +398,11 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
                 const Field<Dim>* oPrevPrev =
                     (s.timeStep_ > 1 && dtPrev_ > 0.0) ? &omegaNM1_ : nullptr;
                 Field<Dim> dummyNut = s.turbulence_->nut();
-                // Use current corrected velocity
                 s.turbulence_->solveIterationTransient(velocity, s.config_.convectionScheme, dt_, dtPrev_, ts,
                                                        kN_, omegaN_, kPrevPrev, oPrevPrev);
                 s.relaxNut_(dummyNut);
             }
         } else {
-            // One below-tolerance snapshot ends the correctors; the hold streak
-            // belongs to the steady loop, not to this per-step gate.
             cfd::ConvergenceMonitor monitor(
                 cfd::steadyPolicyFromTransient(s.config_.stoppingPolicy.transientPolicy));
             for (int outer = 0; outer < nOuter; ++outer) {
@@ -517,11 +420,7 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
             }
             if (s.checkConvergence_(static_cast<std::size_t>(step), false, false)) break;
         }
-        // Roll the BDF2 history forward. dtPrev_ records the step size that
-        // produced velocityN_, which is what the next step's BDF2 coefficients
-        // are derived from. This must not be skipped on cancel: the time and
-        // step counters were already advanced above, so stopping earlier would
-        // leave the saved state describing a step that never happened.
+        // Roll history forward even on cancel: counters already advanced past this step.
         velocityNM1_ = velocityN_;
         s.hasVelocityHistory_ = true;
         velocityN_ = velocity;
@@ -537,7 +436,6 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
             s.config_.iterationCallback(step, s.lastContResid_, s.lastMomResid_);
         }
         saveTransientCheckpoint_(step, time_);
-        // Render callback: every step, independent of disk cadence.
         if (s.config_.renderCallback) {
             s.config_.renderCallback(step, time_, velocity, pressure);
         } else if (s.config_.transientCallback) {

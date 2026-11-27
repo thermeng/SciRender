@@ -45,47 +45,22 @@ public:
     const std::vector<char>& pressureMask() const { return pMask_; }
     const std::array<Field<Dim>, Dim>& pressureGradient() const { return pressureGrad_; }
 
-    // Recompute the least-squares pressure gradient. The compact Rhie-Chow
-    // face flux used by the residual diagnostics needs the gradient of the
-    // CURRENT pressure; the one left behind by the last solve() is the
-    // gradient of the pre-correction pressure.
     void refreshPressureGradient(const Field<Dim>& pressure);
 
-    // Inject a caller-owned Gradient (the same operator SIMPLE and
-    // correctVelocity use). When set, refreshPressureGradient() uses it
-    // instead of the internally-owned gradientCalc_.
     void setPressureGradient(Gradient<Dim>* g) { pressureGradient_ = g; }
 
-    // The number of cells that have no pressure equation at all (no interior
-    // face: a detached cell). Such a cell is excluded from the pressure
-    // unknowns and its mass balance can never be corrected, so the count is
-    // reported - otherwise the run silently never converges.
+    // Isolated cells are pinned and excluded; their mass balance cannot be corrected.
     std::size_t isolatedCellCount() const { return isolatedCellCount_; }
 
-    // Diagnostics of the last linear solve: the iteration count and the
-    // residual the solver ended with.
     std::size_t lastSolveIterations() const { return lastSolveIterations_; }
     double lastSolveResidual() const { return lastSolveResidual_; }
-    // True when the last solve produced a non-finite p'. Such a solve is a
-    // hard failure, not a slightly inaccurate one: the entries are zeroed to
-    // keep the field usable, but the caller must abort rather than continue
-    // from a correction that was never computed.
     bool lastSolveProducedNonFinite() const { return lastSolveProducedNonFinite_; }
-    // Pressure-outlet faces whose normal velocity is inward during the last
-    // solve. The diagnostic is a property of the flow state, not of any single
-    // corrector, so the caller reports it once per time step rather than letting
-    // every corrector repeat it. 0 means "no reverse flow at the outlets".
     std::size_t lastReverseFlowFaces() const { return lastReverseFlowFaces_; }
     const PressureSolverStats& pressureStats() const { return pressureStats_; }
     void resetPressureStats() { pressureStats_ = PressureSolverStats{}; }
-    // AMG hierarchy diagnostics (levels actually built and their sizes), for
-    // comparing against a  "Level / Size" table.
     bool amgBuilt() const { return amgBuilt_; }
     int amgLevels() const { return linearSolver_.amgLevels(0); }
-    // Returned by value: the dispatcher's accessor yields a temporary, so a
-    // reference return here would dangle (crashed the diagnosis print).
     std::vector<int> amgLevelSizes() const { return linearSolver_.amgLevelSizes(0); }
-    // Per-cycle relative residuals from the last AMG build/solve.
     const std::vector<double>& amgLastResidualHistory() const { return linearSolver_.amgLastResidualHistory(0); }
 
     void solve(
@@ -98,22 +73,14 @@ public:
         const std::atomic<bool>* cancel = nullptr);
 
 private:
-    // Map this component's config onto the shared linear-solver dispatcher.
     static typename LinearSolverDispatcher<Dim>::Config solverConfig_(const Config& cfg);
 
     const Mesh<Dim>& mesh_;
     Config config_;
-    // The least-squares gradient of the pressure field. Supplies the
-    // face-interpolated gradient that the Rhie-Chow correction subtracts.
-    // It is the same operator the velocity correction applies.
     std::unique_ptr<Gradient<Dim>> gradientCalc_;
-    // Non-owning pointer to a caller-injected Gradient (e.g. SIMPLE's
-    // pressureGradientCalc_). When set, refreshPressureGradient() uses it
-    // instead of gradientCalc_, ensuring all consumers share the same operator.
     Gradient<Dim>* pressureGradient_ = nullptr;
     std::array<Field<Dim>, Dim> pressureGrad_;
 
-    // Reusable buffers to avoid per-iteration allocation
     mutable std::vector<Triplet> triplets_;
     mutable Eigen::VectorXd bVec_;
     mutable std::vector<char> pMask_;
@@ -122,29 +89,20 @@ private:
     mutable Field<Dim> divU_;
     mutable std::vector<std::vector<std::pair<std::size_t, double>>> rowAcc_;
 
-    // The number of cells that have no pressure equation at all (no interior
-    // face: a detached cell). Such a cell is excluded from the pressure
-    // unknowns and its mass balance can never be corrected, so the count is
-    // reported - otherwise the run silently never converges.
     std::size_t isolatedCellCount_ = 0;
     bool isolatedCellsReported_ = false;
-    // Diagnostics of the last linear solve.
     std::size_t lastSolveIterations_ = 0;
     double lastSolveResidual_ = 0.0;
     bool lastSolveProducedNonFinite_ = false;
-    // Pressure-outlet faces with inward normal velocity during the last solve.
     std::size_t lastReverseFlowFaces_ = 0;
     mutable PressureSolverStats pressureStats_{};
 
-    // Unified linear-solver dispatch (replaces inline AMG + Krylov).
-    // Component 0 is used for the pressure solve.
     LinearSolverDispatcher<Dim> linearSolver_;
     bool amgBuilt_ = false;
 
     mutable SparseMatrix A_;
     mutable bool aPatternBuilt_ = false;
     mutable std::size_t aPatternHash_ = 0;
-    // O(nnz) value update — avoids O(nnz log nnz) sort + O(nnz) hash per iter
     mutable std::vector<int> aTripletToValuePos_;
 };
 

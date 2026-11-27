@@ -15,13 +15,6 @@ namespace fvm {
 
 inline constexpr std::size_t kNoNeighbor = static_cast<std::size_t>(-1);
 
-// ---------------------------------------------------------------------------
-// Prescribed (Dirichlet) cell values
-// ---------------------------------------------------------------------------
-
-// A prescribed value is a CELL value. The mask and the value list are two
-// independent optional buffers that callers size separately, so a masked entry
-// may only be read when BOTH of them cover the cell.
 inline bool prescribedValue(const std::vector<std::vector<char>>* mask,
                             const std::vector<std::vector<double>>* values,
                             std::size_t component, std::size_t cell, double& out) {
@@ -39,8 +32,6 @@ inline bool prescribedValue(const std::vector<std::vector<char>>& mask,
     return prescribedValue(&mask, &values, component, cell, out);
 }
 
-// Single-component form, for callers that assemble one velocity component at a
-// time and already hold that component's mask/value pair.
 inline bool prescribedValue(const std::vector<char>& mask,
                             const std::vector<double>& values,
                             std::size_t cell, double& out) {
@@ -50,10 +41,6 @@ inline bool prescribedValue(const std::vector<char>& mask,
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Face velocity
-// ---------------------------------------------------------------------------
-
 template<std::size_t Dim>
 inline double dotNormal(const std::array<double, Dim>& v, const double* normal) {
     double sum = 0.0;
@@ -61,9 +48,6 @@ inline double dotNormal(const std::array<double, Dim>& v, const double* normal) 
     return sum;
 }
 
-// Index of the component that dominates the (unit) normal. A slip/symmetry
-// face imposes the no-penetration condition on that component only; the
-// tangential components are free.
 template<std::size_t Dim>
 inline std::size_t dominantNormalComponent(const double* normal) {
     std::size_t dominant = 0;
@@ -75,25 +59,13 @@ inline std::size_t dominantNormalComponent(const double* normal) {
     return dominant;
 }
 
-// Exact linear interpolation of a face value between the two cell values at
-// the mesh's face weight: plain 0.5 is only correct on a uniform grid and
-// drops to first order on a skewed mesh. This is the one implementation of
-// the two-centre-to-face interpolation — PressureCorrection (legacy mode),
-// Gradient, SSTModel and Convection all read their face values through it.
+// Use the mesh face weight; a plain 0.5 average drops to first order on skewed meshes.
 template<typename T>
 inline T faceValueFromCentres(const T& pVal, const T& nVal, double weight) {
     return (1.0 - weight) * pVal + weight * nVal;
 }
 
-// Velocity at the face between `P` and `N`, or at a boundary face when
-// `N == kNoNeighbor` (the owner is extrapolated, `weight` is unused).
-//
-// A cell whose velocity is prescribed owns the WHOLE face it shares with a
-// neighbour, and the NEIGHBOUR takes priority. The momentum assembly, the
-// divergence, the pressure correction and the continuity residual all need
-// this same value: any difference between them is a mass imbalance the
-// pressure equation tries to cancel, which corrupts the pressure next to the
-// walls.
+// A prescribed-velocity cell owns the whole face; the neighbour takes priority.
 template<std::size_t Dim>
 inline std::array<double, Dim> interpolateFaceVelocity(
     const VectorField<Dim>& velocity,
@@ -116,18 +88,12 @@ inline std::array<double, Dim> interpolateFaceVelocity(
     return face;
 }
 
-// What a boundary face imposes on the velocity. Every VelocityBCType maps onto
-// exactly one of these three behaviours; that mapping is the entire BC policy
-// for a face and must not be re-derived per consumer.
 enum class FaceVelocityKind {
     Wall,       // NoSlip, Symmetry, SlipWall: no penetration, U.n = 0
     Prescribed, // Inlet, MovingWall: the whole face velocity is given
     Outflow,    // Outlet, PressureOutlet: zero gradient + backflow rule
 };
 
-// Classification predicates for consumers that only need to know which
-// behaviour a face has (diffusion type, tangential projection, ...). The value
-// itself always comes from boundaryFaceState() below.
 inline bool isPrescribedVelocityBC(VelocityBCType t) {
     return t == VelocityBCType::Inlet || t == VelocityBCType::MovingWall;
 }
@@ -143,21 +109,11 @@ inline bool isSlipVelocityBC(VelocityBCType t) {
 template<std::size_t Dim>
 struct BoundaryFaceState {
     FaceVelocityKind kind = FaceVelocityKind::Outflow;
-    // Face velocity, resolved per component. Wall faces carry the tangential
-    // projection so convective upwinding can read a component directly.
     std::array<double, Dim> velocity{};
-    // Dirichlet value of an inflow through an outlet (backflow).
     std::array<double, Dim> inflowVelocity{};
-    // U.n including the no-penetration and backflow rules. This is the only
-    // value a flux/divergence consumer should use.
     double normalVelocity = 0.0;
 };
 
-// Generic over the velocity container so both a VectorField (momentum
-// assembly) and an std::array<const Field<Dim>*, Dim> (Convection, which
-// holds one field per component) read the same way: at(d) == velocity[d][P].
-// Read velocity[d][P] for both a VectorField and an
-// std::array<const Field<Dim>*, Dim> (the form Convection::discretize holds).
 template<std::size_t Dim>
 inline double boundaryFaceVelAt(const VectorField<Dim>& velocity, std::size_t d, std::size_t P) {
     return velocity[d][P];
@@ -168,9 +124,6 @@ inline double boundaryFaceVelAt(const std::array<const Field<Dim>*, Dim>& veloci
     return (*velocity[d])[P];
 }
 
-// Generic over the velocity container so both a VectorField (momentum
-// assembly) and an std::array<const Field<Dim>*, Dim> (Convection, which
-// holds one field per component) read the same way: at(d) == velocity[d][P].
 template<std::size_t Dim, typename VelocityContainer>
 inline BoundaryFaceState<Dim> boundaryFaceState(
     const VelocityContainer& velocity, std::size_t P,
@@ -192,8 +145,6 @@ inline BoundaryFaceState<Dim> boundaryFaceState(
             const double un = dotNormal(interior, normal);
             for (std::size_t d = 0; d < Dim; ++d)
                 state.velocity[d] = interior[d] - un * normal[d];
-            // The normal component is removed by construction; pin it to zero
-            // so wall faces are exactly non-penetrating in every consumer.
             state.normalVelocity = 0.0;
             return state;
         }
@@ -210,12 +161,6 @@ inline BoundaryFaceState<Dim> boundaryFaceState(
         default: // Outlet, PressureOutlet
             state.kind = FaceVelocityKind::Outflow;
             for (std::size_t d = 0; d < Dim; ++d) state.velocity[d] = at(d);
-            // Backflow (inward normal velocity): the corrected normal velocity
-            // drives both the flux (normalVelocity) and the Dirichlet inflow
-            // velocity (inflowVelocity) used by the momentum assembly as the
-            // upwind state for reverse flow. applyBackflowCorrection reads
-            // suppressBackflow and backflowU/V/W, so honouring it here makes
-            // momentum and the pressure correction see the same face value.
             {
                 const double unOwner = dotNormal(state.velocity, normal);
                 std::array<double, Dim> normalArr{};

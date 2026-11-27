@@ -1,4 +1,3 @@
-// Cached-aggregation AMGHierarchy — no external linear solver dependency.
 #include "fvm/AMG.h"
 #include <Eigen/LU>
 #include <chrono>
@@ -18,16 +17,10 @@ namespace fvm {
 
 using cfd::AmgSettings;
 
-// ----------------------------------------------------------------------------
-// Anonymous-namespace aggregation helpers (free functions, no class state)
-// ----------------------------------------------------------------------------
-
 namespace {
 
 using AggRowMatrix = Eigen::SparseMatrix<double, Eigen::RowMajor>;
 
-// P^T A P with piecewise-constant P: every fine coefficient is added to the
-// (aggregate(row), aggregate(col)) entry.
 AggRowMatrix coarsenByAggregation(const AggRowMatrix& A,
                                   const std::vector<int>& agg, int nCoarse) {
     std::vector<Eigen::Triplet<double>> triplets;
@@ -42,10 +35,6 @@ AggRowMatrix coarsenByAggregation(const AggRowMatrix& A,
     out.setFromTriplets(triplets.begin(), triplets.end());
     out.makeCompressed();
 
-    // Sparsify: keep the diagonal plus up to maxPerRow largest-magnitude
-    // off-diagonal entries per row. The full Galerkin operator is kept, so
-    // this cap is generous -- it only guards against pathological density, it
-    // does not truncate the inter-aggregate couplings the next coarsening needs.
     constexpr int maxPerRow = 1000000;
     std::vector<Eigen::Triplet<double>> kept;
     kept.reserve(static_cast<std::size_t>(out.nonZeros()));
@@ -69,12 +58,6 @@ AggRowMatrix coarsenByAggregation(const AggRowMatrix& A,
     return out;
 }
 
-// Conservative aggregation: each ungrouped cell opens a group
-// and absorbs its strongest currently-ungrouped neighbour, then the
-// neighbour's strongest ungrouped neighbour, and so on up to groupSize.
-// "Strongest" is the largest |A_ij|; ungrouped neighbours are preferred so
-// the coarsening does not collapse to singletons. The coarse operator is the
-// Galerkin product R A P (coarsenByAggregation), which is conservative.
 int aggregateGreedy(const AggRowMatrix& A, int groupSize, std::vector<int>& agg) {
     const int n = static_cast<int>(A.rows());
     agg.assign(static_cast<std::size_t>(n), -1);
@@ -112,7 +95,6 @@ int aggregateGreedy(const AggRowMatrix& A, int groupSize, std::vector<int>& agg)
     return nGroups;
 }
 
-// Build the tentative prolongation T (piecewise constant): T(i, agg[i]) = 1.
 SparseMatrix buildTentativeProlongation(const SparseMatrix& A,
                                          const std::vector<int>& agg,
                                          int nCoarse) {
@@ -127,8 +109,6 @@ SparseMatrix buildTentativeProlongation(const SparseMatrix& A,
     return T;
 }
 
-// Jacobi-smooth the tentative prolongator:
-//   P = (I - omega * D^-1 * A)^degree * T
 SparseMatrix smoothProlongationJacobi(const SparseMatrix& A, const SparseMatrix& T,
                                        double omega, int degree) {
     int n = static_cast<int>(A.rows());
@@ -154,7 +134,6 @@ SparseMatrix smoothProlongationJacobi(const SparseMatrix& A, const SparseMatrix&
     return P;
 }
 
-// Galerkin coarse operator with smoothed prolongation: A_c = P^T * A * P
 SparseMatrix galerkinProductPAP(const SparseMatrix& P, const SparseMatrix& A) {
     SparseMatrix AP = A * P;
     SparseMatrix Ac = P.transpose() * AP;
@@ -164,9 +143,6 @@ SparseMatrix galerkinProductPAP(const SparseMatrix& P, const SparseMatrix& A) {
 }
 
 } // namespace
-// ============================================================================
-// AMGHierarchy implementation
-// ============================================================================
 
 void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
     const auto tBuild0 = std::chrono::steady_clock::now();
@@ -185,11 +161,6 @@ void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
 
         AggRowMatrix level = A;
         level.makeCompressed();
-        // Conservative aggregation groups each
-        // cell with its strongest ungrouped neighbour, up to "Coarsen by".
-        // The scalar default is 2 for Gauss-Seidel; 4 is the coupled/2D default
-        // and coarsens fast enough to avoid the deep, stalling hierarchy that
-        // groupSize=2 produces on an irregular 3D tet mesh.
         const int groupSize = 4;
         const int coarseTarget = 128;
         for (int depth = 0; depth < config_.maxLevels; ++depth) {
@@ -209,8 +180,6 @@ void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
         buildAggScatterCaches_();
 
     nlevels_ = static_cast<int>(levels_.size());
-    // The hierarchy is printed once by LinearSolverDispatcher, not on every
-    // O(nnz) operator refresh (which happens on every solve).
     built_ = !levels_.empty();
     buildSeconds_ += std::chrono::duration<double>(
         std::chrono::steady_clock::now() - tBuild0).count();
@@ -218,10 +187,7 @@ void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
 }
 
 void AMGHierarchy::buildFineScatter_(const SparseMatrix& A) {
-    // The fine operator is levels_[0].ARM (RowMajor). A is ColMajor. For every
-    // A value index k, record the RowMajor value index holding the same (i,j)
-    // entry. A row scan of the RowMajor matrix plus a binary search in the
-    // ColMajor column gives the mapping in O(nnz log deg).
+    // ColMajor A value index -> RowMajor fine-operator index, cached per pattern.
     auto& fine = levels_[0].ARM;
     const int nnz = A.nonZeros();
     fineScatter_.assign(static_cast<std::size_t>(nnz), -1);
@@ -263,10 +229,6 @@ void AMGHierarchy::buildDiagCache_(AMGLevel& level) {
                 level.invDiag[static_cast<std::size_t>(i)] = 1.0 / d;
         }
     }
-    // Row i of AT is column i of ARM: the residual update after a
-    // Gauss-Seidel row change is then an O(nnz) sweep. Only the Flexible
-    // cycle maintains that residual, so the V-cycle smoother never needs AT
-    // and must not pay for the transpose.
     if (config_.cycleType == AmgSettings::CycleType::Flexible) {
         level.AT = A.transpose();
         level.AT.makeCompressed();
@@ -308,8 +270,6 @@ void AMGHierarchy::refreshAggregationOperators_(const SparseMatrix& A) {
         levels_[0].ARM.rows() == A.rows() &&
         aggCaches_.size() == aggMaps_.size();
     if (havePattern) {
-        // O(nnz) value refresh: copy A's values into the cached RowMajor fine
-        // operator through the scatter built once per pattern.
         auto& fine = levels_[0].ARM;
         if (fineScatterReady_ &&
             fineScatter_.size() == static_cast<std::size_t>(A.nonZeros()) &&
@@ -372,8 +332,6 @@ bool AMGHierarchy::aggregationVcycle_(int level, const Eigen::VectorXd& b,
                                              Eigen::VectorXd& x) const {
     if (level < 0 || static_cast<std::size_t>(level) >= levels_.size())
         return false;
-    // Per-level timing for the verbose diagnostic (accumulated on every return
-    // path via this scope guard; levelSeconds_ is mutable).
     const auto tLvl0 = std::chrono::steady_clock::now();
     struct LevelTimer {
         const AMGHierarchy* self;
@@ -390,7 +348,6 @@ bool AMGHierarchy::aggregationVcycle_(int level, const Eigen::VectorXd& b,
     const int n = static_cast<int>(A.rows());
     if (n == 0 || b.size() != n || x.size() != n) return false;
 
-    // Respect the configured sweeps (scalar default: pre=0, post=1).
     const int pre = std::max(0, config_.preSweeps);
     const int post = std::max(0, config_.postSweeps);
 
@@ -651,8 +608,6 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
         return;
     }
 
-    // One matvec per level entry, not per sweep: r is maintained incrementally
-    // from here on by gaussSeidelResidual_.
     Eigen::VectorXd r = b - A * x;
     double res = r.norm();
     const double r0 = res;
@@ -661,17 +616,9 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
         return;
     }
 
-    //   Restriction Tolerance (flexAlpha, default 0.7) = β: if R_i > β*R_{i-1},
-    //     residual not dropping fast enough → go coarser.
-    //   Prolongation Tolerance (flexBeta, default 0.1) = α: if R_i < α*R_0,
-    //     level is sufficiently resolved → accept and return to finer grid.
     const double restrictionTol = config_.flexAlpha;   // β
     const double prolongationTol = config_.flexBeta;   // α
 
-    // i_max = sweeps for this level (fine vs coarse). The loop below mirrors
-    // the reference variable-cycle algorithm: relax, i++, terminate on α or
-    // i > i_max, and when the restriction gate fires apply the coarse
-    // correction and KEEP sweeping (not return).
     const int maxSweeps = std::max(
         0, (level == 0) ? config_.flexMaxFineRelaxations
                         : config_.flexMaxCoarseRelaxations);
@@ -693,7 +640,6 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
         ++i;
         res = r.norm();
         if (!std::isfinite(res)) {
-            // DBG: overflow diagnostic -- which level blew up and how large.
             std::cerr << "  [AMG overflow] level=" << level << " n=" << n
                       << " sweep=" << i << " max|x|="
                       << (x.size() ? x.cwiseAbs().maxCoeff() : 0.0)
@@ -704,17 +650,11 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
             return;
         }
 
-        // Prolongation / termination: level resolved (R_i < alpha*R_0), or the
-        // sweep budget is spent. R_i < alpha*R_0 with alpha = 0.1.
         if (res < prolongationTol * r0 || i >= maxSweeps) {
             if (outResNorm) *outResNorm = res;
             return;
         }
 
-        // Restriction: R_i > beta*R_{i-1} -> visit the coarser level.
-        // rPrev must be R_{i-1} = the residual after the PREVIOUS relaxation,
-        // i.e. the pre-correction residual of this sweep (NOT the post-coarse-
-        // correction residual, which would double-count the coarse effect).
         const double resThisSweep = res;   // R_i
         if (res > restrictionTol * rPrev && canCoarsen) {
             coarsenAndProlong_(level, r, x);
@@ -854,9 +794,6 @@ void AMGHierarchy::gaussSeidel(const AMGLevel& level,
                 const int* idx = inner + ib;
                 const double* v = vals + ib;
                 double sum = 0.0;
-                // The cached diagonal index splits the row: the off-diagonal
-                // sum keeps the exact accumulation order of the old
-                // col()!=i loop, with no per-entry branch.
                 for (int k = 0; k < dp; ++k) sum += v[k] * xp[idx[k]];
                 for (int k = dp + 1; k < len; ++k) sum += v[k] * xp[idx[k]];
                 if (!std::isfinite(sum)) continue;
@@ -894,8 +831,7 @@ void AMGHierarchy::gaussSeidelResidual_(const AMGLevel& level,
     const double* vals = A.valuePtr();
     const double* invDiag = level.invDiag.data();
     const int* diagPos = level.diagPos.data();
-    // Row i of AT is column i of A: relaxing x[i] by delta updates
-    // r[j] -= A[j,i] * delta for every j, in one O(nnz) sweep.
+    // Row i of AT is column i of A: one relaxation updates r in an O(nnz) sweep.
     const int* tOuter = level.AT.outerIndexPtr();
     const int* tInner = level.AT.innerIndexPtr();
     const double* tVals = level.AT.valuePtr();

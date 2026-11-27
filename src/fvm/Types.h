@@ -17,16 +17,7 @@ using Triplet = Eigen::Triplet<double>;
 enum class ConvectionScheme { Upwind, Central, SecondOrderUpwind };
 enum class TimeScheme { Euler, BDF2 };
 
-// Coefficients of the implicit time term
-//
-//   c0 * phi^{n+1}  -  cOld * phi^n  -  cOldPrev * phi^{n-1}   (diagonal / LHS)
-//   with (cOld*phi^n + cOldPrev*phi^{n-1}) moved to the right-hand side.
-//
-// For a uniform step this is the classic (3/2, -2, +1/2)/dt BDF2 pair.
-// For a varying step the coefficients MUST change: reusing the uniform ones
-// silently drops the scheme to roughly first order, and for a growing step
-// it is outright unstable. So we derive them from dt/dtPrev and fall back to
-// explicit Euler whenever no previous step is available.
+// Variable-step BDF2 coefficients depend on dt/dtPrev; fall back to Euler with no history.
 struct ImplicitTimeCoeffs {
     double c0 = 1.0;       // multiplies phi^{n+1} on the diagonal
     double cOld = 1.0;     // multiplies phi^n      on the RHS
@@ -45,8 +36,6 @@ inline ImplicitTimeCoeffs implicitTimeCoeffs(double dt, double dtPrev) {
         c.cOld = 2.0 / dt;
         c.cOldPrev = -0.5 / dt;
     } else {
-        // Variable-step BDF2 (r = dt_n / dt_{n-1}):
-        //   (1/dt_n) [ (1+2r)/(1+r) u^{n+1} - (1+r) u^n + r^2/(1+r) u^{n-1} ] = du/dt
         const double onePlusR = 1.0 + r;
         c.c0 = (1.0 + 2.0 * r) / (onePlusR * dt);
         c.cOld = onePlusR / dt;
@@ -58,9 +47,7 @@ inline ImplicitTimeCoeffs implicitTimeCoeffs(double dt, double dtPrev) {
 
 namespace detail {
 
-// FNV-1a hash of the sparse-matrix sparsity pattern (row/col indices only,
-// values excluded). Used to decide whether a preconditioner's pattern analysis
-// can be reused across solve calls when only matrix values change.
+// FNV-1a of row/col indices only, so pattern reuse survives value-only updates.
 inline std::size_t sparsityHash(const SparseMatrix& A) {
     std::size_t h = 1469598103934665603ull;
     auto mix = [&h](std::size_t v) {

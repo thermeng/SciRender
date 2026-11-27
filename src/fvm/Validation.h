@@ -6,8 +6,7 @@
 
 namespace fvm {
 
-// A Dirichlet mask/value pair must cover every cell: otherwise the prescribed
-// values are read out of bounds while the operator is assembled.
+// A short mask/value array would be read out of bounds during assembly.
 inline void validateDirichlet(std::size_t nCells, const std::vector<char>& mask,
                               const std::vector<double>& values) {
     if (mask.empty()) return;

@@ -16,25 +16,13 @@ struct BCSpec {
     std::unordered_map<std::size_t, FaceVelocityBC> faceVelBCs;
 };
 
-// A single face's boundary condition: replaces the five parallel arrays
-// (faceBC_, faceHasBC_, isPressureDirichletFace_, pressureOutletFaces_,
-// isPressureNeumannFace_) that had to stay aligned by convention.
-//
-// We store FaceVelocityBC directly (it carries type, u, v, w, pressureValue,
-// suppressBackflow, ...) and derive the pressure flags on the fly:
-//   - pressureDirichlet  <=> type == PressureOutlet
-//   - pressureNeumann    <=> type != PressureOutlet
 struct BCDiscretization {
-    // Cell-level data (kept as per-dimension arrays for now).
     std::vector<std::vector<char>> dirichletMask_;
     std::vector<std::vector<double>> dirichletVals_;
     std::vector<std::vector<char>> slipWallMask_;
     std::vector<char> isPressureNeumann_;
     std::vector<std::pair<std::size_t, double>> pressureOutletCells_;
 
-    // Face-level typed view: FaceVelocityBC per face replaces faceBC_.
-    // faceHasBC_ is kept as a separate flag because no-slip walls set it to 1
-    // even though their type is NoSlip — the two concepts are not equivalent.
     std::vector<FaceVelocityBC> faceBCs_;
     std::vector<char> faceHasBC_;
 
@@ -42,12 +30,10 @@ struct BCDiscretization {
     const std::vector<std::vector<double>>& dirichletVals() const noexcept { return dirichletVals_; }
     const std::vector<std::vector<char>>& slipWallMask() const noexcept { return slipWallMask_; }
 
-    // Per-dimension cell-level accessors.
     const std::vector<char>& dirichletMask(std::size_t d) const noexcept { return dirichletMask_[d]; }
     const std::vector<double>& dirichletVals(std::size_t d) const noexcept { return dirichletVals_[d]; }
     const std::vector<char>& slipWallMask(std::size_t d) const noexcept { return slipWallMask_[d]; }
 
-    // Face-level typed-view accessors.
     const std::vector<FaceVelocityBC>& faceBCs() const noexcept { return faceBCs_; }
     bool hasFaceBC(std::size_t f) const noexcept { return f < faceHasBC_.size() && faceHasBC_[f] != 0; }
     bool isPressureDirichletFace(std::size_t f) const noexcept { return f < faceBCs_.size() && faceBCs_[f].type == VelocityBCType::PressureOutlet; }
@@ -87,11 +73,6 @@ public:
     bool isDirty() const noexcept { return dirty_; }
     const BCDiscretization& discretization() const;
 
-    // Largest *prescribed* velocity magnitude anywhere in the domain, counting
-    // moving walls as well as inlets. This is the correct scale for the
-    // velocity-correction clamp and the p' limiter: a lid-driven cavity has no
-    // inlet at all, so an inlet-only scale would fall back to an arbitrary 1.0
-    // and the clamp could then override the lid velocity itself.
     double maxPrescribedSpeed(double fallback = 1.0) const;
 
 private:
