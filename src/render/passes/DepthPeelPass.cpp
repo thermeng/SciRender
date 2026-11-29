@@ -253,7 +253,9 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
         } else {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tempFbo);
-            while (glGetError() != GL_NO_ERROR) {}   // drain prior-pass errors
+            // Bounded: a lost context makes glGetError() sticky and an
+            // unbounded drain would hang the UI thread.
+            for (int i = 0; i < 64 && glGetError() != GL_NO_ERROR; ++i) {}
             glBlitFramebuffer(0, 0, vpW, vpH, 0, 0, vpW, vpH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
             const GLenum err = glGetError();
             if (err != GL_NO_ERROR) {

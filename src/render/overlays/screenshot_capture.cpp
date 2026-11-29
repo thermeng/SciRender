@@ -17,6 +17,9 @@ void ScreenshotCapture::ensureDisplayFbo(int w, int h, int samples) {
     if (m_displayW == w && m_displayH == h && m_displaySamples == samples && m_displayFbo.has())
         return;
 
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+
     m_displayFbo.reset();
     m_displayColor.reset();
     m_displayDepth.reset();
@@ -50,13 +53,14 @@ void ScreenshotCapture::ensureDisplayFbo(int w, int h, int samples) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_displayColor);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_displayDepth);
 
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        qWarning() << "Display FBO incomplete: 0x" << Qt::hex << glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        qWarning() << "Display FBO incomplete: 0x" << Qt::hex << status;
         m_displayFbo.reset();
         m_displayColor.reset();
         m_displayDepth.reset();
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 }
 
 void ScreenshotCapture::ensureScreenshotFbo(int w, int h, int samples) {
@@ -64,6 +68,9 @@ void ScreenshotCapture::ensureScreenshotFbo(int w, int h, int samples) {
 
     if (m_screenshotW == w && m_screenshotH == h && m_screenshotSamples == samples && m_screenshotFbo.has())
         return;
+
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
 
     m_screenshotFbo.reset();
     m_screenshotColor.reset();
@@ -101,7 +108,7 @@ void ScreenshotCapture::ensureScreenshotFbo(int w, int h, int samples) {
         m_screenshotColor.reset();
         m_screenshotDepth.reset();
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 }
 
 void ScreenshotCapture::ensureResolveFbo(int w, int h) {
@@ -109,6 +116,9 @@ void ScreenshotCapture::ensureResolveFbo(int w, int h) {
 
     if (m_resolveW == w && m_resolveH == h && m_resolveFbo.has())
         return;
+
+    GLint prevFbo = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
 
     m_resolveFbo.reset();
     m_resolveColor.reset();
@@ -129,7 +139,7 @@ void ScreenshotCapture::ensureResolveFbo(int w, int h) {
         m_resolveFbo.reset();
         m_resolveColor.reset();
     }
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
 }
 
 // ---------------------------------------------------------------------------

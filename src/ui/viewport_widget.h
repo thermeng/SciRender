@@ -74,6 +74,9 @@ private:
     QString m_pendingScreenshot;
     ScreenshotCapture m_screenshotCapture;
     bool m_dirty = true;
+    // Resize can invalidate GL resources for one frame; repaint a few extra
+    // frames so a transiently bad pass is replaced without a window resize.
+    int m_resizeSettle = 0;
 
     QElapsedTimer m_fpsClock;
     double m_fpsLast = 0.0;

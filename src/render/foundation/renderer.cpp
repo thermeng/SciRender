@@ -1339,7 +1339,8 @@ void Renderer::renderFrame() {
                     GLint defaultFbo = 0;
                     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &defaultFbo);
                     licTex = m_surfaceLicPass.render(m_state, drawList, meshManager,
-                                                     meshPass.uboHandle(), static_cast<GLuint>(defaultFbo), res);
+                                                     meshPass.uboHandle(), static_cast<GLuint>(defaultFbo),
+                                                     deviceW, deviceH, res);
                     if (licTex == 0) m_lastLicError = "LIC disabled: screen-space LIC pass failed";
                 }
             }

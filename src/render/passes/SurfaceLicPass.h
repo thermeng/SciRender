@@ -35,6 +35,7 @@ public:
                   const MeshGLManager& meshManager,
                   GLuint meshUbo,
                   GLuint defaultFbo,
+                  int targetW, int targetH,
                   const Resources& res);
 
 private:
@@ -46,7 +47,7 @@ private:
     GlProgram m_convolveProgram;
     GlFramebuffer m_flowFbo;
     GlTexture m_flowTex;      // RGBA16F
-    GlTexture m_flowDepth;    // depth24
+    GlRenderbuffer m_flowDepth; // depth/stencil renderbuffer
     GlFramebuffer m_licFbo;
     GlTexture m_licTex;       // R16F
     GlFramebuffer m_licFbo2;

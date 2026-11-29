@@ -88,7 +88,9 @@ void main() {
     bool pointUseScalar = uPointClip.y > 0.5;
     if (isPoint && !pointUseScalar) scalarBase = uSurfaceColor_Op.xyz;
 
-    ivec2 texel = ivec2(gl_FragCoord.xy);
+    // The LIC target can lag the draw target by a frame during a resize; clamp
+    // so out-of-range fragments reuse an edge texel instead of reading zero.
+    ivec2 texel = clamp(ivec2(gl_FragCoord.xy), ivec2(0), textureSize(uLicTex, 0) - ivec2(1));
     float licGray = texelFetch(uLicTex, texel, 0).r;
     if (!(licGray >= 0.0)) licGray = 0.5;
     licGray = clamp(licGray, 0.0, 1.0);

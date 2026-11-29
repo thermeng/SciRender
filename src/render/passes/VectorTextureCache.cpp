@@ -461,6 +461,15 @@ GLuint VectorTextureCache::textureForField(const std::string& name, const Render
     const std::string key = makeKey(name, isCell);
     auto it = m_entries.find(key);
     if (it != m_entries.end() && it->second.tex.has()) {
+        if (!glIsTexture(it->second.tex.get())) {
+            // The GL object was deleted behind the cache's back (context churn
+            // or an external invalidate). Release the stale id without calling
+            // glDeleteTextures: the number may already name a live object.
+            it->second.tex.release();
+            if (it->second.hasLru) m_lru.erase(it->second.lruIt);
+            m_entries.erase(it);
+            return buildTexture(name, mesh, boxMin, boxMax, placement, snap);
+        }
         // Structured fields know their dims cheaply, so verify them. For an
         // unstructured field the entry is authoritative: content changes are
         // handled by invalidateAll(), never by re-scanning every frame.

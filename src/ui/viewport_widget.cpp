@@ -21,6 +21,28 @@
 #include <QElapsedTimer>
 #include <QPainter>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+namespace {
+void GLAPIENTRY glDebugCallback(GLenum source, GLenum type, GLuint id, GLenum severity,
+                                GLsizei length, const GLchar* message, const void* userParam) {
+    (void)length; (void)userParam;
+    if (type == GL_DEBUG_TYPE_PERFORMANCE) return;
+    const char* sev = severity == GL_DEBUG_SEVERITY_HIGH ? "HIGH"
+                    : severity == GL_DEBUG_SEVERITY_MEDIUM ? "MED"
+                    : severity == GL_DEBUG_SEVERITY_LOW ? "LOW" : "NOTE";
+    const char* typ = type == GL_DEBUG_TYPE_ERROR ? "ERROR"
+                    : type == GL_DEBUG_TYPE_UNDEFINED_BEHAVIOR ? "UB"
+                    : type == GL_DEBUG_TYPE_DEPRECATED_BEHAVIOR ? "DEPRECATED" : "OTHER";
+    const char* tmp = std::getenv("TEMP");
+    if (FILE* f = std::fopen((std::string(tmp ? tmp : ".") + "/scirender_gldebug.log").c_str(), "a")) {
+        std::fprintf(f, "[GLDBG] %s/%s src=0x%x id=%u: %s\n", sev, typ, source, id, message);
+        std::fclose(f);
+    }
+}
+}
 
 ViewportWidget::ViewportWidget(int msaaSamples, QWidget* parent)
     : QOpenGLWidget(parent), m_msaaSamples(msaaSamples) {
@@ -140,6 +162,12 @@ void ViewportWidget::initializeGL() {
     if (!scene) return;
 
     scene->initGLAD();
+    // GL 4.6 has ARB_debug_output in core: capture driver diagnostics so GL
+    // errors can be attributed to the exact offending call.
+    glEnable(GL_DEBUG_OUTPUT);
+    glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+    glDebugMessageCallback(glDebugCallback, nullptr);
+    glDebugMessageControl(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, nullptr, GL_TRUE);
     scene->reinitForNewContext();
     loadShaders();
     scene->initColorbarOverlay();
@@ -209,6 +237,7 @@ void ViewportWidget::resizeGL(int w, int h) {
     const float dpr = static_cast<float>(devicePixelRatioF());
     scene->setDevicePixelRatio(dpr);
     scene->resizeViewport(w, h);
+    m_resizeSettle = 3;
     m_dirty = true;
     update();
 
@@ -227,7 +256,8 @@ void ViewportWidget::paintGL() {
 
     const bool continuous = (scene->autoRotate() || scene->showFps()
                              || scene->isParticlesAnimating()
-                             || scene->consumeLodSettle());
+                             || scene->consumeLodSettle()
+                             || m_resizeSettle > 0);
     if (!m_dirty && !continuous && m_pendingScreenshot.isEmpty()) return;
 
     // Process any pending mesh upload first so that scalar updates bind to
@@ -248,17 +278,16 @@ void ViewportWidget::paintGL() {
         }
     }
 
-    // Ensure the persistent display FBO matches the current viewport.
-    const int fbW = static_cast<int>(width() * devicePixelRatioF());
-    const int fbH = static_cast<int>(height() * devicePixelRatioF());
+    // Render into the persistent display FBO, then blit to Qt's FBO. Size the
+    // FBO from the SAME source renderFrame() uses for glViewport — during a
+    // rapid splitter drag, width() here can be newer than the renderer's
+    // cached size and the two would disagree, leaving a stale/garbage frame.
+    const int fbW = scene->effectiveDeviceW();
+    const int fbH = scene->effectiveDeviceH();
     m_screenshotCapture.ensureDisplayFbo(fbW, fbH, m_msaaSamples);
-
-    // Render into the persistent display FBO.
     glBindFramebuffer(GL_FRAMEBUFFER, m_screenshotCapture.displayFboId());
     scene->renderFrame();
 
-    // Blit the display FBO to the default framebuffer for on-screen display.
-    // MSAA resolve happens automatically if the display FBO is multisampled.
     const GLuint defaultFbo = static_cast<GLuint>(defaultFramebufferObject());
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, defaultFbo);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, m_screenshotCapture.displayFboId());
@@ -266,6 +295,10 @@ void ViewportWidget::paintGL() {
                       GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, defaultFbo);
 
+    if (m_resizeSettle > 0) {
+        --m_resizeSettle;
+        update(); // the extra settle frames must actually be scheduled
+    }
     m_dirty = continuous;
 
     // FPS measurement.
@@ -331,8 +364,9 @@ void ViewportWidget::deferredCapture(const QString& path) {
     int fbW = 0;
     int fbH = 0;
     if (viewportRes) {
-        fbW = static_cast<int>(width() * devicePixelRatioF());
-        fbH = static_cast<int>(height() * devicePixelRatioF());
+        // Match the display FBO that paintGL actually rendered into.
+        fbW = scene->effectiveDeviceW();
+        fbH = scene->effectiveDeviceH();
     } else {
         const int idx = (resMode >= 1 && resMode <= 4) ? resMode : 0;
         fbW = kResolutions[idx].w;

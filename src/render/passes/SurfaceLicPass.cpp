@@ -5,6 +5,7 @@
 
 #include <glad/gl.h>
 #include <algorithm>
+#include <iostream>
 #include <random>
 #include <vector>
 
@@ -44,7 +45,7 @@ void SurfaceLicPass::init(const ShaderSources& sources) {
 
 void SurfaceLicPass::ensureTargets(int w, int h) {
     if (w <= 0 || h <= 0) return;
-    if (m_w == w && m_h == h && m_flowFbo.has() && m_licFbo.has()) return;
+    if (m_w == w && m_h == h && m_flowFbo.has() && m_licFbo.has() && m_licFbo2.has()) return;
     m_w = w; m_h = h;
 
     if (m_flowTex.has()) m_flowTex.reset();
@@ -63,7 +64,8 @@ void SurfaceLicPass::ensureTargets(int w, int h) {
     glTextureParameteri(m_flowTex, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     glCreateRenderbuffers(1, m_flowDepth.ptr());
-    glNamedRenderbufferStorage(m_flowDepth, GL_DEPTH24_STENCIL8, w, h);
+    const GLenum flowDepthFormat = GLAD_GL_ARB_depth_buffer_float ? GL_DEPTH32F_STENCIL8 : GL_DEPTH24_STENCIL8;
+    glNamedRenderbufferStorage(m_flowDepth, flowDepthFormat, w, h);
 
     glCreateFramebuffers(1, m_flowFbo.ptr());
     glNamedFramebufferTexture(m_flowFbo, GL_COLOR_ATTACHMENT0, m_flowTex, 0);
@@ -81,12 +83,25 @@ void SurfaceLicPass::ensureTargets(int w, int h) {
     };
     makeLicTarget(m_licTex, m_licFbo);
     makeLicTarget(m_licTex2, m_licFbo2);
+
+    // An incomplete target must not be cached as valid: drop it so the next
+    // frame rebuilds it instead of rendering into (and sampling) nothing.
+    auto checkTarget = [](GlFramebuffer& fbo, const char* name) {
+        const GLenum status = glCheckNamedFramebufferStatus(fbo, GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            std::cerr << "LIC framebuffer incomplete: " << name << "\n";
+            fbo.reset();
+        }
+    };
+    checkTarget(m_flowFbo, "flow");
+    checkTarget(m_licFbo, "lic");
+    checkTarget(m_licFbo2, "lic2");
 }
 
 void SurfaceLicPass::ensureNoise(int grain) {
     if (grain <= 0) grain = 64;
     if (grain > 128) grain = 128;
-    if (m_noiseTex.has() && m_noiseGrain == grain) return;
+    if (m_noiseTex.has() && m_noiseGrain == grain && glIsTexture(m_noiseTex.get())) return;
     if (m_noiseTex.has()) m_noiseTex.reset();
     std::vector<unsigned char> noise(static_cast<size_t>(grain) * grain);
     std::mt19937 rng(12345);
@@ -113,12 +128,15 @@ GLuint SurfaceLicPass::render(const RenderRenderState& state,
                               const MeshGLManager& meshManager,
                               GLuint meshUbo,
                               GLuint defaultFbo,
+                              int targetW, int targetH,
                               const Resources& res) {
-    if (!hasProgram() || !res.valid() || drawList.empty() || !meshManager.hasMeshes()) return 0;
+    if (!hasProgram() || !res.valid() || !glIsTexture(res.vectorTex) ||
+        drawList.empty() || !meshManager.hasMeshes()) return 0;
+    if (targetW <= 0 || targetH <= 0) return 0;
+    GLStateGuard stateGuard;
     GLint vp[4] = {0, 0, 0, 0};
     glGetIntegerv(GL_VIEWPORT, vp);
-    const int w = vp[2], h = vp[3];
-    if (w <= 0 || h <= 0) return 0;
+    const int w = targetW, h = targetH;
     ensureTargets(w, h);
     ensureNoise(state.licNoiseGrain);
     if (!m_flowFbo.has() || !m_licFbo.has() || !m_noiseTex.has()) return 0;
@@ -126,7 +144,6 @@ GLuint SurfaceLicPass::render(const RenderRenderState& state,
     GLint prevFbo = 0;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
     const GLuint srcFbo = defaultFbo ? defaultFbo : static_cast<GLuint>(prevFbo);
-
     // --- Flow pass ---
     glBindFramebuffer(GL_FRAMEBUFFER, m_flowFbo);
     glViewport(0, 0, w, h);

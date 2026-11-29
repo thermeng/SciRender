@@ -179,7 +179,9 @@ bool PlotKernel::tryDispatch() {
 bool PlotKernel::dispatchGpu(const std::vector<float>& scalars, int numBins, float dataMin, float dataMax,
                               std::vector<uint32_t>& outBins) {
     // Clear any prior error so dispatch error is isolated
-    while (glGetError() != GL_NO_ERROR) {}
+    // Bounded: a lost context makes glGetError() sticky; an unbounded drain
+    // would hang the UI thread during a resize.
+    for (int i = 0; i < 64 && glGetError() != GL_NO_ERROR; ++i) {}
     // Unbind before orphaning (same pattern as MeshGLManager::dispatchLodCompute)
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
