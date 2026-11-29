@@ -44,6 +44,7 @@ public:
     }
     const std::vector<char>& pressureMask() const { return pMask_; }
     const std::array<Field<Dim>, Dim>& pressureGradient() const { return pressureGrad_; }
+    const std::array<Field<Dim>, Dim>& pPrimeGradient() const { return pPrimeGrad_; }
 
     void refreshPressureGradient(const Field<Dim>& pressure);
 
@@ -80,6 +81,7 @@ private:
     std::unique_ptr<Gradient<Dim>> gradientCalc_;
     Gradient<Dim>* pressureGradient_ = nullptr;
     std::array<Field<Dim>, Dim> pressureGrad_;
+    std::array<Field<Dim>, Dim> pPrimeGrad_;
 
     mutable std::vector<Triplet> triplets_;
     mutable Eigen::VectorXd bVec_;

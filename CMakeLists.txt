@@ -222,6 +222,8 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/cfd/convergence_policy.cpp
         src/cfd/field_utils.h
         src/cfd/mesh_build_policy.h
+        src/cfd/mesh_quality.h
+        src/cfd/mesh_quality.cpp
         src/cfd/cfd_mesh_adapter.h
         src/cfd/cfd_mesh_adapter.cpp
         src/cfd/cfd_result_builder.h

@@ -226,7 +226,7 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
     std::vector<std::array<double, Dim>> vertices(static_cast<std::size_t>(nvert));
     if constexpr (Dim == 2) {
         // 2D cells with a third coordinate are a surface mesh in 3D space
-        // (e.g. a StarCCM+ boundary export), not a CFD volume mesh. Reading
+        // (e.g. a a third-party mesher boundary export), not a CFD volume mesh. Reading
         // it as Mesh<2> would silently drop Z, so reject unless truly planar.
         if (ncoords >= 3) {
             DataType_t dt = CGNS_ENUMV(DataTypeNull);
@@ -416,7 +416,7 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
 
         if (pst == CGNS_ENUMV(PointRange)) {
             // A contiguous index range [start, end] — valid on unstructured
-            // zones too; StarCCM+ exports boundary-element ranges this way.
+            // zones too; a third-party mesher exports boundary-element ranges this way.
             if (npnts != 2 || pnts[0] < 1 || pnts[1] < pnts[0]) {
                 throw std::runtime_error("CGNSReader: BC '" + group +
                                          "' has a malformed PointRange");

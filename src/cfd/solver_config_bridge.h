@@ -4,6 +4,7 @@
 #include "cfd/convergence_policy.h"
 #include "fvm/SIMPLE.h"
 #include "fvm/SIMPLETypes.h"
+#include <algorithm>
 
 namespace cfd {
 
@@ -29,7 +30,7 @@ inline typename fvm::SIMPLE<Dim>::Config toFvmConfig(const CaseSettings& setting
     // subobject, so without forwarding them here the case values are silently
     // ignored: the 3D hurdle case asks for 1 pressure corrector and the solver
     // ran 3, which made p' grow 100 -> 702 -> 1.3e5 inside one outer iteration.
-    sc.pressureCorrectors = settings.pressureCorrectors;
+
     sc.limitPressureCorrection = settings.limitPressureCorrection;
     sc.pressureCorrectionLimit = settings.pressureCorrectionLimit;
     sc.turbulenceAmgMaxResidual = settings.turbulenceAmgMaxResidual;
@@ -46,19 +47,9 @@ inline typename fvm::SIMPLE<Dim>::Config toFvmConfig(const CaseSettings& setting
     // turbulence, transient mode). Inapplicable equations (Momentum W in 2D,
     // k/omega without turbulence) are excluded from the gate here so the
     // solver never has to reason about dimension/turbulence inside the loop.
-    //
-    // A programmatic caller can hand us min > max (the UI validates, the
-    // controller setter and case loader do not). Clamp rather than reject the
-    // whole policy: falling back to defaults silently changes tEnd and the
-    // corrector cap, which is far worse than running one fewer corrector.
-    auto stopping = settings.stopping;
-    if (stopping.transient.minOuterCorrectors >
-        stopping.transient.maxOuterCorrectors) {
-        stopping.transient.minOuterCorrectors =
-            stopping.transient.maxOuterCorrectors;
-    }
+    // Callers validate before reaching here.
     auto resolved = resolveStoppingPolicy(
-        stopping, Dim == 3, settings.turbulence, settings.transient.enabled);
+        settings.stopping, Dim == 3, settings.turbulence, settings.transient.enabled);
     // Callers validate before reaching here; fall back to an empty policy
     // (iteration limit 0) so an invalid config cannot run forever.
     sc.stoppingPolicy = resolved.value_or(cfd::ResolvedStoppingPolicy{});

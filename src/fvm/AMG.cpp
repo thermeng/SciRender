@@ -1,5 +1,6 @@
 #include "fvm/AMG.h"
 #include <Eigen/LU>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -10,6 +11,7 @@
 #include <ostream>
 #include <queue>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -65,32 +67,61 @@ int aggregateGreedy(const AggRowMatrix& A, int groupSize, std::vector<int>& agg)
         for (int i = 0; i < n; ++i) agg[static_cast<std::size_t>(i)] = i;
         return n;
     }
+
+    // Group cells with their strongest neighbours. Sorting the couplings first
+    // gives ungrouped neighbours preference and avoids leaving isolated cells
+    // behind when a greedy row-by-row pass consumes the neighbours of later
+    // rows. Group size is a target: the fallback below pairs leftovers so the
+    // level still roughly halves.
+    std::vector<std::tuple<double, int, int>> edges;
+    edges.reserve(static_cast<std::size_t>(A.nonZeros()));
+    for (int row = 0; row < A.outerSize(); ++row) {
+        for (AggRowMatrix::InnerIterator it(A, row); it; ++it) {
+            const int col = it.col();
+            if (col <= row) continue;
+            const double w = std::abs(it.value());
+            if (w > 0.0) edges.emplace_back(w, row, col);
+        }
+    }
+    std::sort(edges.begin(), edges.end(), [](const auto& a, const auto& b) {
+        return std::get<0>(a) > std::get<0>(b);
+    });
+
     int nGroups = 0;
-    std::vector<int> members;
-    members.reserve(static_cast<std::size_t>(groupSize));
-    for (int i = 0; i < n; ++i) {
-        if (agg[static_cast<std::size_t>(i)] >= 0) continue;
+    for (const auto& edge : edges) {
+        const int i = std::get<1>(edge);
+        const int j = std::get<2>(edge);
+        if (agg[static_cast<std::size_t>(i)] >= 0 || agg[static_cast<std::size_t>(j)] >= 0)
+            continue;
         const int group = nGroups++;
         agg[static_cast<std::size_t>(i)] = group;
-        members.clear();
-        members.push_back(i);
-        int count = 1;
-        while (count < groupSize) {
-            int bestJ = -1;
-            double bestVal = -1.0;
-            for (int m : members) {
-                for (AggRowMatrix::InnerIterator it(A, m); it; ++it) {
-                    const int j = it.col();
-                    if (j == m || agg[static_cast<std::size_t>(j)] >= 0) continue;
-                    const double v = std::abs(it.value());
-                    if (v > bestVal) { bestVal = v; bestJ = j; }
-                }
-            }
-            if (bestJ < 0) break;
-            agg[static_cast<std::size_t>(bestJ)] = group;
-            members.push_back(bestJ);
-            ++count;
+        agg[static_cast<std::size_t>(j)] = group;
+    }
+
+    // Remaining cells have no unassigned neighbour. Attach to the strongest
+    // existing neighbour group; if none exists, pair leftovers together.
+    std::vector<int> leftovers;
+    for (int i = 0; i < n; ++i) {
+        if (agg[static_cast<std::size_t>(i)] >= 0) continue;
+        int group = -1;
+        double best = -1.0;
+        for (AggRowMatrix::InnerIterator it(A, i); it; ++it) {
+            const int j = it.col();
+            if (j == i || agg[static_cast<std::size_t>(j)] < 0) continue;
+            const double w = std::abs(it.value());
+            if (w > best) { best = w; group = agg[static_cast<std::size_t>(j)]; }
         }
+        if (group >= 0) agg[static_cast<std::size_t>(i)] = group;
+        else leftovers.push_back(i);
+    }
+    for (std::size_t k = 0; k + 1 < leftovers.size(); k += 2) {
+        const int group = nGroups++;
+        agg[static_cast<std::size_t>(leftovers[k])] = group;
+        agg[static_cast<std::size_t>(leftovers[k + 1])] = group;
+    }
+    if (!leftovers.empty() && leftovers.size() % 2 == 1) {
+        const int i = leftovers.back();
+        agg[static_cast<std::size_t>(i)] = nGroups++;
     }
     return nGroups;
 }
@@ -161,17 +192,17 @@ void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
 
         AggRowMatrix level = A;
         level.makeCompressed();
-        const int groupSize = 4;
-        const int coarseTarget = 128;
+        const int groupSize = std::max(2, config_.coarseningGroupSize);
         for (int depth = 0; depth < config_.maxLevels; ++depth) {
             const int n = static_cast<int>(level.rows());
             std::vector<int> agg;
             const int nCoarse = aggregateGreedy(level, groupSize, agg);
-            if (nCoarse >= n || nCoarse <= 0) break;
+            // Fluent User Guide 26.5.1: stop before a level with fewer than
+            // three equations. Do not add that level to the hierarchy.
+            if (nCoarse >= n || nCoarse < 3) break;
             aggMaps_.push_back(std::move(agg));
             aggSizes_.push_back(nCoarse);
             level = coarsenByAggregation(level, aggMaps_.back(), nCoarse);
-            if (nCoarse <= coarseTarget) break;
         }
     }
 
@@ -351,7 +382,11 @@ bool AMGHierarchy::aggregationVcycle_(int level, const Eigen::VectorXd& b,
     const int pre = std::max(0, config_.preSweeps);
     const int post = std::max(0, config_.postSweeps);
 
-    for (int s = 0; s < pre; ++s) gaussSeidel(lev, b, x, 1, true);
+    // One AMG relaxation is a symmetric GS pass: forward then backward.
+    for (int s = 0; s < pre; ++s) {
+        gaussSeidel(lev, b, x, 1, true);
+        gaussSeidel(lev, b, x, 1, false);
+    }
 
     const bool hasCoarse = static_cast<std::size_t>(level) < aggMaps_.size();
     if (hasCoarse) {
@@ -391,7 +426,11 @@ bool AMGHierarchy::aggregationVcycle_(int level, const Eigen::VectorXd& b,
         return true;
     }
 
-    for (int s = 0; s < post; ++s) gaussSeidel(lev, b, x, 1, false);   // backward (symmetric GS)
+    // One post-relaxation is a full symmetric GS iteration (forward + backward).
+    for (int s = 0; s < post; ++s) {
+        gaussSeidel(lev, b, x, 1, true);
+        gaussSeidel(lev, b, x, 1, false);
+    }
     return x.allFinite();
 }
 
@@ -410,7 +449,14 @@ bool AMGHierarchy::solveAggregation_(const Eigen::VectorXd& b, Eigen::VectorXd& 
         std::cerr << "  [solveAgg] bnorm NON-FINITE\n";
         return false;
     }
-    if (bnorm < 1e-30) { x.setZero(); return true; }
+    if (bnorm < 1e-30) {
+        x.setZero();
+        lastResidualHistory_.clear();
+        lastResidualHistory_.push_back(0.0);
+        lastIterations_ = 0;
+        lastResidual_ = 0.0;
+        return true;
+    }
 
     const int maxIt = std::max(1, config_.maxIterations);
     const double tol = std::max(1e-16, config_.tolerance);
@@ -465,38 +511,17 @@ void AMGHierarchy::printHierarchy(const char* name, std::ostream& os) const {
         os << ratio;
     }
     os << "\n";
-    if (config_.verbosity == cfd::AmgSettings::Verbosity::Diagnosis) {
-        os << "    level    cells      nnz   time (s)\n";
-        for (int l = 0; l < nlevels_; ++l) {
-            const auto idx = static_cast<std::size_t>(l);
-            const int sz = idx < levelSizes_.size() ? levelSizes_[idx] : 0;
-            const int nnz = idx < levels_.size() ? static_cast<int>(levels_[idx].ARM.nonZeros()) : 0;
-            const double el = idx < levelSeconds_.size() ? levelSeconds_[idx] : 0.0;
-            char buf[128];
-            std::snprintf(buf, sizeof(buf), "%8d %8d %10d %10.4f\n", l, sz, nnz, el);
-            os << buf;
-        }
-    }
 }
 
 void AMGHierarchy::printVerbose(const char* name, std::ostream& os) const {
-    const int cycles = std::max(1, config_.flexMaxSweeps);
-    const int pre = std::max(0, config_.preSweeps);
-    const int post = std::max(0, config_.postSweeps);
-
-    (void)cycles; (void)pre; (void)post;
+    os << "  " << name << " equation:\n";
+    char buf[128];
+    std::snprintf(buf, sizeof(buf), "    tol.   %.4e\n", config_.tolerance);
+    os << buf;
     const std::size_t nh = lastResidualHistory_.size();
-    os << "  " << name << ": AMG " << lastIterations_ << " cycle(s), final residual "
-       << (nh ? lastResidualHistory_.back() : lastResidual_) << "\n";
-    if (nh) {
-        const std::size_t shown = std::min<std::size_t>(12, nh);
-        os << "    last " << shown << " relative residuals:";
-        for (std::size_t i = nh - shown; i < nh; ++i) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), " % .3e", lastResidualHistory_[i]);
-            os << buf;
-        }
-        os << "\n";
+    for (std::size_t i = 0; i < nh; ++i) {
+        std::snprintf(buf, sizeof(buf), "    %4zu %.4e\n", i, lastResidualHistory_[i]);
+        os << buf;
     }
 
     std::size_t maxMem = 0;
@@ -514,59 +539,6 @@ void AMGHierarchy::printVerbose(const char* name, std::ostream& os) const {
     os << tbuf;
 }
 
-bool AMGHierarchy::applyFlexibleFineCycle_(const Eigen::VectorXd& b,
-                                                  Eigen::VectorXd& x) const {
-    const int n = n_;
-    if ((int)x.size() != n) { x.resize(n); x.setZero(); }
-    if (!b.allFinite()) return false;
-    const double bnorm = b.norm();
-    if (!std::isfinite(bnorm) || bnorm < 1e-30) return true;
-
-    const int sweeps = std::max(1, config_.flexMaxSweeps);
-    const double r0 = (b - levels_[0].ARM * x).norm();
-    if (!std::isfinite(r0) || r0 == 0.0) return true;
-    const double gate = config_.flexAlpha * r0;
-    for (int s = 0; s < sweeps; ++s) {
-        fineGaussSeidel_(b, x, 1);
-        const double res = (b - levels_[0].ARM * x).norm();
-        if (!std::isfinite(res)) { x.setZero(); return false; }
-        if (res < gate) break;
-    }
-    return x.allFinite();
-}
-
-bool AMGHierarchy::solveFlexibleFine_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                                             const std::atomic<bool>* cancel) const {
-    if (static_cast<int>(x.size()) != n_) { x.resize(n_); x.setZero(); }
-    if (!b.allFinite()) return false;
-    const double bnorm = b.norm();
-    if (!std::isfinite(bnorm)) return false;
-    if (bnorm < 1e-30) { x.setZero(); return true; }
-
-    const int maxIt = std::max(1, config_.maxIterations);
-    const double tol = std::max(1e-16, config_.tolerance);
-    const double r0 = (b - levels_[0].ARM * x).norm();
-    double prev = std::numeric_limits<double>::max();
-    lastResidualHistory_.clear();
-    lastResidualHistory_.push_back(r0 / bnorm);
-    lastIterations_ = 0;
-    lastResidual_ = r0 / bnorm;
-    for (int iter = 0; iter < maxIt; ++iter) {
-        if (cancel && cancel->load()) return false;
-        if (!applyFlexibleFineCycle_(b, x)) return false;
-        const double rel = (b - levels_[0].ARM * x).norm() / bnorm;
-        lastResidualHistory_.push_back(rel);
-        lastIterations_ = iter + 1;
-        lastResidual_ = rel;
-        if (rel < tol) return true;
-        if (rel > prev * config_.stagnationFactor && iter >= config_.stagnationMinIter)
-            return rel < tol * config_.stagnationLooseFactor;
-        prev = rel;
-    }
-    lastResidual_ = (b - levels_[0].ARM * x).norm() / bnorm;
-    return lastResidual_ < tol * config_.stagnationLooseFactor;
-}
-
 bool AMGHierarchy::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                                const std::atomic<bool>* cancel) {
     if (!built_) return false;
@@ -577,11 +549,25 @@ bool AMGHierarchy::solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
     return ok;
 }
 
-bool AMGHierarchy::applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x) const {
+bool AMGHierarchy::applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+                              double* outRelativeResidual) const {
+    if (outRelativeResidual) *outRelativeResidual = std::numeric_limits<double>::infinity();
     if (!built_) return false;
-    if (config_.cycleType == AmgSettings::CycleType::Flexible)
-        return applyFlexibleCycle_(b, x);
-    return aggregationVcycle_(0, b, x);
+    const double bnorm = b.norm();
+    bool ok = false;
+    if (config_.cycleType == AmgSettings::CycleType::Flexible) {
+        double absolute = 0.0;
+        ok = applyFlexibleCycle_(b, x, &absolute);
+        if (outRelativeResidual)
+            *outRelativeResidual = (bnorm > 0.0) ? absolute / bnorm : 0.0;
+        return ok;
+    }
+    ok = aggregationVcycle_(0, b, x);
+    if (outRelativeResidual) {
+        const double r = (b - levels_[0].ARM * x).norm();
+        *outRelativeResidual = (bnorm > 0.0) ? r / bnorm : 0.0;
+    }
+    return ok;
 }
 
 bool AMGHierarchy::applyFlexibleCycle_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
@@ -616,12 +602,14 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
         return;
     }
 
-    const double restrictionTol = config_.flexAlpha;   // β
-    const double prolongationTol = config_.flexBeta;   // α
+    const double restrictionTol = config_.flexResidualReduction;   // β
+    const double prolongationTol = config_.flexTerminationTol;   // α
 
-    const int maxSweeps = std::max(
+    const int maxRelaxations = std::max(
         0, (level == 0) ? config_.flexMaxFineRelaxations
                         : config_.flexMaxCoarseRelaxations);
+    // Fluent 33.13.3: Sweeps = number of smoothing applications per relaxation.
+    const int sweepsPerRelaxation = std::max(1, config_.flexMaxSweeps);
 
     const bool hasTranspose = lev.AT.rows() == n && lev.AT.nonZeros() > 0;
     const bool canCoarsen =
@@ -631,10 +619,13 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
     double rPrev = r0;
     int i = 0;
     while (true) {
-        if (hasTranspose)
-            gaussSeidelResidual_(lev, b, x, r, 1, true);
-        else {
-            gaussSeidel(lev, b, x, 1, true);
+        for (int s = 0; s < sweepsPerRelaxation; ++s) {
+            if (hasTranspose)
+                gaussSeidelResidual_(lev, b, x, r, 1, true);
+            else
+                gaussSeidel(lev, b, x, 1, true);
+            // A smoothing application is a symmetric GS pass.
+            gaussSeidel(lev, b, x, 1, false);
             r = b - A * x;
         }
         ++i;
@@ -650,7 +641,7 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
             return;
         }
 
-        if (res < prolongationTol * r0 || i >= maxSweeps) {
+        if (res < prolongationTol * r0 || i >= maxRelaxations) {
             if (outResNorm) *outResNorm = res;
             return;
         }
@@ -727,7 +718,14 @@ bool AMGHierarchy::solveFlexible_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
         std::cerr << "  [flex solve] bnorm NON-FINITE\n";
         return false;
     }
-    if (bnorm < 1e-30) { x.setZero(); return true; }
+    if (bnorm < 1e-30) {
+        x.setZero();
+        lastResidualHistory_.clear();
+        lastResidualHistory_.push_back(0.0);
+        lastIterations_ = 0;
+        lastResidual_ = 0.0;
+        return true;
+    }
     const int maxIt = std::max(1, config_.maxIterations);
     const double tol = std::max(1e-16, config_.tolerance);
     double res = (b - levels_[0].ARM * x).norm();
@@ -760,12 +758,6 @@ bool AMGHierarchy::solveFlexible_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
     res = (b - levels_[0].ARM * x).norm();
     lastResidual_ = res / bnorm;
     return lastResidual_ < tol * config_.stagnationLooseFactor;
-}
-
-void AMGHierarchy::fineGaussSeidel_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                                          int sweeps) const {
-    if (levels_.empty()) return;
-    gaussSeidel(levels_[0], b, x, sweeps, true);
 }
 
 void AMGHierarchy::gaussSeidel(const AMGLevel& level,
@@ -884,7 +876,7 @@ void AMGHierarchy::gaussSeidelResidual_(const AMGLevel& level,
     }
 }
 
-AMGHierarchy::AMGHierarchy(Config config, int blockDim)
-    : config_(config), blockDim_(std::max(1, blockDim)) {}
+AMGHierarchy::AMGHierarchy(Config config)
+    : config_(config) {}
 
 } // namespace fvm

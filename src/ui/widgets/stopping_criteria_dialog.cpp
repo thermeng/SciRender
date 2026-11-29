@@ -113,29 +113,6 @@ StoppingCriteriaDialog::StoppingCriteriaDialog(QWidget* parent)
     tEndSpin_->setSuffix(" s");
     tLay->addRow("End Time", tEndSpin_);
 
-    maxOuterSpin_ = uikit::numeric(new QSpinBox);
-    maxOuterSpin_->setRange(cfd::StoppingCriteriaLimits::kOuterMin,
-                            cfd::StoppingCriteriaLimits::kOuterMax);
-    maxOuterSpin_->setValue(cfd::defaultStoppingCriteria().transient
-                                .maxOuterCorrectors);
-    tLay->addRow("Max Outer Correctors", maxOuterSpin_);
-
-    minOuterSpin_ = uikit::numeric(new QSpinBox);
-    minOuterSpin_->setRange(cfd::StoppingCriteriaLimits::kOuterMin,
-                            cfd::StoppingCriteriaLimits::kOuterMax);
-    minOuterSpin_->setValue(cfd::defaultStoppingCriteria().transient
-                                .minOuterCorrectors);
-    tLay->addRow("Minimum Correctors", minOuterSpin_);
-
-    reductionSpin_ = uikit::numeric(new QDoubleSpinBox);
-    reductionSpin_->setRange(cfd::StoppingCriteriaLimits::kReductionMin,
-                             cfd::StoppingCriteriaLimits::kReductionMax);
-    reductionSpin_->setDecimals(2);
-    reductionSpin_->setSingleStep(0.05);
-    reductionSpin_->setValue(cfd::defaultStoppingCriteria().transient
-                                 .residualReduction);
-    tLay->addRow("Residual Reduction", reductionSpin_);
-
     transientGroup_->setVisible(false);
     main->addWidget(transientGroup_);
 
@@ -197,14 +174,6 @@ StoppingCriteriaDialog::StoppingCriteriaDialog(QWidget* parent)
 
     connect(tEndSpin_, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
             [this](double v) { model_->setTransientTEnd(v); });
-    connect(maxOuterSpin_, qOverload<int>(&QSpinBox::valueChanged), this,
-            [this](int v) { model_->setTransientMaxOuterCorrectors(v); });
-    connect(minOuterSpin_, qOverload<int>(&QSpinBox::valueChanged), this,
-            [this](int v) { model_->setTransientMinOuterCorrectors(v); });
-    connect(reductionSpin_, qOverload<double>(&QDoubleSpinBox::valueChanged),
-            this, [this](double v) {
-                model_->setTransientResidualReduction(v);
-            });
 
     updateOkState();
     uikit::prepareDialog(this, 520);
@@ -321,9 +290,6 @@ void StoppingCriteriaDialog::rebuildPolicy() {
     holdSpin_->setValue(model_->draft().steady.convergenceHoldIterations);
 
     tEndSpin_->setValue(model_->draft().transient.tEnd);
-    maxOuterSpin_->setValue(model_->draft().transient.maxOuterCorrectors);
-    minOuterSpin_->setValue(model_->draft().transient.minOuterCorrectors);
-    reductionSpin_->setValue(model_->draft().transient.residualReduction);
 }
 
 void StoppingCriteriaDialog::updateOkState() {

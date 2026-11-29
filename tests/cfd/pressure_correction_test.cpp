@@ -8,6 +8,8 @@
 #include "doctest/doctest.h"
 #include "fvm/PressureCorrection.h"
 #include "fvm/VelocityCorrection.h"
+#include "fvm/FacePressureCorrection.h"
+#include "fvm/Gradient.h"
 #include "support/fvm_fixtures.h"
 
 #include <algorithm>
@@ -59,8 +61,11 @@ CouplingCase solveCouplingCase(const fvm::Mesh<2>& mesh, bool smoothSource = fal
     std::vector<std::vector<char>> velMask(2, std::vector<char>(mesh.nCells(), 0));
     std::vector<std::vector<double>> velVals(2, std::vector<double>(mesh.nCells(), 0.0));
     std::array<fvm::Field<2>, 2> dpdx{fvm::Field<2>(mesh, 0.0), fvm::Field<2>(mesh, 0.0)};
+    fvm::Gradient<2> velocityGradient(mesh, fvm::GradientScheme::LeastSquares);
+    std::array<fvm::Field<2>, 2> pPrimeGrad{fvm::Field<2>(mesh, 0.0), fvm::Field<2>(mesh, 0.0)};
+    velocityGradient.compute(pPrime, pPrimeGrad);
     fvm::VectorField<2> corrected(mesh, 0.0);
-    fvm::correctVelocity(mesh, uStar, pPrime, dCoeff, velMask, velVals, dpdx, corrected);
+    fvm::correctVelocity(mesh, uStar, pPrimeGrad, dCoeff, velMask, velVals, corrected);
 
     fvm::Field<2> divBefore(mesh, 0.0);
     test_support::computeDivergenceInto(mesh, uStar, divBefore, {}, {});
@@ -309,8 +314,11 @@ TEST_CASE("cfd.pressure.amg_solve_removes_divergence") {
     std::vector<std::vector<char>> velMask(2, std::vector<char>(mesh.nCells(), 0));
     std::vector<std::vector<double>> velVals(2, std::vector<double>(mesh.nCells(), 0.0));
     std::array<fvm::Field<2>, 2> dpdx{fvm::Field<2>(mesh, 0.0), fvm::Field<2>(mesh, 0.0)};
+    fvm::Gradient<2> velocityGradient(mesh, fvm::GradientScheme::LeastSquares);
+    std::array<fvm::Field<2>, 2> pPrimeGrad{fvm::Field<2>(mesh, 0.0), fvm::Field<2>(mesh, 0.0)};
+    velocityGradient.compute(pPrime, pPrimeGrad);
     fvm::VectorField<2> corrected(mesh, 0.0);
-    fvm::correctVelocity(mesh, uStar, pPrime, dCoeff, velMask, velVals, dpdx, corrected);
+    fvm::correctVelocity(mesh, uStar, pPrimeGrad, dCoeff, velMask, velVals, corrected);
     fvm::Field<2> divAfterField(mesh, 0.0);
     test_support::computeDivergenceInto(mesh, corrected, divAfterField, {}, {});
     double after = 0.0;

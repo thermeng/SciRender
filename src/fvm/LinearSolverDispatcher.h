@@ -26,7 +26,6 @@ public:
         int amgCycles = 2;
         double amgMaxResidual = 1e-8;
         bool solverStats = false;
-        bool preferCG = false;
         cfd::AmgSettings amgConfig;
         std::array<std::string, Dim> labels = defaultLabels();
 
@@ -43,6 +42,8 @@ public:
         Eigen::VectorXd x;
         bool failed = false;
         std::size_t krylovIters = 0;
+        double tolerance = 0.0;
+        std::vector<double> residualHistory;
     };
 
     LinearSolverDispatcher(const Mesh<Dim>& mesh, const Config& config);
@@ -51,7 +52,8 @@ public:
 
     Result solve(std::size_t component, const SparseMatrix& A, const Eigen::VectorXd& b,
                  const Eigen::VectorXd& warmStart,
-                 const std::atomic<bool>* cancelRequested = nullptr);
+                 const std::atomic<bool>* cancelRequested = nullptr,
+                 bool quiet = false);
 
     std::size_t solves() const { return stats_.solves; }
     std::size_t amgSolves() const { return stats_.amgSolves; }

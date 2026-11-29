@@ -59,9 +59,6 @@ public:
     void setSteadyFixedIterations(std::optional<std::size_t> v);
     void setSteadyHold(int v);
     void setTransientTEnd(double v);
-    void setTransientMaxOuterCorrectors(int v);
-    void setTransientMinOuterCorrectors(int v);
-    void setTransientResidualReduction(double v);
 
     const std::vector<EquationRow>& equations() const { return rows_; }
 

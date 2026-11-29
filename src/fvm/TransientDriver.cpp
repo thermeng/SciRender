@@ -54,71 +54,23 @@ void TransientDriver<Dim>::performPISOPredictor_() {
                   (solver_.boundVelocity())[d].values().end(),
                   solver_.velocityOld_[d].values().begin());
     solveMomentumTransient_(solver_.uStar_, solver_.velocityOld_);
-    solver_.capturePredictedContinuity_();
 
-    // Seed u* so the first corrector reproduces it (zero residual).
+    // Classic PISO: seed u* and build the provisional face flux once; later
+    // correctors consume the pressure-corrected face flux, not a re-solved
+    // momentum (no defect-correction reconstruction of u*).
     solver_.boundVelocity() = solver_.uStar_;
-
-    const std::size_t n = solver_.mesh_.nCells();
-    const double* vol = solver_.mesh_.cellVolumePtr();
-    for (std::size_t d = 0; d < Dim; ++d) {
-        solver_.momB0_[d].resize(static_cast<Eigen::Index>(n));
-        for (std::size_t i = 0; i < n; ++i) {
-            solver_.momB0_[d](static_cast<Eigen::Index>(i)) =
-                solver_.momBsnap_[d](static_cast<Eigen::Index>(i)) + vol[i] * solver_.pressureGrad_[d][i];
-        }
-    }
-}
-
-template<std::size_t Dim>
-void TransientDriver<Dim>::updatePisoPredictor_() {
-    solver_.pressureGradientCalc_->compute(solver_.boundPressure(), solver_.pressureGrad_);
-
-    const auto& u = solver_.boundVelocity();
-    const std::size_t n = solver_.mesh_.nCells();
-    const double* vol = solver_.mesh_.cellVolumePtr();
-    for (std::size_t d = 0; d < Dim; ++d) {
-        if (solver_.momB0_[d].size() != static_cast<Eigen::Index>(n) ||
-            solver_.momAsnap_[d].rows() != static_cast<Eigen::Index>(n)) {
-            solver_.uStar_[d] = u[d];
-            continue;
-        }
-        Eigen::Map<const Eigen::VectorXd> uvec(
-            u[d].values().data(), static_cast<Eigen::Index>(n));
-        const Eigen::VectorXd Au = solver_.momAsnap_[d] * uvec;
-        #pragma omp parallel for schedule(static)
-        for (std::size_t i = 0; i < n; ++i) {
-            const Eigen::Index ii = static_cast<Eigen::Index>(i);
-            double corr = 0.0;
-            const double dc = solver_.dCoeff_[d][i];
-            if (dc > 0.0) {
-                const double aP = vol[i] / dc;
-                const double residual = solver_.momB0_[d](ii) - Au(ii) - vol[i] * solver_.pressureGrad_[d][i];
-                corr = residual / aP;
-            }
-            double val = u[d][i] + corr;
-            if (!std::isfinite(val)) val = u[d][i];
-            solver_.uStar_[d][i] = val;
-        }
-        const auto& dirMask = solver_.bcDiscretization().dirichletMask(d);
-        const auto& dirVals = solver_.bcDiscretization().dirichletVals(d);
-        for (std::size_t i = 0; i < n; ++i) {
-            if (dirMask[i]) solver_.uStar_[d][i] = dirVals[i];
-        }
-    }
+    solver_.useProvisionalFlux_ = true;
+    solver_.computeProvisionalFaceFlux_(&solver_.uStar_);
+    solver_.capturePredictedContinuity_();
 }
 
 template<std::size_t Dim>
 void TransientDriver<Dim>::performPISOCorrector_() {
-    const int nInner = std::max(1, solver_.config_.transient.nonOrthogonalCorrectors);
-    for (int inner = 0; inner < nInner; ++inner) {
-        updatePisoPredictor_();
-
-        // Pre-corrector imbalance drives the reduction test; post-correction is ~0.
-        solver_.applyPressureCorrection_(solver_.uStar_, /*alphaP=*/1.0,
-                                         /*applyLimiter=*/false, /*capturePreCorrector=*/true);
-        // Don't copy corrected velocity into uStar_; next pass reconstructs from it.
-    }
+    // One classic pressure corrector: solve p', correct face flux + velocity +
+    // pressure; the corrected face flux feeds the next corrector.
+    solver_.applyPressureCorrection_(solver_.uStar_, /*alphaP=*/1.0,
+                                     /*applyLimiter=*/false, &solver_.faceVolFlux_);
+    solver_.uStar_ = solver_.boundVelocity();  // u^{k-1} for the next corrector
 }
 
 
@@ -138,36 +90,6 @@ void TransientDriver<Dim>::saveTransientCheckpoint_(int step, double time) {
     tb.omegaNM1 = solver_.turbulence_ ? &omegaNM1_ : nullptr;
     tb.pvdEntries = pvdEntries_;
     solver_.saveCheckpoint_(static_cast<std::size_t>(step), &tb);
-}
-
-template<std::size_t Dim>
-void TransientDriver<Dim>::performTransientIteration_(VectorField<Dim>& velocity, Field<Dim>& pressure) {
-    const double alphaP = solver_.isPiso_() ? 1.0 : solver_.config_.alphaP;
-
-    for (std::size_t d = 0; d < Dim; ++d)
-        std::copy((solver_.boundVelocity())[d].values().begin(),
-                  (solver_.boundVelocity())[d].values().end(),
-                  solver_.velocityOld_[d].values().begin());
-    solveMomentumTransient_(solver_.uStar_, solver_.velocityOld_);
-    solver_.capturePredictedContinuity_();
-    solver_.applyPressureCorrection_(solver_.uStar_, alphaP, /*applyLimiter=*/true, /*capturePreCorrector=*/false);
-    if (solver_.turbulence_) {
-        solver_.nutOld_ = solver_.turbulence_->nut();
-        if (solver_.config_.transient.enabled && dt_ > 0) {
-            TimeScheme ts = solver_.config_.transient.timeScheme;
-            if (solver_.timeStep_ == 1 && ts == TimeScheme::BDF2) ts = TimeScheme::Euler;
-            const Field<Dim>* kPrevPrev =
-                (solver_.timeStep_ > 1 && dtPrev_ > 0.0) ? &kNM1_ : nullptr;
-            const Field<Dim>* oPrevPrev =
-                (solver_.timeStep_ > 1 && dtPrev_ > 0.0) ? &omegaNM1_ : nullptr;
-            solver_.turbulence_->solveIterationTransient(solver_.boundVelocity(),
-                                                         solver_.config_.convectionScheme, dt_, dtPrev_, ts,
-                                                         kN_, omegaN_, kPrevPrev, oPrevPrev);
-        } else {
-            solver_.turbulence_->solveIteration(solver_.boundVelocity(), solver_.config_.convectionScheme);
-        }
-        solver_.relaxNut_(solver_.nutOld_);
-    }
 }
 
 template<std::size_t Dim>
@@ -329,13 +251,11 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
     }
     {
         std::string solverName = solverTypeToString(s.config_.solverType);
-        if (s.config_.transient.piso && s.config_.solverType==SolverType::SIMPLE) solverName="PISO";
         std::cout << "Transient " << solverName << ": dt=" << dt_ << " tEnd="
                   << s.config_.stoppingPolicy.transientPolicy.tEnd
                   << " scheme=" << (s.config_.transient.timeScheme==TimeScheme::BDF2?"BDF2":"Euler")
                   << " adaptive=" << (s.config_.transient.adaptiveCfl?"yes":"no")
-                  << " nOuter="
-                  << s.config_.stoppingPolicy.transientPolicy.maxOuterCorrectors
+                  << " nCorr=" << std::max(1, s.config_.transient.pressureCorrectors)
                   << (s.config_.simplec ? " SIMPLEC" : "") << "\n";
     }
     double tEnd = s.config_.stoppingPolicy.transientPolicy.tEnd;
@@ -361,64 +281,27 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
         ++step;
         s.timeStep_ = step; step_ = step;
 
-        bool isPISO = s.isPiso_();
-        int nOuter = std::max(1, s.config_.stoppingPolicy.transientPolicy.maxOuterCorrectors);
-        if (isPISO) {
-            performPISOPredictor_();
-            pisoInitialResidual_ = s.predictedContinuity_;
-            const auto& tp = s.config_.stoppingPolicy.transientPolicy;
-            const int minCorrectors =
-                std::min(nOuter, std::max(1, tp.minOuterCorrectors));
-            const double reduction = tp.residualReduction;
-            for (int corr = 0; corr < nOuter; ++corr) {
-                performPISOCorrector_();
-                s.updateResiduals_();
-                s.lastIterations_ = step * nOuter + corr + 1;
-
-                bool reductionMet = false;
-                if (reduction > 0.0) {
-                    if (!std::isfinite(pisoInitialResidual_)) {
-                        reductionMet = false; // no usable reference: run to cap
-                    } else if (pisoInitialResidual_ <= 0.0) {
-                        reductionMet = true;
-                    } else {
-                        reductionMet = s.lastPisoPreCorrectorResidual_ <=
-                                       reduction * pisoInitialResidual_;
-                    }
-                }
-                if (corr + 1 >= minCorrectors && reductionMet) break;
-            }
-            // Cancel is honoured only at the step boundary, so this step finishes.
-            if (s.checkConvergence_(static_cast<std::size_t>(step), false, false)) break;
-            if (s.turbulence_ && s.config_.transient.enabled && dt_ > 0) {
-                TimeScheme ts = s.config_.transient.timeScheme;
-                if (s.timeStep_ == 1 && ts == TimeScheme::BDF2) ts = TimeScheme::Euler;
-                const Field<Dim>* kPrevPrev =
-                    (s.timeStep_ > 1 && dtPrev_ > 0.0) ? &kNM1_ : nullptr;
-                const Field<Dim>* oPrevPrev =
-                    (s.timeStep_ > 1 && dtPrev_ > 0.0) ? &omegaNM1_ : nullptr;
-                Field<Dim> dummyNut = s.turbulence_->nut();
-                s.turbulence_->solveIterationTransient(velocity, s.config_.convectionScheme, dt_, dtPrev_, ts,
-                                                       kN_, omegaN_, kPrevPrev, oPrevPrev);
-                s.relaxNut_(dummyNut);
-            }
-        } else {
-            cfd::ConvergenceMonitor monitor(
-                cfd::steadyPolicyFromTransient(s.config_.stoppingPolicy.transientPolicy));
-            for (int outer = 0; outer < nOuter; ++outer) {
-                performTransientIteration_(velocity, pressure);
-                s.updateResiduals_();
-                s.lastIterations_ = step * nOuter + outer + 1;
-                std::optional<double> momW;
-                if constexpr (Dim == 3) momW = s.lastMomResidW_;
-                const std::optional<double> kResid =
-                    s.turbulence_ ? std::optional<double>(s.lastKResid_) : std::nullopt;
-                const std::optional<double> omegaResid =
-                    s.turbulence_ ? std::optional<double>(s.lastOmegaResid_) : std::nullopt;
-                if (monitor.update(s.lastContResid_, s.lastMomResidU_, s.lastMomResidV_,
-                                   momW, kResid, omegaResid)) break;
-            }
-            if (s.checkConvergence_(static_cast<std::size_t>(step), false, false)) break;
+        // Classic PISO: momentum once per step + nCorr pressure correctors; no outer loop.
+        const int nCorr = std::max(1, s.config_.transient.pressureCorrectors);
+        performPISOPredictor_();
+        for (int corr = 0; corr < nCorr; ++corr) {
+            performPISOCorrector_();
+        }
+        s.updateResiduals_();
+        s.lastIterations_ = step * nCorr + nCorr;  // pressure solves so far
+        // Cancel is honoured only at the step boundary, so this step finishes.
+        if (s.checkConvergence_(static_cast<std::size_t>(step), false, false)) break;
+        if (s.turbulence_ && s.config_.transient.enabled && dt_ > 0) {
+            TimeScheme ts = s.config_.transient.timeScheme;
+            if (s.timeStep_ == 1 && ts == TimeScheme::BDF2) ts = TimeScheme::Euler;
+            const Field<Dim>* kPrevPrev =
+                (s.timeStep_ > 1 && dtPrev_ > 0.0) ? &kNM1_ : nullptr;
+            const Field<Dim>* oPrevPrev =
+                (s.timeStep_ > 1 && dtPrev_ > 0.0) ? &omegaNM1_ : nullptr;
+            Field<Dim> dummyNut = s.turbulence_->nut();
+            s.turbulence_->solveIterationTransient(velocity, s.config_.convectionScheme, dt_, dtPrev_, ts,
+                                                   kN_, omegaN_, kPrevPrev, oPrevPrev);
+            s.relaxNut_(dummyNut);
         }
         // Roll history forward even on cancel: counters already advanced past this step.
         velocityNM1_ = velocityN_;

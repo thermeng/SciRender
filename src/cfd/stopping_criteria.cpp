@@ -96,32 +96,6 @@ ValidationReport validateStoppingCriteria(const StoppingCriteria& s) {
             "end time must be finite and within [1e-9, 1e9]"});
     }
 
-    if (s.transient.maxOuterCorrectors < StoppingCriteriaLimits::kOuterMin ||
-        s.transient.maxOuterCorrectors > StoppingCriteriaLimits::kOuterMax) {
-        report.ok = false;
-        report.errors.push_back({"transient.maxOuterCorrectors",
-            "max outer correctors must be within [1, 100]"});
-    }
-
-    if (s.transient.minOuterCorrectors < StoppingCriteriaLimits::kOuterMin ||
-        s.transient.minOuterCorrectors > StoppingCriteriaLimits::kOuterMax) {
-        report.ok = false;
-        report.errors.push_back({"transient.minOuterCorrectors",
-            "minimum correctors must be within [1, 100]"});
-    }
-    if (s.transient.minOuterCorrectors > s.transient.maxOuterCorrectors) {
-        report.ok = false;
-        report.errors.push_back({"transient.minOuterCorrectors",
-            "minimum correctors must not exceed the maximum"});
-    }
-    if (!std::isfinite(s.transient.residualReduction) ||
-        s.transient.residualReduction < StoppingCriteriaLimits::kReductionMin ||
-        s.transient.residualReduction > StoppingCriteriaLimits::kReductionMax) {
-        report.ok = false;
-        report.errors.push_back({"transient.residualReduction",
-            "residual reduction must be within [0, 1]"});
-    }
-
     return report;
 }
 

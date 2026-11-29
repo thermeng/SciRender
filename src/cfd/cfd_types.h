@@ -46,34 +46,31 @@ inline bool usesNormalVelocity(const PatchBC& bc) {
 struct AmgSettings {
     // --- Solver ----------------------------------------------------------
     enum class Verbosity { None, Low, High, Diagnosis };
-    enum class CycleType { VCycle, WCycle, FCycle, Flexible };
+    // Only implemented cycles. Explicit values preserve case-file compatibility.
+    enum class CycleType { VCycle = 0, Flexible = 3 };
     enum class Acceleration { None, ConjugateGradient, BiCGStab, GMRES };
-    enum class Smoother { Jacobi, GaussSeidel, ILU };
 
     int maxIterations = 30;     // Maximum cycle
     double tolerance = 0.1;     // Convergence tolerance
     Verbosity verbosity = Verbosity::None;
     CycleType cycleType = CycleType::VCycle;
     Acceleration acceleration = Acceleration::ConjugateGradient;
-    Smoother smoother = Smoother::GaussSeidel;
 
     // --- Smoothing / hierarchy -------------------------------------------
-    int preSweeps = 1;           // Pre-smooths
-    int postSweeps = 1;          // Post-smooths
-    int maxLevels = 50;          // Maximum number of levels
+    int preSweeps = 0;           // Pre-relaxation sweeps
+    int postSweeps = 1;          // Post-relaxation sweeps
+    int maxLevels = 40;          // Maximum number of levels
+    int coarseningGroupSize = 2; // Fine cells per coarse cell
 
     // --- Expert -----------------------------------------------------------
     double stagnationFactor = 1.05;
     int stagnationMinIter = 10;
     double stagnationLooseFactor = 5.0;
-    // Flexible-cycle tolerances:
-    //   flexAlpha = β (restriction): if R_i > β*R_{i-1} (reduction too slow),
-    //     visit the next coarser level. Default 0.7.
-    //   flexBeta  = α (termination): a level is converged when R_i < α*R_0
-    //     (residual below 10% of the level's initial residual). Default 0.1.
-    // (The names are historical; flexAlpha is β, flexBeta is α.)
-    double flexAlpha = 0.7;
-    double flexBeta = 0.1;
+    // Flexible-cycle controls:
+    //   residual reduction: visit a coarser level when R_i > beta*R_{i-1}
+    //   termination: level is converged when R_i < alpha*R_0
+    double flexResidualReduction = 0.7;
+    double flexTerminationTol = 0.1;
     int flexMaxSweeps = 2;
     int flexMaxFineRelaxations = 30;
     int flexMaxCoarseRelaxations = 50;
@@ -100,10 +97,9 @@ struct AmgSettings {
         s.flexMaxSweeps = 2;
         s.flexMaxFineRelaxations = 30;
         s.flexMaxCoarseRelaxations = 50;
-        s.preSweeps = 1;
+        s.preSweeps = 0;
         s.postSweeps = 1;
-        s.maxLevels = 50;
-        s.smoother = Smoother::GaussSeidel;
+        s.maxLevels = 40;
         s.acceleration = Acceleration::ConjugateGradient;
         return s;
     }
@@ -111,15 +107,14 @@ struct AmgSettings {
         AmgSettings s;
         s.maxIterations = 30;
         s.tolerance = 0.1;
-        s.preSweeps = 1;
+        s.preSweeps = 0;
         s.postSweeps = 1;
-        s.maxLevels = 50;
-        // GUI default: flexible cycle, 2 sweeps, 30/50 fine/coarse relaxations.
+        s.maxLevels = 40;
+        // Flexible cycle, 2 sweeps, 30/50 fine/coarse relaxations.
         s.cycleType = CycleType::Flexible;
         s.flexMaxSweeps = 2;
         s.flexMaxFineRelaxations = 30;
         s.flexMaxCoarseRelaxations = 50;
-        s.smoother = Smoother::GaussSeidel;
         s.acceleration = Acceleration::None;
         return s;
     }
@@ -145,10 +140,8 @@ struct TransientSettings {
     double maxDt = 0.01;
     // Output cadence in time steps; 0 disables file output entirely.
     int writeInterval = 1;
-    // Non-orthogonal correctors per pressure solve (PISO).
-    int nonOrthogonalCorrectors = 1;
-    // PISO legacy switch (DEPRECATED: use solverType==PISO instead).
-    bool piso = false;
+    // Classic PISO pressure correctors per time step (nCorr).
+    int pressureCorrectors = 1;
     // Base name or full path for the .pvd/.vtu output. Empty = "transient".
     std::string pvdFile;
 };
@@ -193,7 +186,6 @@ struct CaseSettings {
 
     // Advanced SIMPLE settings
     std::size_t pressureRefCell = 0; // 0 = auto: boundary-adjacent cell near domain corner
-    int pressureCorrectors = 1;
     bool limitPressureCorrection = false;
     double pressureCorrectionLimit = 5.0;
     std::size_t printFrequency = 1;
@@ -208,17 +200,6 @@ struct CaseSettings {
     // Print the per-phase [timing] breakdown at the end of a run. Off by
     // default: it exists to attribute a slow run, not for normal output.
     bool printTotalTime = false;
-
-    // Velocity correction damping limits.
-    // Per-iteration growth rate is capped at maxGrowthRate (e.g. 0.15 = 15%).
-    // This limit always applies regardless of absolute speed: even at low
-    // speeds, pressure correction can inject explosive growth (as seen at
-    // Re=1000 where speed jumped 0.77 -> 1790 m/s in one iteration).
-    // Reduction rate is unlimited.
-    // maxUnlimitedSpeed is retained for API compatibility but no longer gates
-    // the growth-rate limiter.
-    double velocityCorrectionMaxUnlimitedSpeed = 20.0;
-    double velocityCorrectionMaxGrowthRate = 0.15;
 
     // Number of OpenMP threads used by the solver (matrix assembly, AMG,
     // residuals). 0 = auto (OpenMP runtime default / OMP_NUM_THREADS).

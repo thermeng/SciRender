@@ -5,12 +5,12 @@
 
 namespace fvm {
 
-enum class SolverType { SIMPLE, PISO, PIMPLE };
+enum class SolverType { SIMPLE, PISO };
 
 inline std::string solverTypeToString(SolverType t) {
     switch (t) {
         case SolverType::PISO: return "PISO";
-        case SolverType::PIMPLE: return "PIMPLE";
+
         default: return "SIMPLE";
     }
 }

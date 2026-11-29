@@ -1,6 +1,7 @@
 #include "ui/pages/cfd_case_page.h"
 
 #include "cfd/cfd_types.h"
+#include "cfd/mesh_quality.h"
 #include "render/settings/render_settings.h"
 #include "ui/cfd_bc_dialog.h"
 #include "ui/cfd_initialize_dialog.h"
@@ -96,6 +97,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_bcEditBtn = cfdUi.bcEditBtn;
     m_advancedBtn = cfdUi.advancedBtn;
     m_stoppingBtn = cfdUi.stoppingBtn;
+    m_meshQualityBtn = cfdUi.meshQualityBtn;
     m_initBtn = cfdUi.initBtn;
     m_runBtn = cfdUi.runBtn;
     m_cancelBtn = cfdUi.cancelBtn;
@@ -164,7 +166,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_maxDtEdit = cfdUi.maxDtEdit;
     m_writeIntervalSpin = cfdUi.writeIntervalSpin;
     m_outerCorrectorsSpin = cfdUi.outerCorrectorsSpin;
-    m_nonOrthCorrectorsSpin = cfdUi.nonOrthCorrectorsSpin;
+    m_pressureCorrectorsSpin = cfdUi.pressureCorrectorsSpin;
     m_pvdFileEdit = cfdUi.pvdFileEdit;
     m_pvdBrowseBtn = cfdUi.pvdBrowseBtn;
 
@@ -207,7 +209,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     setNumericField(m_maxDtEdit,  1e-12, 1e3, "0.01");
     m_writeIntervalSpin->setRange(0, 1000000); m_writeIntervalSpin->setValue(1);
     m_outerCorrectorsSpin->setRange(1, 50); m_outerCorrectorsSpin->setValue(3);
-    m_nonOrthCorrectorsSpin->setRange(0, 10); m_nonOrthCorrectorsSpin->setValue(1);
+    m_pressureCorrectorsSpin->setRange(1, 10); m_pressureCorrectorsSpin->setValue(1);
 
     auto syncTime = [this]() { syncTimeDependencies(); };
     connect(m_steadyRadio, &QRadioButton::toggled, this, [this, syncTime](bool) {
@@ -289,6 +291,16 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
         m_advancedDlg->exec();
     });
     connect(m_stoppingBtn, &QPushButton::clicked, this, &CfdCasePage::onStoppingCriteria);
+    connect(m_meshQualityBtn, &QPushButton::clicked, this, [this] {
+        if (!m_ctrl) return;
+        const auto& mesh = m_ctrl->meshResult();
+        if (mesh.mesh3)
+            log(QString::fromStdString(cfd::analyzeMesh(*mesh.mesh3).format()));
+        else if (mesh.mesh2)
+            log(QString::fromStdString(cfd::analyzeMesh(*mesh.mesh2).format()));
+        else
+            log(QStringLiteral("No mesh loaded."));
+    });
 
     syncTime();
     // Push backend defaults into the UI so a fresh page shows them
@@ -524,7 +536,7 @@ void CfdCasePage::applySettings(const cfd::CaseSettings& s) {
     m_minDtEdit->setText(QString::number(s.transient.minDt, 'g', 10));
     m_maxDtEdit->setText(QString::number(s.transient.maxDt, 'g', 10));
     m_writeIntervalSpin->setValue(s.transient.writeInterval);
-    m_nonOrthCorrectorsSpin->setValue(s.transient.nonOrthogonalCorrectors);
+    m_pressureCorrectorsSpin->setValue(s.transient.pressureCorrectors);
     m_pvdFileEdit->setText(QString::fromStdString(s.transient.pvdFile));
 
     syncTimeDependencies();
@@ -626,7 +638,7 @@ void CfdCasePage::collectSettings() {
     s.transient.minDt = readNumeric(m_minDtEdit, m_ctrl->settings().transient.minDt);
     s.transient.maxDt = readNumeric(m_maxDtEdit, m_ctrl->settings().transient.maxDt);
     s.transient.writeInterval = m_writeIntervalSpin->value();
-    s.transient.nonOrthogonalCorrectors = m_nonOrthCorrectorsSpin->value();
+    s.transient.pressureCorrectors = m_pressureCorrectorsSpin->value();
     s.transient.pvdFile = m_pvdFileEdit->text().toStdString();
 
     m_ctrl->setSettings(s);

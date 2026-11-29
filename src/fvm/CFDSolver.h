@@ -61,7 +61,7 @@ public:
         ConvectionScheme convectionScheme = ConvectionScheme::SecondOrderUpwind;
         GradientScheme gradientScheme = GradientScheme::LeastSquares;
         bool pressureUseAMGPreconditioner = true;
-        int pressureCorrectors = 1;           // standard steady SIMPLE; >1 is PIMPLE-style
+
         bool limitPressureCorrection = true;   // CaseSettings: false
         double pressureCorrectionLimit = 1e6;  // CaseSettings: 5.0
 std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
@@ -197,14 +197,14 @@ private:
     void saveCheckpoint_(std::size_t iter, const TransientBlock<Dim>* transient);
 
     void applyPressureCorrection_(VectorField<Dim>& uStar, double alphaP,
-                                  bool applyLimiter, bool capturePreCorrector,
+                                  bool applyLimiter,
                                   const std::vector<double>* faceVolFlux = nullptr);
     void updateResiduals_();
     void capturePredictedContinuity_();
     void computeProvisionalFaceFlux_(const VectorField<Dim>* velocity = nullptr);
     void computeFaceBasedPressureGradient_(const Field<Dim>& p,
                                            std::array<Field<Dim>, Dim>& grad) const;
-    void correctFaceFluxWithPressure_(const Field<Dim>& pPrime);
+    void correctFaceFluxWithPressure_(const std::vector<double>& faceFluxDelta);
     double momentumResidual_(std::size_t d) const;
     bool checkConvergence_(std::size_t iter, bool checkTolerance = true,
                            bool checkCancel = true);
@@ -250,7 +250,6 @@ private:
     mutable std::array<SparseMatrix, Dim> momAsnap_;
     mutable std::array<Eigen::VectorXd, Dim> momBsnap_;
     mutable Eigen::VectorXd momentumWarmStart_;
-    std::array<Eigen::VectorXd, Dim> momB0_;
     mutable Field<Dim> momDiag_;
     mutable std::array<Field<Dim>, Dim> velGrad_;
     mutable std::array<Field<Dim>, Dim> pressureGrad_;
@@ -267,7 +266,6 @@ private:
     double lastContResidRaw_ = 0.0;
     double lastContResidPost_ = 0.0;
     double predictedContinuity_ = 0.0;
-    double lastPisoPreCorrectorResidual_ = 0.0;
     double contResidRef_ = 0.0;
     std::size_t contResidRefSamples_ = 0;
     std::array<double, Dim> momResidRaw_{};

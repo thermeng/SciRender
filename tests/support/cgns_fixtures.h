@@ -212,7 +212,7 @@ inline void writeSurface3D(const std::string& path) {
 }
 
 // PointRange BCs on an unstructured zone: element-index ranges (FaceCenter)
-// and a vertex-index range (Vertex), the StarCCM+ export convention.
+// and a vertex-index range (Vertex), the a third-party mesher export convention.
 inline void writePointRangeBCs(const std::string& path) {
     int fn = 0, B = 0, Z = 0, C = 0, S = 0, BC = 0;
     ck(cg_open(path.c_str(), CG_MODE_WRITE, &fn), "open");

@@ -2,17 +2,22 @@
 
 #include "ui/uikit.h"
 
+#include <algorithm>
+
 #include <QAbstractItemView>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
+#include <QDoubleValidator>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSpinBox>
@@ -28,29 +33,50 @@ namespace {
 // The table's columns: cycle type, termination, restriction, AMG method.
 enum AmgColumn { kCycleType = 0, kTermination = 1, kRestriction = 2, kMethod = 3 };
 
+namespace {
+
+double readUnitDouble(QLineEdit* edit, double fallback) {
+    bool ok = false;
+    const double v = edit->text().toDouble(&ok);
+    return ok ? v : fallback;
+}
+
+QLineEdit* makeUnitEdit(QWidget* parent) {
+    auto* edit = new QLineEdit(parent);
+    auto* validator = new QDoubleValidator(0.0, 1.0, 6, edit);
+    validator->setLocale(QLocale::C);
+    edit->setValidator(validator);
+    return edit;
+}
+
+} // namespace
+
 void readAmgRow(const cfd::AmgSettings& s, QTableWidget* table, int row) {
     auto* cycle = qobject_cast<QComboBox*>(table->cellWidget(row, kCycleType));
-    auto* term = qobject_cast<QDoubleSpinBox*>(table->cellWidget(row, kTermination));
-    auto* restriction = qobject_cast<QDoubleSpinBox*>(table->cellWidget(row, kRestriction));
+    auto* term = qobject_cast<QLineEdit*>(table->cellWidget(row, kTermination));
+    auto* restriction = qobject_cast<QLineEdit*>(table->cellWidget(row, kRestriction));
     auto* method = qobject_cast<QComboBox*>(table->cellWidget(row, kMethod));
     // Only V-Cycle and Flexible exist in the cached backend; a case saved with
     // the old W/F options runs as a V-Cycle.
     cycle->setCurrentIndex(s.cycleType == cfd::AmgSettings::CycleType::Flexible ? 1 : 0);
-    term->setValue(s.tolerance);
-    restriction->setValue(s.flexAlpha);
+    // Fluent's Termination is shared: fixed cycles use it as the linear-solve
+    // tolerance; flexible cycles use it as alpha. Both fields are 0.1 by default.
+    term->setText(QString::number(s.tolerance, 'g', 6));
+    restriction->setText(QString::number(s.flexResidualReduction, 'g', 6));
     method->setCurrentIndex(static_cast<int>(s.acceleration));
 }
 
 void writeAmgRow(QTableWidget* table, int row, cfd::AmgSettings& s) {
     auto* cycle = qobject_cast<QComboBox*>(table->cellWidget(row, kCycleType));
-    auto* term = qobject_cast<QDoubleSpinBox*>(table->cellWidget(row, kTermination));
-    auto* restriction = qobject_cast<QDoubleSpinBox*>(table->cellWidget(row, kRestriction));
+    auto* term = qobject_cast<QLineEdit*>(table->cellWidget(row, kTermination));
+    auto* restriction = qobject_cast<QLineEdit*>(table->cellWidget(row, kRestriction));
     auto* method = qobject_cast<QComboBox*>(table->cellWidget(row, kMethod));
     s.cycleType = cycle->currentIndex() == 1 ? cfd::AmgSettings::CycleType::Flexible
                                              : cfd::AmgSettings::CycleType::VCycle;
-    s.tolerance = term->value();
-    s.flexBeta = term->value();
-    s.flexAlpha = restriction->value();
+    const double termination = readUnitDouble(term, s.tolerance);
+    s.tolerance = termination;
+    s.flexTerminationTol = termination;
+    s.flexResidualReduction = readUnitDouble(restriction, s.flexResidualReduction);
     s.acceleration = static_cast<cfd::AmgSettings::Acceleration>(method->currentIndex());
 }
 
@@ -98,10 +124,6 @@ void CfdAdvancedDialog::buildUi() {
     QFormLayout* pressureForm = nullptr;
     pressureLay->addWidget(uikit::group("Pressure Correction", &pressureForm));
 
-    m_pressureCorrectors = uikit::numeric(new QSpinBox);
-    m_pressureCorrectors->setRange(1, 100);
-    pressureForm->addRow("Correctors", m_pressureCorrectors);
-
     m_limitPressureCorrection = new QCheckBox("Limit P' Correction");
     pressureForm->addRow(m_limitPressureCorrection);
 
@@ -127,20 +149,6 @@ void CfdAdvancedDialog::buildUi() {
     m_residualHistoryWindow = uikit::numeric(new QSpinBox);
     m_residualHistoryWindow->setRange(1, 10000);
     residualForm->addRow("Residual Window", m_residualHistoryWindow);
-
-    m_velocityCorrectionMaxSpeed = uikit::numeric(new QDoubleSpinBox);
-    m_velocityCorrectionMaxSpeed->setRange(0.0, 1e6);
-    m_velocityCorrectionMaxSpeed->setDecimals(2);
-    m_velocityCorrectionMaxSpeed->setValue(20.0);
-    m_velocityCorrectionMaxSpeed->setSuffix(" m/s");
-    residualForm->addRow("Max Unlimited Speed", m_velocityCorrectionMaxSpeed);
-
-    m_velocityCorrectionMaxGrowth = uikit::numeric(new QDoubleSpinBox);
-    m_velocityCorrectionMaxGrowth->setRange(0.0, 1.0);
-    m_velocityCorrectionMaxGrowth->setDecimals(3);
-    m_velocityCorrectionMaxGrowth->setSingleStep(0.01);
-    m_velocityCorrectionMaxGrowth->setValue(0.15);
-    residualForm->addRow("Acceptable Speed Growth Rate", m_velocityCorrectionMaxGrowth);
 
     QFormLayout* perfForm = nullptr;
     pressureLay->addWidget(uikit::group("Performance", &perfForm));
@@ -190,14 +198,10 @@ void CfdAdvancedDialog::buildUi() {
         connect(cycle, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 [this](int) { syncAmgRows(); });
 
-        auto* term = uikit::numeric(new QDoubleSpinBox(m_amgTable));
-        term->setRange(0.0, 1.0);
-        term->setDecimals(3);
+        auto* term = makeUnitEdit(m_amgTable);
         m_amgTable->setCellWidget(row, kTermination, term);
 
-        auto* restriction = uikit::numeric(new QDoubleSpinBox(m_amgTable));
-        restriction->setRange(0.0, 1.0);
-        restriction->setDecimals(3);
+        auto* restriction = makeUnitEdit(m_amgTable);
         m_amgTable->setCellWidget(row, kRestriction, restriction);
 
         auto* method = new QComboBox(m_amgTable);
@@ -231,34 +235,27 @@ void CfdAdvancedDialog::buildUi() {
 
     QFormLayout* coarseForm = nullptr;
     m_amgMaxLevels = uikit::numeric(new QSpinBox);
+    m_amgCoarseningGroup = uikit::numeric(new QSpinBox);
     auto* coarseBox = uikit::group("Coarsening Parameters", &coarseForm);
     m_amgMaxLevels->setRange(1, 1000);
+    m_amgCoarseningGroup->setRange(2, 16);
     coarseForm->addRow("Max Coarse Levels", m_amgMaxLevels);
+    coarseForm->addRow("Coarsen By", m_amgCoarseningGroup);
     amgForm->addRow(coarseBox);
-
-    auto* smootherLayout = new QVBoxLayout;
-    smootherLayout->setContentsMargins(0, 0, 0, 0);
-    m_amgGaussSeidel = new QRadioButton("Gauss-Seidel");
-    m_amgILU = new QRadioButton("ILU");
-    m_amgGaussSeidel->setChecked(true);
-    smootherLayout->addWidget(m_amgGaussSeidel);
-    smootherLayout->addWidget(m_amgILU);
-    amgForm->addRow("Smoother Type", smootherLayout);
 
     QFormLayout* flexForm = nullptr;
     amgLay->addWidget(uikit::group("Flexible Cycle Parameters", &flexForm));
     m_amgSweeps = uikit::numeric(new QSpinBox);
     m_amgMaxFineRelaxations = uikit::numeric(new QSpinBox);
     m_amgMaxCoarseRelaxations = uikit::numeric(new QSpinBox);
-    m_amgVerbosity = uikit::numeric(new QSpinBox);
+    m_amgVerbose = new QCheckBox("Verbose");
     m_amgSweeps->setRange(0, 100);
     m_amgMaxFineRelaxations->setRange(0, 1000);
     m_amgMaxCoarseRelaxations->setRange(0, 1000);
-    m_amgVerbosity->setRange(0, 3);
     flexForm->addRow("Sweeps", m_amgSweeps);
     flexForm->addRow("Max Fine Relaxations", m_amgMaxFineRelaxations);
     flexForm->addRow("Max Coarse Relaxations", m_amgMaxCoarseRelaxations);
-    flexForm->addRow("Verbosity", m_amgVerbosity);
+    flexForm->addRow(m_amgVerbose);
 
     amgLay->addStretch(1);
 
@@ -340,11 +337,25 @@ void CfdAdvancedDialog::buildUi() {
     connect(m_limiterKind, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { syncDependencies(); });
 
+    // Size the dialog from the largest tab (the Multigrid tab), not the first
+    // tab's hint. Otherwise opening the AMG tab grows the window unexpectedly.
+    QSize tabHint = minimumSizeHint();
+    for (int i = 0; i < tabs->count(); ++i) {
+        tabs->setCurrentIndex(i);
+        if (auto* lay = layout()) lay->activate();
+        tabHint = tabHint.expandedTo(sizeHint());
+    }
+    tabs->setCurrentIndex(0);
+    // The AMG table needs room for four columns plus labels; sizeHint() alone
+    // under-reports it because the table stretches its header.
+    tabHint.setWidth(std::max(tabHint.width(), 680));
+    resize(tabHint);
+    setMinimumSize(tabHint);
+
     syncDependencies();
 }
 
 void CfdAdvancedDialog::setSettings(const cfd::CaseSettings& s) {
-    m_pressureCorrectors->setValue(s.pressureCorrectors);
     m_limitPressureCorrection->setChecked(s.limitPressureCorrection);
     m_pressureCorrectionLimit->setValue(s.pressureCorrectionLimit);
     m_pressureRefCell->setValue(static_cast<int>(s.pressureRefCell));
@@ -362,8 +373,7 @@ void CfdAdvancedDialog::setSettings(const cfd::CaseSettings& s) {
 
     m_printFrequency->setValue(static_cast<int>(s.printFrequency));
     m_residualHistoryWindow->setValue(static_cast<int>(s.residualHistoryWindow));
-    m_velocityCorrectionMaxSpeed->setValue(s.velocityCorrectionMaxUnlimitedSpeed);
-    m_velocityCorrectionMaxGrowth->setValue(s.velocityCorrectionMaxGrowthRate);
+
     m_numThreads->setValue(s.numThreads);
     m_printResidentSet->setChecked(s.printResidentSet);
     m_printIterationTime->setChecked(s.printIterationTime);
@@ -389,21 +399,25 @@ void CfdAdvancedDialog::readSharedAmg(const cfd::AmgSettings& s) {
     m_amgPostSweeps->setValue(s.postSweeps);
     m_amgMaxCycles->setValue(s.maxIterations);
     m_amgMaxLevels->setValue(s.maxLevels);
-    m_amgGaussSeidel->setChecked(s.smoother != cfd::AmgSettings::Smoother::ILU);
-    m_amgILU->setChecked(s.smoother == cfd::AmgSettings::Smoother::ILU);
+    m_amgCoarseningGroup->setValue(s.coarseningGroupSize);
     m_amgSweeps->setValue(s.flexMaxSweeps);
     m_amgMaxFineRelaxations->setValue(s.flexMaxFineRelaxations);
     m_amgMaxCoarseRelaxations->setValue(s.flexMaxCoarseRelaxations);
-    m_amgVerbosity->setValue(static_cast<int>(s.verbosity));
+    m_amgVerbose->setChecked(s.verbosity == cfd::AmgSettings::Verbosity::Diagnosis);
 }
 
 void CfdAdvancedDialog::syncAmgRows() {
-    // Restriction (beta) is a flexible-cycle parameter; a V/W/F cycle has no
-    // restriction gate, so the cell must not be editable there.
+    // Restriction (beta) belongs to the flexible cycle only. A V-Cycle row has
+    // no such parameter, so leave the cell blank and non-editable.
     for (int row = 0; row < kAmgRows; ++row) {
         auto* cycle = qobject_cast<QComboBox*>(m_amgTable->cellWidget(row, kCycleType));
-        auto* restriction = qobject_cast<QDoubleSpinBox*>(m_amgTable->cellWidget(row, kRestriction));
-        if (cycle && restriction) restriction->setEnabled(cycle->currentIndex() == 1);
+        auto* restriction = qobject_cast<QLineEdit*>(m_amgTable->cellWidget(row, kRestriction));
+        if (!cycle || !restriction) continue;
+        const bool flexible = cycle->currentIndex() == 1;
+        restriction->setEnabled(flexible);
+        restriction->setText(flexible
+            ? QString::number(m_amgRows[row].flexResidualReduction, 'g', 6)
+            : QString());
     }
 }
 
@@ -422,16 +436,14 @@ void CfdAdvancedDialog::writeSharedAmgInto(cfd::AmgSettings& s) const {
     s.postSweeps = m_amgPostSweeps->value();
     s.maxIterations = m_amgMaxCycles->value();
     s.maxLevels = m_amgMaxLevels->value();
-    s.smoother = m_amgILU->isChecked() ? cfd::AmgSettings::Smoother::ILU
-                                       : cfd::AmgSettings::Smoother::GaussSeidel;
+    s.coarseningGroupSize = m_amgCoarseningGroup->value();
     s.flexMaxSweeps = m_amgSweeps->value();
     s.flexMaxFineRelaxations = m_amgMaxFineRelaxations->value();
     s.flexMaxCoarseRelaxations = m_amgMaxCoarseRelaxations->value();
-    s.verbosity = static_cast<cfd::AmgSettings::Verbosity>(m_amgVerbosity->value());
+    s.verbosity = m_amgVerbose->isChecked() ? cfd::AmgSettings::Verbosity::Diagnosis : cfd::AmgSettings::Verbosity::None;
 }
 
 void CfdAdvancedDialog::collectInto(cfd::CaseSettings& s) {
-    s.pressureCorrectors = m_pressureCorrectors->value();
     s.limitPressureCorrection = m_limitPressureCorrection->isChecked();
     s.pressureCorrectionLimit = m_pressureCorrectionLimit->value();
     s.pressureRefCell = static_cast<std::size_t>(m_pressureRefCell->value());
@@ -444,14 +456,19 @@ void CfdAdvancedDialog::collectInto(cfd::CaseSettings& s) {
     commitSharedToSelected();
     for (int row = 0; row < kAmgRows; ++row)
         writeAmgRow(m_amgTable, row, m_amgRows[row]);
+    // Verbose is a global display option, not a per-equation table field.
+    const auto verbose = m_amgVerbose->isChecked()
+        ? cfd::AmgSettings::Verbosity::Diagnosis
+        : cfd::AmgSettings::Verbosity::None;
+    for (int row = 0; row < kAmgRows; ++row)
+        m_amgRows[row].verbosity = verbose;
     s.pressureAmg = m_amgRows[0];
     s.momentumAmg = m_amgRows[1];
     s.turbulenceAmg = m_amgRows[2];
 
     s.printFrequency = static_cast<std::size_t>(m_printFrequency->value());
     s.residualHistoryWindow = static_cast<std::size_t>(m_residualHistoryWindow->value());
-    s.velocityCorrectionMaxUnlimitedSpeed = m_velocityCorrectionMaxSpeed->value();
-    s.velocityCorrectionMaxGrowthRate = m_velocityCorrectionMaxGrowth->value();
+
     s.numThreads = m_numThreads->value();
     s.printResidentSet = m_printResidentSet->isChecked();
     s.printIterationTime = m_printIterationTime->isChecked();

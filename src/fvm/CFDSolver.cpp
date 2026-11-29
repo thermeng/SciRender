@@ -1,4 +1,6 @@
 #include "fvm/CFDSolver.h"
+#include "fvm/FacePressureCorrection.h"
+#include "fvm/SSTConstants.h"
 
 namespace fvm {
 
@@ -41,8 +43,7 @@ void CFDSolver<Dim>::applyStoppingPolicy_() {
 
 template<std::size_t Dim>
 bool CFDSolver<Dim>::isPiso_() const {
-    return (config_.solverType == SolverType::PISO) ||
-           (config_.transient.enabled && config_.transient.piso);
+    return config_.solverType == SolverType::PISO;
 }
 
 template<std::size_t Dim>
@@ -380,28 +381,9 @@ void CFDSolver<Dim>::computeFaceBasedPressureGradient_(
 }
 
 template<std::size_t Dim>
-void CFDSolver<Dim>::correctFaceFluxWithPressure_(const Field<Dim>& pPrime) {
-    const std::size_t* ownerPtr = mesh_.ownerPtr();
-    const std::size_t* neighborPtr = mesh_.neighborPtr();
-    for (std::size_t f = 0; f < mesh_.nFaces(); ++f) {
-        const std::size_t P = ownerPtr[f];
-        const std::size_t N = neighborPtr[f];
-        if (N == kNoNeighbor) continue;
-        const double* fn = mesh_.faceNormalPtr(f);
-        const double area = mesh_.faceArea(f);
-        const double w = mesh_.faceWeight(f);
-        double dFace = 0.0, dotSfd = 0.0;
-        for (std::size_t d = 0; d < Dim; ++d) {
-            dFace += ((1.0 - w) * dCoeff_[d][P] + w * dCoeff_[d][N]) * fn[d] * fn[d];
-            const double* xP = mesh_.cellCenterPtr(P);
-            const double* xN = mesh_.cellCenterPtr(N);
-            dotSfd += fn[d] * (xN[d] - xP[d]);
-        }
-        const double dist = mesh_.faceDist(f);
-        if (!(dist > 1e-30)) continue;
-        const double nf = dotSfd / (dist * dist);
-        faceVolFlux_[f] += dFace * area * nf * (pPrime[P] - pPrime[N]);
-    }
+void CFDSolver<Dim>::correctFaceFluxWithPressure_(const std::vector<double>& faceFluxDelta) {
+    for (std::size_t f = 0; f < mesh_.nFaces(); ++f)
+        faceVolFlux_[f] += faceFluxDelta[f];
 }
 
 template<std::size_t Dim>
@@ -430,8 +412,7 @@ void CFDSolver<Dim>::updateResiduals_() {
                                             useProvisionalFlux_ ? &faceVolFlux_ : nullptr,
                                             static_cast<const Field<Dim>*>(nullptr));
     lastContResidPost_ = resid.continuity;
-    lastContResidRaw_ = isPiso_() ? lastPisoPreCorrectorResidual_
-                                  : predictedContinuity_;
+    lastContResidRaw_ = predictedContinuity_;
 
     for (std::size_t d = 0; d < Dim; ++d) {
         momResidRaw_[d] = momentumResidual_(d);
@@ -577,16 +558,10 @@ void CFDSolver<Dim>::performIteration_(VectorField<Dim>& velocity, Field<Dim>& p
     capturePredictedContinuity_();
     steadyPredictedContinuitySeconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tPred).count();
 
-    int nCorr = static_cast<int>(config_.pressureCorrectors);
-    if (nCorr < 1) nCorr = 1;
-    for (int corr = 0; corr < nCorr; ++corr) {
-        if (corr > 0 && useProvisionalFlux_) {
-            computeFaceBasedPressureGradient_(boundPressure(), pressureGrad_);
-            computeProvisionalFaceFlux_();
-        }
+    // Classic steady SIMPLE: one pressure corrector per outer iteration.
+    {
         auto tPressure = std::chrono::steady_clock::now();
-        applyPressureCorrection_(uStar_, alphaP, /*applyLimiter=*/true, /*capturePreCorrector=*/false,
-                                 provisionalFlux);
+        applyPressureCorrection_(uStar_, alphaP, /*applyLimiter=*/true, provisionalFlux);
         steadyPressureSeconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tPressure).count();
 
         uStar_ = boundVelocity();
@@ -809,22 +784,8 @@ const Field<Dim>& CFDSolver<Dim>::zeroSource_() const {
 
 template<std::size_t Dim>
 void CFDSolver<Dim>::applyPressureCorrection_(VectorField<Dim>& uStar, double alphaP,
-                                           bool applyLimiter, bool capturePreCorrector,
+                                           bool applyLimiter,
                                            const std::vector<double>* faceVolFlux) {
-    // Pre-correction u~ imbalance drives the test; post is ~0 by construction.
-    if (capturePreCorrector) {
-        ResidualResult pre = computeResiduals(
-            mesh_, uStar, velocityOld_, diag_, divBuffer_,
-            bcDiscretization().dirichletMask(), bcDiscretization().dirichletVals(),
-            &bcDiscretization().faceBCs(), &dCoeff_,
-            &boundPressure(),
-            &pressureGrad_,
-            &pressureCorrection_.pressureMask(),
-            useProvisionalFlux_ ? &faceVolFlux_ : nullptr,
-            useProvisionalFlux_ ? &pPrime_ : nullptr);
-        lastPisoPreCorrectorResidual_ = pre.continuity;
-    }
-
     pressureCorrection_.solve(uStar, dCoeff_, boundPressure(), pPrime_,
                               bcDiscretization(), faceVolFlux, cancelFlag());
     if (pressureCorrection_.lastSolveProducedNonFinite())
@@ -833,16 +794,15 @@ void CFDSolver<Dim>::applyPressureCorrection_(VectorField<Dim>& uStar, double al
     if (applyLimiter) limitPressureCorrection_(pPrime_);
     pressureBeforeCorrection_ = boundPressure();
     pressureGradBefore_ = pressureCorrection_.pressureGradient();
-    correctFaceFluxWithPressure_(pPrime_);
+    // Face flux: face flux gets Q(p'_P-p'_N) minus the cross-diffusion term.
+    const auto faceCorr = computeFacePressureCorrection(
+        mesh_, dCoeff_, pPrime_, pressureCorrection_.pPrimeGradient());
+    correctFaceFluxWithPressure_(faceCorr.faceFluxDelta);
     computeFaceBasedPressureGradient_(pPrime_, dpdx_);
-    correctVelocity(mesh_, uStar, pPrime_, dCoeff_,
+    // Velocity: u_P <- u*_P - d_P grad(p').
+    correctVelocity(mesh_, uStar, pressureCorrection_.pPrimeGradient(), dCoeff_,
                     bcDiscretization().dirichletMask(), bcDiscretization().dirichletVals(),
-                    dpdx_, boundVelocity(),
-                    &bcDiscretization().faceBCs(),
-                    config_.velocityCorrectionMaxUnlimitedSpeed,
-                    config_.velocityCorrectionMaxGrowthRate,
-                    static_cast<Gradient<Dim>*>(nullptr), /*skipGradientCompute=*/true,
-                    /*reconstructFromFaceFlux=*/true);
+                    boundVelocity(), &bcDiscretization().faceBCs());
     #pragma omp parallel for schedule(static)
     for (std::size_t i = 0; i < mesh_.nCells(); ++i) {
         (boundPressure())[i] += alphaP * pPrime_[i];

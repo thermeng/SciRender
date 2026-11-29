@@ -155,7 +155,7 @@ inline const std::vector<Field<TransientSettings>>& transientFields() {
         dbl("minDt", &TransientSettings::minDt),
         dbl("maxDt", &TransientSettings::maxDt),
         i32("writeInterval", &TransientSettings::writeInterval),
-        i32("nonOrthogonalCorrectors", &TransientSettings::nonOrthogonalCorrectors),
+        i32("pressureCorrectors", &TransientSettings::pressureCorrectors),
         str("pvdFile", &TransientSettings::pvdFile),
     };
     return fields;
@@ -183,15 +183,15 @@ inline const std::vector<Field<AmgSettings>>& amgFields() {
         enm("verbosity", &AmgSettings::verbosity),
         enm("cycleType", &AmgSettings::cycleType),
         enm("acceleration", &AmgSettings::acceleration),
-        enm("smoother", &AmgSettings::smoother),
         i32("preSweeps", &AmgSettings::preSweeps),
         i32("postSweeps", &AmgSettings::postSweeps),
         i32("maxLevels", &AmgSettings::maxLevels),
+        i32("coarseningGroupSize", &AmgSettings::coarseningGroupSize),
         dbl("stagnationFactor", &AmgSettings::stagnationFactor),
         i32("stagnationMinIter", &AmgSettings::stagnationMinIter),
         dbl("stagnationLooseFactor", &AmgSettings::stagnationLooseFactor),
-        dbl("flexAlpha", &AmgSettings::flexAlpha),
-        dbl("flexBeta", &AmgSettings::flexBeta),
+        dbl("flexResidualReduction", &AmgSettings::flexResidualReduction),
+        dbl("flexTerminationTol", &AmgSettings::flexTerminationTol),
         i32("flexMaxSweeps", &AmgSettings::flexMaxSweeps),
         flg("smoothedProlongation", &AmgSettings::smoothedProlongation),
         dbl("saOmega", &AmgSettings::saOmega),
@@ -232,9 +232,6 @@ inline QJsonObject serializeStopping(const StoppingCriteria& s) {
     QJsonObject trans;
     trans["tEnd"] = s.transient.tEnd;
     trans["maxTimeSteps"] = QJsonValue(static_cast<qint64>(s.transient.maxTimeSteps));
-    trans["maxOuterCorrectors"] = s.transient.maxOuterCorrectors;
-    trans["minOuterCorrectors"] = s.transient.minOuterCorrectors;
-    trans["residualReduction"] = s.transient.residualReduction;
     o["transient"] = trans;
     return o;
 }
@@ -266,12 +263,6 @@ inline bool deserializeStopping(const QJsonObject& o, StoppingCriteria& s) {
         if (tr.value("maxTimeSteps").isDouble())
             s.transient.maxTimeSteps = static_cast<std::size_t>(
                 tr.value("maxTimeSteps").toVariant().toULongLong());
-        if (tr.value("maxOuterCorrectors").isDouble())
-            s.transient.maxOuterCorrectors = tr.value("maxOuterCorrectors").toInt();
-        if (tr.value("minOuterCorrectors").isDouble())
-            s.transient.minOuterCorrectors = tr.value("minOuterCorrectors").toInt();
-        if (tr.value("residualReduction").isDouble())
-            s.transient.residualReduction = tr.value("residualReduction").toDouble();
     }
     return true;
 }
@@ -336,7 +327,6 @@ inline const std::vector<Field<CaseSettings>>& caseSettingsFields() {
         dbl("alphaK", &CaseSettings::alphaK),
         dbl("alphaOmega", &CaseSettings::alphaOmega),
         num("pressureRefCell", &CaseSettings::pressureRefCell),
-        i32("pressureCorrectors", &CaseSettings::pressureCorrectors),
         flg("limitPressureCorrection", &CaseSettings::limitPressureCorrection),
         dbl("pressureCorrectionLimit", &CaseSettings::pressureCorrectionLimit),
         num("printFrequency", &CaseSettings::printFrequency),

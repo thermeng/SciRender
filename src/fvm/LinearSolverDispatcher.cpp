@@ -1,7 +1,9 @@
 #include "fvm/LinearSolverDispatcher.h"
 
 #include "fvm/Gmres.h"
+#include "fvm/SolverDiagnostics.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <iostream>
@@ -19,7 +21,7 @@ template<std::size_t Dim>
 void LinearSolverDispatcher<Dim>::setConfig(const Config& config) {
     config_ = config;
     for (std::size_t d = 0; d < Dim; ++d) {
-        amg_[d] = AMGHierarchy(config_.amgConfig, static_cast<int>(Dim));
+        amg_[d] = AMGHierarchy(config_.amgConfig);
         amgPrec_[d].setAMG(nullptr);
         amgSolver_[d].setMaxIterations(5000);
         amgSolver_[d].setTolerance(config_.amgMaxResidual);
@@ -36,7 +38,8 @@ typename LinearSolverDispatcher<Dim>::Result
 LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
                                     const Eigen::VectorXd& b,
                                     const Eigen::VectorXd& warmStart,
-                                    const std::atomic<bool>* cancelRequested) {
+                                    const std::atomic<bool>* cancelRequested,
+                                    bool quiet) {
     const auto tDispatch0 = std::chrono::steady_clock::now();
     ++stats_.solves;
 
@@ -55,7 +58,7 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
             std::cerr << "AMG cycles.";
         } else if (acc == cfd::AmgSettings::Acceleration::GMRES) {
             std::cerr << "AMG-preconditioned GMRES.";
-        } else if (config_.preferCG) {
+        } else if (acc == cfd::AmgSettings::Acceleration::ConjugateGradient) {
             std::cerr << "AMG-preconditioned CG.";
         } else {
             std::cerr << "AMG-preconditioned BiCGSTAB.";
@@ -70,7 +73,7 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
     if (needBuild) {
         amgPatternAnalyzed_[component] = false;
         const auto t0 = std::chrono::steady_clock::now();
-        amg_[component] = AMGHierarchy(config_.amgConfig, static_cast<int>(Dim));
+        amg_[component] = AMGHierarchy(config_.amgConfig);
         amg_[component].build(A, hash);
         amgPatternHash_[component] = hash;
         amgBuilt_[component] = amg_[component].isBuilt();
@@ -89,7 +92,7 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
     }
 
     if (!amgHierarchyLogged_[component] && amg_[component].isBuilt() &&
-        config_.amgConfig.verbosity >= cfd::AmgSettings::Verbosity::High) {
+        config_.amgConfig.verbosity == cfd::AmgSettings::Verbosity::Diagnosis) {
         amg_[component].printHierarchy(label_(component).c_str(), std::cerr);
         amgHierarchyLogged_[component] = true;
     }
@@ -101,6 +104,14 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
 
     const auto momAccel = config_.amgConfig.acceleration;
     const double effTol = config_.amgMaxResidual;
+    const double reportBnorm = b.norm();
+
+    auto report = [&](const std::vector<double>& history, double absoluteTolerance) {
+        if (quiet || config_.amgConfig.verbosity != cfd::AmgSettings::Verbosity::Diagnosis)
+            return;
+        printSolveReport(std::cerr, label_(component), absoluteTolerance, history,
+                         amg_[component].levelSizes());
+    };
 
     if (standaloneAmg) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -109,8 +120,9 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
         stats_.amgSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         stats_.amgCycleIters += static_cast<std::size_t>(amg_[component].lastIterations());
 
-        if (config_.solverStats && amg_[component].isBuilt()) {
-            amg_[component].printVerbose(label_(component).c_str(), std::cerr);
+        if (amg_[component].isBuilt()) {
+            report(amg_[component].lastResidualHistory(),
+                   config_.amgConfig.tolerance * std::max(reportBnorm, 1.0));
         }
 
         if (cancelRequested && cancelRequested->load(std::memory_order_acquire)) {
@@ -129,10 +141,17 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
         ++stats_.amgStandaloneSolves;
         stats_.dispatchSeconds += std::chrono::duration<double>(
             std::chrono::steady_clock::now() - tDispatch0).count();
-        return {std::move(x), false, 0};
+        Result result;
+        result.x = std::move(x);
+        result.krylovIters = static_cast<std::size_t>(amg_[component].lastIterations());
+        result.tolerance = config_.amgConfig.tolerance * std::max(reportBnorm, 1.0);
+        result.residualHistory = amg_[component].lastResidualHistory();
+        return result;
     }
 
     amgPrec_[component].setAMG(&amg_[component]);
+    amgPrec_[component].resetHistory();
+    amgPrec_[component].setReferenceNorm(reportBnorm);
     amgPrec_[component].setCycles(config_.amgCycles);
     if (!amgPatternAnalyzed_[component]) {
         amgSolver_[component].setMaxIterations(5000);
@@ -146,6 +165,8 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
 
     const auto t0 = std::chrono::steady_clock::now();
     Eigen::VectorXd x = warmStart;
+    std::vector<double> solveHistory;
+    std::size_t solveKrylovIters = 0;
     if (momAccel == cfd::AmgSettings::Acceleration::GMRES) {
         const GmresResult gres = gmresRestarted(
             b, x,
@@ -154,14 +175,18 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
             effTol, 5000, 30,
             cancelRequested ? cancelRequested : nullptr);
         stats_.krylovIters += static_cast<std::size_t>(gres.iterations);
+        solveKrylovIters = static_cast<std::size_t>(gres.iterations);
         if (cancelRequested && cancelRequested->load(std::memory_order_acquire)) {
             return {Eigen::VectorXd::Zero(b.size()), true, 0};
         }
-    } else if (config_.preferCG) {
+    } else if (momAccel == cfd::AmgSettings::Acceleration::ConjugateGradient) {
         cgAmgSolver_[component].preconditioner().setAMG(&amg_[component]);
         cgAmgSolver_[component].preconditioner().setCycles(config_.amgCycles);
+        cgAmgSolver_[component].preconditioner().resetHistory();
+        cgAmgSolver_[component].preconditioner().setReferenceNorm(reportBnorm);
         x = cgAmgSolver_[component].solve(b);
-        stats_.krylovIters += static_cast<std::size_t>(cgAmgSolver_[component].iterations());
+        solveKrylovIters = static_cast<std::size_t>(cgAmgSolver_[component].iterations());
+        stats_.krylovIters += solveKrylovIters;
         if (cancelRequested && cancelRequested->load(std::memory_order_acquire)) {
             return {Eigen::VectorXd::Zero(b.size()), true, 0};
         }
@@ -209,20 +234,28 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
             rho = rhoNew; alpha = alphaNew; omega = omegaNew;
             if (r.norm() < tol) break;
         }
-        stats_.krylovIters += static_cast<std::size_t>(iters + 1);
+        solveKrylovIters = static_cast<std::size_t>(iters + 1);
+        stats_.krylovIters += solveKrylovIters;
         if (cancelRequested && cancelRequested->load(std::memory_order_acquire)) {
             return {Eigen::VectorXd::Zero(b.size()), true, 0};
         }
     }
+    solveHistory = (momAccel == cfd::AmgSettings::Acceleration::ConjugateGradient)
+        ? cgAmgSolver_[component].preconditioner().entryResiduals()
+        : amgPrec_[component].entryResiduals();
     stats_.amgSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 
-    if (config_.solverStats && amg_[component].isBuilt()) {
-        amg_[component].printVerbose(label_(component).c_str(), std::cerr);
+    const double bnorm = b.norm();
+    const double rnorm = (A * x - b).norm();
+    const double rel = bnorm > 0.0 ? rnorm / bnorm : rnorm;
+    // Eigen exits on tolerance before the preconditioner sees the final iterate.
+    if (solveHistory.empty() || solveHistory.back() != rel) {
+        solveHistory.push_back(rel);
     }
 
-    const double bnorm = b.norm();
-    double rnorm = (A * x - b).norm();
-    double rel = bnorm > 0.0 ? rnorm / bnorm : rnorm;
+    if (amg_[component].isBuilt()) {
+        report(solveHistory, effTol * std::max(reportBnorm, 1.0));
+    }
 
     const bool bad =
         !std::isfinite(rel) ||
@@ -236,7 +269,12 @@ LinearSolverDispatcher<Dim>::solve(std::size_t component, const SparseMatrix& A,
     }
 
     ++stats_.amgSolves;
-    return {std::move(x), false, 0};
+    Result result;
+    result.x = std::move(x);
+    result.krylovIters = solveKrylovIters;
+    result.tolerance = effTol * std::max(reportBnorm, 1.0);
+    result.residualHistory = std::move(solveHistory);
+    return result;
 }
 
 template<std::size_t Dim>

@@ -37,9 +37,6 @@ struct TransientStoppingPolicy {
     double tEnd = 1.0;
     // Steps this run may complete from its restart point; 0 = unlimited.
     std::size_t maxTimeSteps = 0;
-    int maxOuterCorrectors = 20;
-    int minOuterCorrectors = 2;
-    double residualReduction = 0.25;
 };
 
 struct ResolvedStoppingPolicy {
@@ -56,7 +53,7 @@ std::optional<ResolvedStoppingPolicy> resolveStoppingPolicy(
 
 // Reuse the convergence monitor for a transient corrector loop: one
 // below-tolerance snapshot is enough to end the correctors for this step.
-SteadyStoppingPolicy steadyPolicyFromTransient(const TransientStoppingPolicy& p);
+
 
 // Convergence monitor for steady SIMPLE. Tracks whether every active equation
 // has stayed below its tolerance for `hold` consecutive iterations.

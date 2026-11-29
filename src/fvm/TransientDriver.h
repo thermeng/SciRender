@@ -40,10 +40,8 @@ private:
 
     void solveMomentumTransient_(VectorField<Dim>& uStar, const VectorField<Dim>& velocityOld);
     TransientParams<Dim> momentumTp_(std::size_t d) const;
-    void performTransientIteration_(VectorField<Dim>& velocity, Field<Dim>& pressure);
     void performPISOPredictor_();
     void performPISOCorrector_();
-    void updatePisoPredictor_();
     double computeAdaptiveDt_() const;
     void saveTransientCheckpoint_(int step, double time);
 
@@ -58,7 +56,7 @@ private:
     Field<Dim> omegaN_;
     Field<Dim> kNM1_;
     Field<Dim> omegaNM1_;
-    double pisoInitialResidual_ = 0.0;
+
     std::vector<std::string> pvdEntries_;
     std::string pvdBaseName_;
 };

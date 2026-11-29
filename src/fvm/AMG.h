@@ -17,7 +17,6 @@ struct AMGLevel {
     std::vector<double> invDiag;
     std::vector<int> diagPos;
     Eigen::SparseMatrix<double, Eigen::RowMajor> AT;
-    std::vector<int> cfSplit;
     int nCoarse = 0;
 };
 
@@ -26,7 +25,7 @@ public:
     using Config = cfd::AmgSettings;
 
     AMGHierarchy() = default;
-    explicit AMGHierarchy(Config config, int blockDim = 2);
+    explicit AMGHierarchy(Config config);
 
     AMGHierarchy(const AMGHierarchy&) = delete;
     AMGHierarchy& operator=(const AMGHierarchy&) = delete;
@@ -39,7 +38,8 @@ public:
     bool solve(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                const std::atomic<bool>* cancel = nullptr);
 
-    bool applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x) const;
+    bool applyCycle(const Eigen::VectorXd& b, Eigen::VectorXd& x,
+                    double* outRelativeResidual = nullptr) const;
 
     bool isBuilt() const { return built_; }
 
@@ -55,7 +55,6 @@ public:
 
 private:
     Config config_;
-    int blockDim_ = 2;
     int n_ = 0;
     std::vector<std::vector<int>> aggMaps_;
     std::vector<int> aggSizes_;
@@ -75,7 +74,6 @@ private:
     bool fineScatterReady_ = false;
     mutable std::vector<Eigen::VectorXd> flexRCoarseScratch_;
     mutable std::vector<Eigen::VectorXd> flexXCoarseScratch_;
-    std::vector<double> scale_;
     mutable double buildSeconds_ = 0.0;
     mutable double solveSeconds_ = 0.0;
     mutable std::vector<double> levelSeconds_;
@@ -92,12 +90,6 @@ private:
                         const std::atomic<bool>* cancel) const;
     bool solveAggregation_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
                            const std::atomic<bool>* cancel) const;
-    bool applyFlexibleFineCycle_(const Eigen::VectorXd& b,
-                                 Eigen::VectorXd& x) const;
-    bool solveFlexibleFine_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                            const std::atomic<bool>* cancel) const;
-    void fineGaussSeidel_(const Eigen::VectorXd& b, Eigen::VectorXd& x,
-                          int sweeps) const;
     void flexCycleImpl_(int level, const Eigen::VectorXd& b, Eigen::VectorXd& x,
                         double* outResNorm) const;
     void coarsenAndProlong_(int level, const Eigen::VectorXd& r,
@@ -116,6 +108,7 @@ public:
 
     void setAMG(const AMGHierarchy* amg) {
         amg_ = amg;
+        cycleResiduals_.clear();
         if (amg_ && amg_->isBuilt()) {
             const int n = amg_->fineSize();
             workspace_b_.resize(n);
@@ -125,6 +118,13 @@ public:
     }
 
     void setCycles(int cycles) { cycles_ = cycles < 1 ? 1 : cycles; }
+    void resetHistory() {
+        cycleResiduals_.clear();
+        entryResiduals_.clear();
+    }
+    void setReferenceNorm(double norm) { referenceNorm_ = norm; }
+    const std::vector<double>& cycleResiduals() const { return cycleResiduals_; }
+    const std::vector<double>& entryResiduals() const { return entryResiduals_; }
     inline bool isReady() const { return amg_ && amg_->isBuilt(); }
 
     template<typename MatrixType>
@@ -146,7 +146,13 @@ public:
         }
         workspace_b_ = b;
         workspace_x_.setZero();
-        for (int i = 0; i < cycles_; ++i) amg_->applyCycle(workspace_b_, workspace_x_);
+        if (referenceNorm_ > 0.0)
+            entryResiduals_.push_back(workspace_b_.norm() / referenceNorm_);
+        for (int i = 0; i < cycles_; ++i) {
+            double rel = 0.0;
+            amg_->applyCycle(workspace_b_, workspace_x_, &rel);
+            cycleResiduals_.push_back(rel);
+        }
         if (!workspace_x_.allFinite()) workspace_x_.setZero();
         return workspace_x_;
     }
@@ -168,6 +174,9 @@ private:
     int cycles_ = 1;
     mutable Eigen::VectorXd workspace_b_;
     mutable Eigen::VectorXd workspace_x_;
+    mutable std::vector<double> cycleResiduals_;
+    mutable std::vector<double> entryResiduals_;
+    double referenceNorm_ = 0.0;
 };
 
 } // namespace fvm

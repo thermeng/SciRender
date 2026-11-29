@@ -114,7 +114,7 @@ CavityRun runCavity(const CavitySetup& setup) {
     cfg.stopping.steady.fixedIterations = kIterations;
     cfg.stopping.steady.maxIterations = kIterations;
     cfg.printFrequency = 1000000;
-    cfg.pressureCorrectors = 1;
+
     cfg.convectionScheme = fvm::ConvectionScheme::SecondOrderUpwind;
     cfg.gradientScheme = fvm::GradientScheme::LeastSquares;
 

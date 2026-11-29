@@ -123,6 +123,7 @@ private:
     QPushButton* m_pauseBtn = nullptr;
     QPushButton* m_stepBtn = nullptr;
     QPushButton* m_stoppingBtn = nullptr;
+    QPushButton* m_meshQualityBtn = nullptr;
 
     // Advanced solver settings own their widgets and are the single reader of
     // those CaseSettings fields; the page only reads them through collectInto().
@@ -144,7 +145,7 @@ private:
     QLineEdit* m_maxDtEdit = nullptr;
     QSpinBox* m_writeIntervalSpin = nullptr;
     QSpinBox* m_outerCorrectorsSpin = nullptr;
-    QSpinBox* m_nonOrthCorrectorsSpin = nullptr;
+    QSpinBox* m_pressureCorrectorsSpin = nullptr;
     QLineEdit* m_pvdFileEdit = nullptr;
     QPushButton* m_pvdBrowseBtn = nullptr;
 

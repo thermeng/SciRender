@@ -123,6 +123,12 @@ scirender_add_test_suite(scirender_cfd_tests
         cfd/velocity_correction_test.cpp
         cfd/boundary_conditions_test.cpp
         cfd/convergence_policy_test.cpp
+        cfd/case_codec_transient_test.cpp
+        cfd/mesh_quality_test.cpp
+        cfd/amg_settings_test.cpp
+        cfd/amg_hierarchy_test.cpp
+        cfd/face_pressure_correction_test.cpp
+        cfd/nonorthogonal_pressure_solve_test.cpp
         cfd/residual_test.cpp
         cfd/mesh_adapter_test.cpp
         cfd/cgns_adapter_test.cpp

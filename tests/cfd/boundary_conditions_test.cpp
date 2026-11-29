@@ -48,7 +48,7 @@ fvm::SIMPLE<2>::Config solverConfig() {
     cfg.stopping.steady.convergenceHoldIterations = 2;
     cfg.alphaU = 0.7;
     cfg.alphaP = 0.3;
-    cfg.pressureCorrectors = 2;
+
     cfg.printFrequency = 1000000;
     cfg.convectionScheme = fvm::ConvectionScheme::SecondOrderUpwind;
     cfg.gradientScheme = fvm::GradientScheme::LeastSquares;

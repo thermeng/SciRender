@@ -1,17 +1,34 @@
-// Velocity correction: u = u* - d * grad(p').
+// Velocity correction: the cell velocity is rebuilt from the face pressure
+// increments using the same face operator as the pressure solve.
 //
 // Contract pinned here:
-//   - the correction uses the operator's own cell gradient of p';
+//   - on an orthogonal mesh the result equals u* - d * grad(p') for linear p';
 //   - a cell whose velocity is prescribed is not corrected;
 //   - a symmetry or slip wall projects the normal component out of the
 //     boundary cell's velocity.
 #include "doctest/doctest.h"
 #include "fvm/VelocityCorrection.h"
+#include "fvm/FacePressureCorrection.h"
+#include "fvm/Gradient.h"
 #include "support/fvm_fixtures.h"
 
 #include <array>
 #include <cmath>
+#include <type_traits>
 #include <vector>
+
+// There is one velocity-correction strategy. The old
+// `reconstructFromFaceFlux` flag and the direct cell-gradient branch must be
+// gone from the API.
+static_assert(!std::is_invocable_v<
+    decltype(&fvm::correctVelocity<2>),
+    const fvm::Mesh<2>&, const fvm::VectorField<2>&, const fvm::Field<2>&,
+    const std::array<std::vector<double>, 2>&,
+    const std::vector<std::vector<char>>&,
+    const std::vector<std::vector<double>>&,
+    std::array<fvm::Field<2>, 2>&, fvm::VectorField<2>&,
+    const std::vector<fvm::FaceVelocityBC>*,
+    std::nullptr_t, bool, bool>);
 
 using namespace test_support;
 
@@ -19,7 +36,6 @@ namespace {
 
 struct Corrected {
     fvm::VectorField<2> velocity;
-    std::array<fvm::Field<2>, 2> dpdx;
 };
 
 Corrected correct(const fvm::Mesh<2>& mesh, const fvm::VectorField<2>& uStar,
@@ -29,10 +45,12 @@ Corrected correct(const fvm::Mesh<2>& mesh, const fvm::VectorField<2>& uStar,
                   const std::vector<fvm::FaceVelocityBC>* faceBC = nullptr) {
     std::array<std::vector<double>, 2> d{std::vector<double>(mesh.nCells(), dCoeff),
                                          std::vector<double>(mesh.nCells(), dCoeff)};
-    std::array<fvm::Field<2>, 2> dpdx{fvm::Field<2>(mesh, 0.0), fvm::Field<2>(mesh, 0.0)};
+    fvm::Gradient<2> gradient(mesh, fvm::GradientScheme::LeastSquares);
+    std::array<fvm::Field<2>, 2> grad{fvm::Field<2>(mesh, 0.0), fvm::Field<2>(mesh, 0.0)};
+    gradient.compute(pPrime, grad);
     fvm::VectorField<2> velocity(mesh, 0.0);
-    fvm::correctVelocity(mesh, uStar, pPrime, d, mask, values, dpdx, velocity, faceBC);
-    return {velocity, dpdx};
+    fvm::correctVelocity(mesh, uStar, grad, d, mask, values, velocity, faceBC);
+    return {velocity};
 }
 
 } // namespace
@@ -91,6 +109,30 @@ TEST_CASE("cfd.velocity.dirichlet_cell_not_corrected") {
                   "a prescribed cell keeps its prescribed velocity");
     CHECK_MESSAGE(std::abs(out.velocity[1][P] + 1.0) < 1e-12,
                   "a prescribed cell keeps its prescribed velocity");
+}
+
+// No per-cell velocity-limiting: the full u = u* - d*grad(p') is applied
+// even when the corrected speed jumps far beyond the previous speed.
+TEST_CASE("cfd.velocity.no_growth_limit") {
+    const fvm::Mesh<2> mesh = uniform2D(6);
+    fvm::VectorField<2> uStar(mesh, 0.0);
+    uStar[0].assign(100.0);  // > any unlimited-speed threshold
+
+    fvm::Field<2> pPrime(mesh, 0.0);
+    fillScalar(pPrime, [](double x, double, double) { return -100.0 * x; });  // grad=-100
+
+    std::vector<std::vector<char>> mask(2, std::vector<char>(mesh.nCells(), 0));
+    std::vector<std::vector<double>> values(2, std::vector<double>(mesh.nCells(), 0.0));
+
+    const Corrected out = correct(mesh, uStar, pPrime, 0.5, mask, values);
+
+    for (std::size_t i = 0; i < mesh.nCells(); ++i) {
+        if (mesh.isBoundary(i))
+            continue;
+        CAPTURE(i);
+        // grad(p')=(-100,0) -> u = 100 - 0.5*(-100) = 150, no rescale to 115.
+        CHECK_MESSAGE(std::abs(out.velocity[0][i] - 150.0) < 1e-9, "full correction, no growth cap");
+    }
 }
 
 // A symmetry or slip wall must project the normal component out of the

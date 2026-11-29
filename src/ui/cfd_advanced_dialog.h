@@ -56,7 +56,7 @@ private:
     int m_amgSelectedRow = 0;
 
     // Pressure correction
-    QSpinBox* m_pressureCorrectors = nullptr;
+
     QCheckBox* m_limitPressureCorrection = nullptr;
     QDoubleSpinBox* m_pressureCorrectionLimit = nullptr;
     QSpinBox* m_pressureRefCell = nullptr;
@@ -71,12 +71,11 @@ private:
     QSpinBox* m_amgPostSweeps = nullptr;
     QSpinBox* m_amgMaxCycles = nullptr;
     QSpinBox* m_amgMaxLevels = nullptr;
-    QRadioButton* m_amgGaussSeidel = nullptr;
-    QRadioButton* m_amgILU = nullptr;
+    QSpinBox* m_amgCoarseningGroup = nullptr;
     QSpinBox* m_amgSweeps = nullptr;
     QSpinBox* m_amgMaxFineRelaxations = nullptr;
     QSpinBox* m_amgMaxCoarseRelaxations = nullptr;
-    QSpinBox* m_amgVerbosity = nullptr;
+    QCheckBox* m_amgVerbose = nullptr;
 
     // Slope limiter
     QComboBox* m_limiterKind = nullptr;
@@ -94,8 +93,6 @@ private:
     // Diagnostics
     QSpinBox* m_printFrequency = nullptr;
     QSpinBox* m_residualHistoryWindow = nullptr;
-    QDoubleSpinBox* m_velocityCorrectionMaxSpeed = nullptr;
-    QDoubleSpinBox* m_velocityCorrectionMaxGrowth = nullptr;
     QSpinBox* m_numThreads = nullptr;
     QCheckBox* m_printResidentSet = nullptr;
     QCheckBox* m_printIterationTime = nullptr;

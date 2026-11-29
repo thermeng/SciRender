@@ -46,9 +46,6 @@ std::optional<ResolvedStoppingPolicy> resolveStoppingPolicy(
         policy.transientPolicy.effectiveTolerances = std::move(effTols);
         policy.transientPolicy.tEnd = s.transient.tEnd;
         policy.transientPolicy.maxTimeSteps = s.transient.maxTimeSteps;
-        policy.transientPolicy.maxOuterCorrectors = s.transient.maxOuterCorrectors;
-        policy.transientPolicy.minOuterCorrectors = s.transient.minOuterCorrectors;
-        policy.transientPolicy.residualReduction = s.transient.residualReduction;
     } else {
         if (active.empty() && !s.steady.fixedIterations) {
             // No applicable equation is gated and there is no fixed budget:
@@ -69,15 +66,6 @@ std::optional<ResolvedStoppingPolicy> resolveStoppingPolicy(
         policy.steady.convergenceHoldIterations = s.steady.convergenceHoldIterations;
     }
 
-    return policy;
-}
-
-SteadyStoppingPolicy steadyPolicyFromTransient(const TransientStoppingPolicy& p) {
-    SteadyStoppingPolicy policy;
-    policy.activeEquations = p.activeEquations;
-    policy.effectiveTolerances = p.effectiveTolerances;
-    policy.convergenceHoldIterations = 1;
-    policy.residualGateEnabled = true;
     return policy;
 }
 

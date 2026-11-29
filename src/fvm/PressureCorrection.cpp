@@ -1,4 +1,7 @@
 #include "fvm/PressureCorrection.h"
+#include "fvm/FacePressureCorrection.h"
+#include "fvm/FacePressureState.h"
+#include "fvm/SolverDiagnostics.h"
 #include "fvm/FaceState.h"
 #include "fvm/RhieChow.h"
 #include "mesh/BoundaryUtils.h"
@@ -23,7 +26,6 @@ PressureCorrection<Dim>::solverConfig_(const Config& cfg) {
                     cfd::AmgSettings::Acceleration::None;
     c.amgCycles = cfg.pressureAmgPreconditionerCycles;
     c.amgMaxResidual = cfg.pressureAmg.tolerance;
-    c.preferCG = true;
     c.labels[0] = "Pressure";
     return c;
 }
@@ -73,7 +75,11 @@ void PressureCorrection<Dim>::solve(
     if (n == 0) return;
 
     const auto tSolveStart = std::chrono::steady_clock::now();
-    pressureStats_.solves++;
+
+    // pPrime is the accumulated correction for this call; the explicit
+    // non-orthogonal source is rebuilt from its gradient on every sweep.
+    pPrime.assign(0.0);
+    for (auto& g : pPrimeGrad_) g = Field<Dim>(mesh_, 0.0);
 
     if (!gradientCalc_) {
         gradientCalc_ = std::make_unique<Gradient<Dim>>(mesh_, GradientScheme::LeastSquares);
@@ -183,6 +189,8 @@ void PressureCorrection<Dim>::solve(
                      " balance cannot be corrected\n";
     }
 
+    const auto state = computeFacePressureState(mesh_, dCoeff);
+
     std::vector<double> divU(n, 0.0);
     #pragma omp parallel for schedule(dynamic)
     for (std::size_t f = 0; f < nF; ++f) {
@@ -236,10 +244,22 @@ void PressureCorrection<Dim>::solve(
                                                        &bc.dirichletMask(), &bc.dirichletVals()), fn);
             }
 
-            if (N != std::size_t(-1)) {
-                un += rhieChowCorrection<Dim>(mesh_, f, dCoeff, pressure, pressureGrad_, pMask_);
-            }
             flux = un * area;
+            if (N != std::size_t(-1) && state.q[f] > 0.0) {
+                // Rhie-Chow: m*_f = a.(v0*+v1*)/2 - Q_f(p_N-p_P - gradBar.d)
+                const double* vol = mesh_.cellVolumePtr();
+                const double denom = vol[P] + vol[N];
+                const auto xP = mesh_.cellCenterPtr(P);
+                const auto xN = mesh_.cellCenterPtr(N);
+                double gd = 0.0;
+                for (std::size_t k = 0; k < Dim; ++k) {
+                    const double g = (denom > 0.0)
+                        ? (vol[P] * pressureGrad_[k][P] + vol[N] * pressureGrad_[k][N]) / denom
+                        : 0.5 * (pressureGrad_[k][P] + pressureGrad_[k][N]);
+                    gd += g * (xN[k] - xP[k]);
+                }
+                flux -= state.q[f] * ((pressure[N] - pressure[P]) - gd);
+            }
         }
         #pragma omp atomic update
         divU[P] += flux;
@@ -263,29 +283,8 @@ void PressureCorrection<Dim>::solve(
         const std::size_t P = ownerPtr[f];
         const std::size_t N = neighborPtr[f];
         if (N == std::size_t(-1)) continue;
-
-        const double* fn = mesh_.faceNormalPtr(f);
-        const double area = areaPtr[f];
-        const double w = mesh_.faceWeight(f);
-        double dFace = 0.0;
-        for (std::size_t d = 0; d < Dim; ++d) {
-            const double dP = dCoeff[d][P];
-            const double dN = dCoeff[d][N];
-            dFace += ((1.0 - w) * dP + w * dN) * fn[d] * fn[d];
-        }
-        if (dFace == 0.0) continue;
-
-        const auto& xP = mesh_.cellCenter(P);
-        const auto& xN = mesh_.cellCenter(N);
-        double dotSfd = 0.0;
-        for (std::size_t d = 0; d < Dim; ++d)
-            dotSfd += fn[d] * (xN[d] - xP[d]);
-        const double dist = mesh_.faceDist(f);
-        if (dist <= 1e-30) continue;
-        const double normalFactor = dotSfd / (dist * dist);
-        const double coeff = dFace * area * normalFactor;
+        const double coeff = state.q[f];
         if (!(coeff > 0.0)) continue;
-
         rowAcc_[P].emplace_back(P, +coeff);
         rowAcc_[P].emplace_back(N, -coeff);
         rowAcc_[N].emplace_back(N, +coeff);
@@ -313,7 +312,24 @@ void PressureCorrection<Dim>::solve(
         rowAcc_[P].emplace_back(P, dFace * area * normalFactor);
     }
 
-    for (std::size_t r = 0; r < n; ++r) {
+    // divU_ stays in face-flux units: the pressure matrix coefficients are
+    // d_f A_f n_f.d / |d|^2, so the RHS must not be divided by cell volume.
+    // The pressure equation is built and tested for convergence instead
+    // of asking for a non-orthogonal sweep count. Hard cap for safety.
+    constexpr int kMaxSweeps = 10;
+    Field<Dim> previousPrime(mesh_, 0.0);
+    std::vector<double> solveHistory;
+    double reportTolerance = config_.pressureAmg.tolerance * std::max(bVec_.norm(), 1.0);
+    for (int sweep = 0; sweep <= kMaxSweeps; ++sweep) {
+        if (pressureGradient_) pressureGradient_->compute(pPrime, pPrimeGrad_);
+        else gradientCalc_->compute(pPrime, pPrimeGrad_);
+        const auto faceCorr = computeFacePressureCorrection(
+            mesh_, dCoeff, pPrime, pPrimeGrad_);
+
+        triplets_.clear();
+        pressureStats_.solves++;
+
+        for (std::size_t r = 0; r < n; ++r) {
         if (pMask_[r]) {
             triplets_.emplace_back(r, r, 1.0);
             bVec_(r) = pVals_[r];
@@ -325,7 +341,7 @@ void PressureCorrection<Dim>::solve(
                   [](const std::pair<std::size_t, double>& lhs, const std::pair<std::size_t, double>& rhs) {
                         return lhs.first < rhs.first;
                     });
-        double rowB = -divU_[r];
+        double rowB = -divU_[r] + faceCorr.cellExplicitRhs[r];
         std::size_t emitted = 0;
         std::size_t last = 0;
         for (std::size_t idx = 1; idx <= entries.size(); ++idx) {
@@ -363,10 +379,6 @@ void PressureCorrection<Dim>::solve(
         if (un < 0.0) ++nReverseFlow;
     }
     lastReverseFlowFaces_ = nReverseFlow;
-
-    for (std::size_t P = 0; P < n; ++P) {
-        divU_[P] /= mesh_.cellVolume(P);
-    }
 
     Eigen::VectorXd x(n);
     for (std::size_t i = 0; i < n; ++i)
@@ -475,7 +487,9 @@ void PressureCorrection<Dim>::solve(
     Eigen::VectorXd warmStart(n);
     for (std::size_t i = 0; i < n; ++i)
         warmStart(static_cast<Eigen::Index>(i)) = pMask_[i] ? pVals_[i] : x(static_cast<Eigen::Index>(i));
-    auto result = linearSolver_.solve(0, A_, bVec_, warmStart, cancel);
+    auto result = linearSolver_.solve(0, A_, bVec_, warmStart, cancel, /*quiet=*/true);
+    reportTolerance = result.tolerance;
+    solveHistory = std::move(result.residualHistory);
     converged = !result.failed && result.x.allFinite();
     x = std::move(result.x);
     lastSolveIterations_ = result.krylovIters;
@@ -502,6 +516,22 @@ void PressureCorrection<Dim>::solve(
     if (!converged && (!std::isfinite(lastSolveResidual_) || !x.allFinite()))
         nonFinite = true;
     lastSolveProducedNonFinite_ = nonFinite;
+
+        if (sweep > 0) {
+            double delta = 0.0, scale = 0.0;
+            for (std::size_t i = 0; i < n; ++i) {
+                delta = std::max(delta, std::abs(pPrime[i] - previousPrime[i]));
+                scale = std::max(scale, std::abs(pPrime[i]));
+            }
+            if (delta <= 1e-8 * std::max(1.0, scale)) break;
+        }
+        for (std::size_t i = 0; i < n; ++i) previousPrime[i] = pPrime[i];
+    } // automatic pressure-correction sweeps
+
+    if (config_.pressureAmg.verbosity == cfd::AmgSettings::Verbosity::Diagnosis) {
+        printSolveReport(std::cerr, "Pressure correction", reportTolerance,
+                         solveHistory, linearSolver_.amgLevelSizes(0));
+    }
 }
 
 template class PressureCorrection<2>;

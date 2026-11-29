@@ -204,7 +204,6 @@ ProbeResult runProbe(bool jittered) {
     fvm::SIMPLE<3>::Config cfg;
     cfg.stopping.steady.fixedIterations = kIterations;
     cfg.stopping.steady.maxIterations = kIterations;
-    cfg.pressureCorrectors = 3;
     cfg.limitPressureCorrection = false;
     cfg.alphaU = 0.7;
     cfg.alphaP = 0.3;
