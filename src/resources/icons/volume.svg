@@ -1,45 +1,128 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="3 6 24 24">
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 900 760">
   <defs>
-    <!-- Radial gradients to simulate glowing density / volumetric clouds -->
-    <radialGradient id="volCore" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#93c5fd" stop-opacity="0.95"/>
-      <stop offset="50%" stop-color="#3b82f6" stop-opacity="0.6"/>
-      <stop offset="100%" stop-color="#1d4ed8" stop-opacity="0"/>
-    </radialGradient>
-    <radialGradient id="volSub" cx="40%" cy="40%" r="60%">
-      <stop offset="0%" stop-color="#60a5fa" stop-opacity="0.8"/>
-      <stop offset="100%" stop-color="#2563eb" stop-opacity="0"/>
-    </radialGradient>
-    <!-- Cage gradient for a polished look -->
-    <linearGradient id="cageGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#bfdbfe"/>
-      <stop offset="100%" stop-color="#1e3a8a"/>
+    <linearGradient id="b" gradientUnits="userSpaceOnUse" x1="230" y1="0" x2="670" y2="0">
+      <stop offset="0" stop-color="#263bff"/>
+      <stop offset=".2" stop-color="#00cfff"/>
+      <stop offset=".4" stop-color="#00ed85"/>
+      <stop offset=".6" stop-color="#e4f000"/>
+      <stop offset=".8" stop-color="#ff8a00"/>
+      <stop offset="1" stop-color="#f21d43"/>
     </linearGradient>
+    <linearGradient id="d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e4ffff" stop-opacity=".24"/>
+      <stop offset="1" stop-color="#5c83ff" stop-opacity=".02"/>
+    </linearGradient>
+    <linearGradient id="e" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#9cfaff" stop-opacity=".08"/>
+      <stop offset="1" stop-color="#07102f" stop-opacity=".34"/>
+    </linearGradient>
+    <linearGradient id="f" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0a8ff" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#170c38" stop-opacity=".32"/>
+    </linearGradient>
+    <clipPath id="c">
+      <path d="m450 100 220 125v240L450 590 230 465V225Z"/>
+    </clipPath>
+    <filter id="g" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <path id="a" d="M0 0h1v1H0Z"/>
   </defs>
-
-  <!-- Volumetric internal density field / cloud layers -->
-  <g opacity="0.85">
-    <ellipse cx="15" cy="18" rx="6.5" ry="4.5" fill="url(#volCore)"/>
-    <circle cx="12" cy="16" r="4.5" fill="url(#volSub)"/>
-    <circle cx="18" cy="20" r="5" fill="url(#volSub)"/>
-    <ellipse cx="15" cy="15" rx="4" ry="2.5" fill="#dbeafe" opacity="0.5"/>
+  <g stroke="#d8f5ff" stroke-opacity=".34" stroke-width=".012" stroke-linejoin="round">
+    <use href="#a" transform="matrix(44 25 -44 25 450 100)" fill="#73f2d7" opacity=".88"/>
+    <use href="#a" transform="matrix(44 25 -44 25 494 125)" fill="#61e6e2" opacity=".64"/>
+    <use href="#a" transform="matrix(44 25 -44 25 538 150)" fill="#60c9f4" opacity=".83"/>
+    <use href="#a" transform="matrix(44 25 -44 25 582 175)" fill="#74b4ff" opacity=".55"/>
+    <use href="#a" transform="matrix(44 25 -44 25 626 200)" fill="#a18aff" opacity=".76"/>
+    <use href="#a" transform="matrix(44 25 -44 25 406 125)" fill="#58dfd9" opacity=".55"/>
+    <use href="#a" transform="matrix(44 25 -44 25 450 150)" fill="#61d8ed" opacity=".9"/>
+    <use href="#a" transform="matrix(44 25 -44 25 494 175)" fill="#6bb8ff" opacity=".68"/>
+    <use href="#a" transform="matrix(44 25 -44 25 538 200)" fill="#878fff" opacity=".79"/>
+    <use href="#a" transform="matrix(44 25 -44 25 582 225)" fill="#b088fa" opacity=".48"/>
+    <use href="#a" transform="matrix(44 25 -44 25 362 150)" fill="#55cce9" opacity=".77"/>
+    <use href="#a" transform="matrix(44 25 -44 25 406 175)" fill="#5cc5f2" opacity=".49"/>
+    <use href="#a" transform="matrix(44 25 -44 25 450 200)" fill="#6aaeff" opacity=".87"/>
+    <use href="#a" transform="matrix(44 25 -44 25 494 225)" fill="#8b9bff" opacity=".57"/>
+    <use href="#a" transform="matrix(44 25 -44 25 538 250)" fill="#b18bff" opacity=".82"/>
+    <use href="#a" transform="matrix(44 25 -44 25 318 175)" fill="#58b9eb" opacity=".61"/>
+    <use href="#a" transform="matrix(44 25 -44 25 362 200)" fill="#659ff5" opacity=".86"/>
+    <use href="#a" transform="matrix(44 25 -44 25 406 225)" fill="#7296ff" opacity=".58"/>
+    <use href="#a" transform="matrix(44 25 -44 25 450 250)" fill="#998cff" opacity=".91"/>
+    <use href="#a" transform="matrix(44 25 -44 25 494 275)" fill="#bc87ee" opacity=".53"/>
+    <use href="#a" transform="matrix(44 25 -44 25 274 200)" fill="#63a3e9" opacity=".83"/>
+    <use href="#a" transform="matrix(44 25 -44 25 318 225)" fill="#6d98f5" opacity=".57"/>
+    <use href="#a" transform="matrix(44 25 -44 25 362 250)" fill="#848fff" opacity=".73"/>
+    <use href="#a" transform="matrix(44 25 -44 25 406 275)" fill="#a18aff" opacity=".48"/>
+    <use href="#a" transform="matrix(44 25 -44 25 450 300)" fill="#c27fe8" opacity=".79"/>
+    <use href="#a" transform="matrix(44 25 0 48 230 225)" fill="#58c5ed" opacity=".77"/>
+    <use href="#a" transform="matrix(44 25 0 48 274 250)" fill="#4bb6e5" opacity=".48"/>
+    <use href="#a" transform="matrix(44 25 0 48 318 275)" fill="#559de0" opacity=".71"/>
+    <use href="#a" transform="matrix(44 25 0 48 362 300)" fill="#658ce1" opacity=".58"/>
+    <use href="#a" transform="matrix(44 25 0 48 406 325)" fill="#7d82e4" opacity=".8"/>
+    <use href="#a" transform="matrix(44 25 0 48 230 273)" fill="#4db4df" opacity=".59"/>
+    <use href="#a" transform="matrix(44 25 0 48 274 298)" fill="#469ed5" opacity=".85"/>
+    <use href="#a" transform="matrix(44 25 0 48 318 323)" fill="#5289d1" opacity=".52"/>
+    <use href="#a" transform="matrix(44 25 0 48 362 348)" fill="#637bd5" opacity=".76"/>
+    <use href="#a" transform="matrix(44 25 0 48 406 373)" fill="#7b72d8" opacity=".46"/>
+    <use href="#a" transform="matrix(44 25 0 48 230 321)" fill="#4aa5d7" opacity=".88"/>
+    <use href="#a" transform="matrix(44 25 0 48 274 346)" fill="#438dce" opacity=".55"/>
+    <use href="#a" transform="matrix(44 25 0 48 318 371)" fill="#4c7acb" opacity=".72"/>
+    <use href="#a" transform="matrix(44 25 0 48 362 396)" fill="#5f70ce" opacity=".51"/>
+    <use href="#a" transform="matrix(44 25 0 48 406 421)" fill="#7268cf" opacity=".83"/>
+    <use href="#a" transform="matrix(44 25 0 48 230 369)" fill="#4692ca" opacity=".56"/>
+    <use href="#a" transform="matrix(44 25 0 48 274 394)" fill="#3f7fc3" opacity=".79"/>
+    <use href="#a" transform="matrix(44 25 0 48 318 419)" fill="#4b6dc1" opacity=".47"/>
+    <use href="#a" transform="matrix(44 25 0 48 362 444)" fill="#5a64c4" opacity=".87"/>
+    <use href="#a" transform="matrix(44 25 0 48 406 469)" fill="#6c5fc5" opacity=".61"/>
+    <use href="#a" transform="matrix(44 25 0 48 230 417)" fill="#417fc0" opacity=".75"/>
+    <use href="#a" transform="matrix(44 25 0 48 274 442)" fill="#3d6fba" opacity=".52"/>
+    <use href="#a" transform="matrix(44 25 0 48 318 467)" fill="#4962ba" opacity=".84"/>
+    <use href="#a" transform="matrix(44 25 0 48 362 492)" fill="#575aba" opacity=".58"/>
+    <use href="#a" transform="matrix(44 25 0 48 406 517)" fill="#6856bc" opacity=".72"/>
+    <use href="#a" transform="matrix(44 -25 0 48 450 350)" fill="#9384f0" opacity=".86"/>
+    <use href="#a" transform="matrix(44 -25 0 48 494 325)" fill="#a27de9" opacity=".56"/>
+    <use href="#a" transform="matrix(44 -25 0 48 538 300)" fill="#b276e0" opacity=".79"/>
+    <use href="#a" transform="matrix(44 -25 0 48 582 275)" fill="#c273d6" opacity=".49"/>
+    <use href="#a" transform="matrix(44 -25 0 48 626 250)" fill="#d078cc" opacity=".75"/>
+    <use href="#a" transform="matrix(44 -25 0 48 450 398)" fill="#8578e5" opacity=".52"/>
+    <use href="#a" transform="matrix(44 -25 0 48 494 373)" fill="#9671dd" opacity=".82"/>
+    <use href="#a" transform="matrix(44 -25 0 48 538 348)" fill="#a76bd4" opacity=".58"/>
+    <use href="#a" transform="matrix(44 -25 0 48 582 323)" fill="#b568cc" opacity=".89"/>
+    <use href="#a" transform="matrix(44 -25 0 48 626 298)" fill="#c36bc2" opacity=".55"/>
+    <use href="#a" transform="matrix(44 -25 0 48 450 446)" fill="#7970dc" opacity=".78"/>
+    <use href="#a" transform="matrix(44 -25 0 48 494 421)" fill="#8968d5" opacity=".48"/>
+    <use href="#a" transform="matrix(44 -25 0 48 538 396)" fill="#9a62cc" opacity=".73"/>
+    <use href="#a" transform="matrix(44 -25 0 48 582 371)" fill="#a960c4" opacity=".57"/>
+    <use href="#a" transform="matrix(44 -25 0 48 626 346)" fill="#b662bb" opacity=".84"/>
+    <use href="#a" transform="matrix(44 -25 0 48 450 494)" fill="#7069d3" opacity=".57"/>
+    <use href="#a" transform="matrix(44 -25 0 48 494 469)" fill="#8061cb" opacity=".87"/>
+    <use href="#a" transform="matrix(44 -25 0 48 538 444)" fill="#905bc3" opacity=".53"/>
+    <use href="#a" transform="matrix(44 -25 0 48 582 419)" fill="#a057bb" opacity=".78"/>
+    <use href="#a" transform="matrix(44 -25 0 48 626 394)" fill="#ae5ab3" opacity=".62"/>
+    <use href="#a" transform="matrix(44 -25 0 48 450 542)" fill="#6962cc" opacity=".8"/>
+    <use href="#a" transform="matrix(44 -25 0 48 494 517)" fill="#775ac4" opacity=".54"/>
+    <use href="#a" transform="matrix(44 -25 0 48 538 492)" fill="#8954bd" opacity=".76"/>
+    <use href="#a" transform="matrix(44 -25 0 48 582 467)" fill="#9951b5" opacity=".49"/>
+    <use href="#a" transform="matrix(44 -25 0 48 626 442)" fill="#a654ad" opacity=".85"/>
   </g>
-
-  <!-- Outer isometric wireframe cage to define the volume bounds -->
-  <g stroke="url(#cageGrad)" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" fill="none">
-    <!-- Top face edges -->
-    <line x1="15" y1="10" x2="23" y2="14" />
-    <line x1="23" y1="14" x2="15" y2="18" />
-    <line x1="15" y1="18" x2="7" y2="14" />
-    <line x1="7" y1="14" x2="15" y2="10" />
-    
-    <!-- Vertical pillars -->
-    <line x1="7" y1="14" x2="7" y2="22" />
-    <line x1="23" y1="14" x2="23" y2="22" />
-    <line x1="15" y1="18" x2="15" y2="26" />
-    
-    <!-- Bottom face edges -->
-    <line x1="7" y1="22" x2="15" y2="26" />
-    <line x1="15" y1="26" x2="23" y2="22" />
+  <path d="m450 100 220 125v240L450 590 230 465V225Z" fill="url(#b)" opacity=".58" clip-path="url(#c)"/>
+  <g clip-path="url(#c)">
+    <path d="m450 100 220 125-220 125-220-125Z" fill="url(#d)"/>
+    <path d="m230 225 220 125v240L230 465Z" fill="url(#e)"/>
+    <path d="m450 350 220-125v240L450 590Z" fill="url(#f)"/>
   </g>
+  <g fill="none" stroke="#84dfff" stroke-opacity=".42" stroke-width="5" stroke-linejoin="round" filter="url(#g)">
+    <path d="m450 100 220 125v240L450 590 230 465V225Z"/>
+    <path d="m230 225 220 125 220-125"/>
+  </g>
+  <g fill="none" stroke="#d8f4ff" stroke-opacity=".7" stroke-width="1.5" stroke-linejoin="round">
+    <path d="m450 100 220 125-220 125-220-125Z"/>
+    <path d="m230 225 220 125v240L230 465Zm220 125 220-125v240L450 590Z"/>
+    <path d="m230 465 220 125 220-125"/>
+  </g>
+  <path d="m450 103 216 123m-433 4v232m220-106v226" fill="none" stroke="#f1ffff" stroke-opacity=".46" stroke-width="2.2" stroke-linecap="round"/>
 </svg>

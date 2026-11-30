@@ -1,11 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="3 6 24 24">
-  <g fill="none" stroke="#2563eb" stroke-width="1" stroke-linejoin="round">
-    <polygon points="8,13 15,10 22,13 15,17 8,13"/>
-    <polyline points="8,13 8,21 15,25 22,21 22,13"/>
-    <line x1="15" y1="17" x2="15" y2="25"/>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64">
+  <defs>
+    <radialGradient xlink:href="#a" id="b" cx="20.803" cy="18.627" fx="20.803" fy="18.627" r="27.085" gradientUnits="userSpaceOnUse" gradientTransform="matrix(.47 .4935 -.95248 .90713 -91.6 -77.76)"/>
+    <linearGradient id="a">
+      <stop style="stop-color:#729fcf;stop-opacity:1" offset="0"/>
+      <stop style="stop-color:#204a87;stop-opacity:1" offset="1"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(131.3 77.716)scale(1.08373)">
+    <circle r="18.458" style="color:#000;display:inline;overflow:visible;visibility:visible;fill:url(#b);fill-opacity:1;fill-rule:evenodd;stroke:#0b1521;stroke-width:1.84547901;marker:none" cx="-91.928" cy="-42.322"/>
+    <circle r="17.185" style="color:#000;display:inline;overflow:visible;visibility:visible;fill:none;stroke:#729fcf;stroke-width:1.84547901;marker:none" cx="-91.928" cy="-42.322"/>
+    <circle r="18.458" style="color:#000;display:inline;overflow:visible;visibility:visible;fill:none;stroke:#0b1521;stroke-width:1.84547901;marker:none" cx="-91.928" cy="-42.322"/>
   </g>
-  <g fill="none" stroke="#1e293b" stroke-width="0.5">
-    <polyline points="6,10 6,7 10,7"/>
-    <polyline points="26,22 26,25 22,25"/>
-  </g>
+  <path style="fill:none;stroke:#042a2a;stroke-width:6;stroke-linecap:butt;stroke-linejoin:round;stroke-opacity:1" d="m5 17 36 6L59 9 25 5z"/>
+  <path style="fill:none;stroke:#042a2a;stroke-width:6;stroke-linecap:butt;stroke-linejoin:round;stroke-opacity:1" d="M59 9v34L41 59V23z"/>
+  <path d="m5 17 36 6v36L5 53z" style="fill:none;stroke:#042a2a;stroke-width:6;stroke-linecap:butt;stroke-linejoin:round;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0;marker:none;visibility:visible;display:inline;overflow:visible"/>
+  <path style="fill:none;stroke:#80ffff;stroke-width:2;stroke-linecap:butt;stroke-linejoin:round;stroke-opacity:1;fill-opacity:1" d="M59 9v34L41 59V23z"/>
+  <path d="m5 17 36 6v36L5 53z" style="fill:none;stroke:#80ffff;stroke-width:2;stroke-linecap:butt;stroke-linejoin:round;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none;stroke-dashoffset:0;marker:none;visibility:visible;display:inline;overflow:visible;fill-opacity:1"/>
+  <path style="fill:none;stroke:#80ffff;stroke-width:2;stroke-linecap:butt;stroke-linejoin:round;stroke-miterlimit:4;stroke-opacity:1;stroke-dasharray:none" d="M5 17 25 5l34 4-18 14z"/>
+  <g transform="matrix(-.54545 0 0 .54545 66.606 31.253)"/>
 </svg>

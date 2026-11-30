@@ -2,13 +2,22 @@
 
 #include "ui/widgets/wheel_guard.h"
 
+#include <QApplication>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QFormLayout>
 #include <QFrame>
 #include <QGroupBox>
+#include <QIcon>
 #include <QLabel>
+#include <QPainter>
+#include <QPixmap>
 #include <QPushButton>
+#include <QStyle>
+#include <QSvgRenderer>
 
 namespace uikit {
 
@@ -122,6 +131,46 @@ void repolishTheme(QWidget* root) {
         const QString ss = f->styleSheet();
         if (!ss.isEmpty()) f->setStyleSheet(ss);
     }
+}
+
+QIcon themedIcon(const QString& path) {
+    static const QByteArray ink = QByteArray(
+        QApplication::palette().window().color().lightness() < 128 ? "#f1f5f9" : "#0f172a");
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QIcon(path);
+    QByteArray svg = f.readAll();
+    svg.replace("ICON_INK", ink);
+    QSvgRenderer renderer(svg);
+
+    // Render at device resolution: a 32px pixmap on a 1.25x display gets
+    // upscaled by Qt and looks soft. QIcon keeps the DPI for each mode.
+    QIcon icon;
+    const qreal dpr = QGuiApplication::primaryScreen()
+                          ? QGuiApplication::primaryScreen()->devicePixelRatio() : 1.0;
+    for (QIcon::Mode mode : {QIcon::Normal, QIcon::Disabled, QIcon::Active}) {
+        QPixmap pm(QSize(32, 32) * dpr);
+        pm.setDevicePixelRatio(dpr);
+        pm.fill(Qt::transparent);
+        QPainter painter(&pm);
+        // Render into the target rect explicitly; QSvgRenderer then scales any
+        // intrinsic SVG size (32, 64, ...) to fit without touching the source.
+        renderer.render(&painter, QRectF(0, 0, 32, 32));
+        painter.end();
+        icon.addPixmap(pm, mode);
+    }
+    return icon;
+}
+
+MenuPanelButton::MenuPanelButton(QWidget* parent) : QToolButton(parent) {
+    setPopupMode(QToolButton::MenuButtonPopup);
+    setIconSize(QSize(32, 32));
+    setToolButtonStyle(Qt::ToolButtonIconOnly);
+    setCheckable(true);
+    // Qt's stylesheet sizing ignores the menu indicator, so the arrow is painted
+    // on top of the icon; reserve its width on the right. Widget stylesheets make
+    // QStyleSheetStyle report PM_MenuButtonIndicator as 0, so ask the app style.
+    setStyleSheet(QString("QToolButton { padding-right: %1px; }")
+                      .arg(QApplication::style()->pixelMetric(QStyle::PM_MenuButtonIndicator)));
 }
 
 } // namespace uikit

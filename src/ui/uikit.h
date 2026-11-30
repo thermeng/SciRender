@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QFont>
+#include <QIcon>
 #include <QSizePolicy>
 #include <QString>
+#include <QToolButton>
 #include <QWidget>
 
 #include <functional>
@@ -89,5 +91,18 @@ void prepareDialog(QDialog* dlg, int minW = 560, int minH = 0);
 // theme switch the widgets would otherwise keep the old colour. Re-setting the
 // same sheet forces a repolish and a fresh resolve.
 void repolishTheme(QWidget* root);
+
+// Rasterise an SVG at 32px, replacing the ICON_INK placeholder with the
+// palette's ink colour. QSvgRenderer paints "currentColor" black, which is
+// invisible on a dark toolbar.
+QIcon themedIcon(const QString& path);
+
+// Toolbar icon button with a popup menu. Native QToolButton chrome and
+// MenuButtonPopup behaviour; the icon toggles the mode, the arrow opens the
+// panel. Use this for future mode buttons that carry a settings menu.
+class MenuPanelButton : public QToolButton {
+public:
+    explicit MenuPanelButton(QWidget* parent = nullptr);
+};
 
 } // namespace uikit

@@ -57,7 +57,10 @@ int main(int argc, char *argv[]) {
     if (std::getenv("SCIRENDER_DEBUG")) qDebug() << "[LAUNCH DIAGNOSTIC 2/4] Graphics API bound to desktop OpenGL 4.6 Core.";
 
     QApplication app(argc, argv);
-    app.setStyle("Fusion");
+    // Override with SCIRENDER_STYLE to try other Qt styles (windows, windowsvista, fusion).
+    const char* styleOverride = std::getenv("SCIRENDER_STYLE");
+    app.setStyle(styleOverride && *styleOverride ? QString::fromLatin1(styleOverride)
+                                                 : QStringLiteral("Fusion"));
 
     // Window icon
     {

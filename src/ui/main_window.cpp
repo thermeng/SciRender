@@ -31,6 +31,7 @@
 #include <QFrame>
 #include <QAbstractItemView>
 #include <QFile>
+#include <QPainter>
 #include <QTextStream>
 #include <QDesktopServices>
 #include <QDragEnterEvent>
@@ -54,7 +55,6 @@ static bool navFocusIsEditor(QWidget* w) {
                  qobject_cast<QComboBox*>(w) || qobject_cast<QSpinBox*>(w) ||
                  qobject_cast<QDoubleSpinBox*>(w));
 }
-
 
 // Shared panel helpers live in ui/panel_helpers (used by every session page).
 using sb::kSidebarWidth;
@@ -115,7 +115,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     // Plot: dockable viewport constrained to original viewport location.
     // Inner QMainWindow hosts viewport + plot so plot can only dock around the
-    // viewport (Left/Right/Top/Bottom of central area) — never before the sidebar.
+    // viewport (Left/Right/Top/Bottom of central area) Ã¢â‚¬â€ never before the sidebar.
     m_centralHost = new QMainWindow(this);
     m_centralHost->setObjectName("CentralHost");
     m_centralHost->setWindowFlags(Qt::Widget);
@@ -134,7 +134,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_plotDock->setObjectName("PlotDock");
     m_plotDock->setWidget(m_histContainer);
     m_plotDock->setAllowedAreas(Qt::AllDockWidgetAreas);
-    // No Floatable — plot must stay docked inside central host (original viewport location)
+    // No Floatable Ã¢â‚¬â€ plot must stay docked inside central host (original viewport location)
     m_plotDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
     m_centralHost->addDockWidget(Qt::RightDockWidgetArea, m_plotDock); // default: horizontally beside scene
     m_plotDock->hide();
@@ -375,7 +375,7 @@ void MainWindow::setupMenus() {
 //
 // The capability drives the predicate; `unavailableReason` is deliberately
 // per-section rather than per-capability. Two sections can need the same data
-// and still describe it in their own terms — Volume and Slice Plane both need a
+// and still describe it in their own terms Ã¢â‚¬â€ Volume and Slice Plane both need a
 // 3D grid with a scalar field, but only one of them is volume rendering, and
 // showing the wrong feature name on a page reads as a bug.
 enum class NavCapability {
@@ -917,12 +917,9 @@ void MainWindow::setupTopToolbar() {
     "}"
     "QToolButton {"
     "    background: transparent;"
-    "    border: 1px solid transparent;" 
+    "    border: 1px solid transparent;"
     "    border-radius: 4px;"
-    "    padding: 2px 2px;" 
-    "    margin: 1px;"
     "    color: palette(button-text);"
-    "    min-width: 28px;"
     "}"
     "QToolButton:hover {"
     "    background: palette(midlight);"
@@ -949,18 +946,12 @@ void MainWindow::setupTopToolbar() {
     m_topToolbar->setIconSize(QSize(32, 32));
     m_topToolbar->setFixedHeight(40);
 
-    // One checkable tool button with the native attached menu arrow.
-    // No subcontrol styling — Qt handles the arrow and its geometry.
-    // The extra width reserves space so the 32px icon is not scaled down.
     auto addPanelButton = [&](const QString& icon, const QString& tip, bool checked,
-                              const std::function<void(QVBoxLayout*)>& populate) {
-        auto* btn = new QToolButton(m_topToolbar);
-        btn->setIcon(QIcon(icon));
+                              const std::function<void(QVBoxLayout*)>& populate) -> QToolButton* {
+        auto* btn = new uikit::MenuPanelButton(m_topToolbar);
+        btn->setIcon(uikit::themedIcon(icon));
         btn->setToolTip(tip);
-        btn->setCheckable(true);
         btn->setChecked(checked);
-        btn->setPopupMode(QToolButton::MenuButtonPopup);
-        btn->setMinimumWidth(60);
 
         auto* menu = new QMenu(btn);
         auto* panel = new QWidget(menu);
@@ -969,9 +960,9 @@ void MainWindow::setupTopToolbar() {
         lay->setContentsMargins(8, 8, 8, 8);
         lay->setSpacing(6);
         populate(lay);
-        auto* action = new QWidgetAction(menu);
-        action->setDefaultWidget(panel);
-        menu->addAction(action);
+        auto* widgetAction = new QWidgetAction(menu);
+        widgetAction->setDefaultWidget(panel);
+        menu->addAction(widgetAction);
 
         btn->setMenu(menu);
         m_topToolbar->addWidget(btn);
@@ -1029,7 +1020,7 @@ void MainWindow::setupTopToolbar() {
         auto* peelSpin = new QSpinBox(peelRow);
         peelSpin->setRange(1, 64);
         peelSpin->setValue(m_settings->getMaxPeelLayers());
-        peelSpin->setToolTip("Quality ceiling only — raising it bounds worst-case CPU cost, not transparency.");
+        peelSpin->setToolTip("Quality ceiling only Ã¢â‚¬â€ raising it bounds worst-case CPU cost, not transparency.");
         peelLay->addWidget(peelSpin, 1);
         lay->addWidget(peelRow);
         connect(peelSpin, QOverload<int>::of(&QSpinBox::valueChanged), m_settings,
@@ -1051,16 +1042,18 @@ void MainWindow::setupTopToolbar() {
     });
     connect(m_tbPoints, &QToolButton::toggled, m_settings, &RenderSettings::setShowPoints);
 
-    m_tbBounds = m_topToolbar->addAction(QIcon(":/src/resources/icons/bounding_box.svg"), "Bounding Box");
-    m_tbBounds->setCheckable(true);
-    m_tbBounds->setChecked(m_settings->getShowBounds());
-    connect(m_tbBounds, &QAction::toggled, m_settings, &RenderSettings::setShowBounds);
-
-    m_tbVolume = m_topToolbar->addAction(QIcon(":/src/resources/icons/volume.svg"), "Volume");
+    m_tbVolume = m_topToolbar->addAction(uikit::themedIcon(":/src/resources/icons/volume.svg"), "Volume");
     m_tbVolume->setCheckable(true);
     m_tbVolume->setChecked(m_settings->getShowVolume());
     m_tbVolume->setEnabled(m_settings->hasVolumeData());
     connect(m_tbVolume, &QAction::toggled, m_settings, &RenderSettings::setShowVolume);
+
+    m_topToolbar->addSeparator();
+
+    m_tbBounds = m_topToolbar->addAction(uikit::themedIcon(":/src/resources/icons/bounding_box.svg"), "Bounding Box");
+    m_tbBounds->setCheckable(true);
+    m_tbBounds->setChecked(m_settings->getShowBounds());
+    connect(m_tbBounds, &QAction::toggled, m_settings, &RenderSettings::setShowBounds);
 
     m_topToolbar->addSeparator();
 
@@ -1079,12 +1072,12 @@ void MainWindow::setupTopToolbar() {
         connect(act, &QAction::triggered, this, [this, i]() { m_settings->snapToOrthoView(i); });
     }
 
-    m_tbAutoRotate = m_topToolbar->addAction(QIcon(":/src/resources/icons/auto_rotate.svg"), "Auto-Rotate");
+    m_tbAutoRotate = m_topToolbar->addAction(uikit::themedIcon(":/src/resources/icons/auto_rotate.svg"), "Auto-Rotate");
     m_tbAutoRotate->setCheckable(true);
     m_tbAutoRotate->setChecked(m_settings->getAutoRotate());
     connect(m_tbAutoRotate, &QAction::toggled, m_settings, &RenderSettings::setAutoRotate);
 
-    m_tbParallel = m_topToolbar->addAction(QIcon(":/src/resources/icons/parallel_view.svg"), "Parallel View");
+    m_tbParallel = m_topToolbar->addAction(uikit::themedIcon(":/src/resources/icons/parallel_view.svg"), "Parallel View");
     m_tbParallel->setCheckable(true);
     m_tbParallel->setChecked(m_settings->getOrthographic());
     connect(m_tbParallel, &QAction::toggled, m_settings, &RenderSettings::setOrthographic);
@@ -1092,7 +1085,7 @@ void MainWindow::setupTopToolbar() {
     m_topToolbar->addSeparator();
 
     // Reset camera
-    auto* resetAct = m_topToolbar->addAction(QIcon(":/src/resources/icons/reset.svg"), "Reset Camera");
+    auto* resetAct = m_topToolbar->addAction(uikit::themedIcon(":/src/resources/icons/reset.svg"), "Reset Camera");
     connect(resetAct, &QAction::triggered, m_settings, &RenderSettings::resetCamera);
 
     m_topToolbar->addSeparator();
@@ -1486,10 +1479,9 @@ void MainWindow::applyThemeAwareStylesheets() {
     if (m_topToolbar) {
         m_topToolbar->setStyleSheet(
             "QToolBar { border: none; padding: 6px 8px; spacing: 2px; background: palette(button); }"
-            "QToolButton { background: transparent; border: none; border-radius: 4px; padding: 4px 10px; color: palette(text); min-width: 28px; }"
+            "QToolButton { background: transparent; border: none; border-radius: 4px; color: palette(text); }"
             "QToolButton:hover { background: palette(midlight); }"
-            "QToolButton:checked { background: palette(highlight); color: palette(highlighted-text); }"
-            "QToolButton::menu-indicator { image: none; }");
+            "QToolButton:checked { background: palette(highlight); color: palette(highlighted-text); }");
     }
 
     // Section headers (object name ends with "Header") and their dividers
@@ -1572,7 +1564,7 @@ void MainWindow::showShortcuts() {
     info.exec();
 }
 
-// Plots page (12) — dockable viewport launcher (constrained to central host)
+// Plots page (12) Ã¢â‚¬â€ dockable viewport launcher (constrained to central host)
 void MainWindow::setHistogramVisible(bool visible) {
     m_histogramVisible = visible;
     if (m_plotDock) {

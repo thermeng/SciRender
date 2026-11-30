@@ -72,7 +72,7 @@ if(SCIRENDER_BUILD_APP)
     set(CMAKE_AUTOUIC ON)
     set(CMAKE_AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/forms")
 
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGLWidgets)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGLWidgets Svg)
     find_package(OpenGL REQUIRED)
 endif()
 
@@ -414,7 +414,7 @@ if(SCIRENDER_BUILD_APP)
         APP_ICON_SRC="${APP_ICON_PATH}"
     )
 
-    target_link_libraries(SciRender PRIVATE CoreLib RenderLib CfdLib)
+    target_link_libraries(SciRender PRIVATE CoreLib RenderLib CfdLib Qt6::Svg)
 
     # Standard Qt6 Project Setup (Handles deployment dynamic copying)
     qt_standard_project_setup()

@@ -1,7 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <path fill="none" stroke="#ffffff" stroke-width="1.5" d="M16 5 L26 10 L26 22 L16 27 L6 22 L6 10 Z"/>
-  <line x1="16" y1="5" x2="16" y2="27" stroke="#ffffff" stroke-width="1.5"/>
-  <line x1="6" y1="10" x2="16" y2="15" stroke="#ffffff" stroke-width="1.5"/>
-  <line x1="26" y1="10" x2="16" y2="15" stroke="#ffffff" stroke-width="1.5"/>
-  <polygon points="11,13 21,8 21,20 11,25" fill="none" stroke="#ffffff" stroke-width="2"/>
+  <g fill="none" stroke="ICON_INK" stroke-width="1.8" stroke-linejoin="round">
+    <path d="M16 4 L27 10 L27 22 L16 28 L5 22 L5 10 Z M16 4 L16 16 M16 16 L27 10 M16 16 L5 10 M16 16 L16 28"/>
+    <polygon points="11,13 21,8 21,20 11,25" fill="ICON_INK" fill-opacity="0.28"/>
+  </g>
 </svg>
