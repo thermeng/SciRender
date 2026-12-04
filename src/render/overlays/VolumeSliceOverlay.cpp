@@ -79,16 +79,13 @@ void VolumeSliceOverlay::draw(const RenderRenderState& state, const glm::mat4& v
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-    // Slice planes are an inspection overlay, so they ignore the depth buffer.
-    // On a solved CFD case the boundary surface is a closed, opaque wall drawn
-    // in front of every interior point; depth-testing the slice quad therefore
-    // discarded the whole plane and an enabled slice looked like a no-op. With
-    // depth testing off the cross-section is always visible, and the occupancy
-    // mask (uHasOccupancy) still confines it to the fluid cells rather than
-    // painting a rectangle across the whole AABB.
+    // Slice planes depth-test against the opaque surface: visible where closer
+    // than the surface, occluded where behind. Depth mask OFF so the plane
+    // doesn't write depth and the surface stays intact where the plane doesn't
+    // cut.
     glEnable(GL_DEPTH_TEST);
-    glDepthFunc(GL_LEQUAL);
-    glDepthMask(GL_TRUE);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_FALSE);
 
     glUseProgram(m_program);
     glUniformMatrix4fv(m_mvpLoc, 1, GL_FALSE, glm::value_ptr(mvp));
@@ -105,15 +102,21 @@ void VolumeSliceOverlay::draw(const RenderRenderState& state, const glm::mat4& v
         glUniform1i(m_lutLoc, 0);
     }
 
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!state.slicePlaneEnabled[axis] || !sliceTex[axis]) continue;
-        float worldPos = boxMin[axis] + (boxMax[axis] - boxMin[axis]) * state.slicePlanePos[axis];
+    for (std::size_t s = 0; s < state.slicePlanes.size(); ++s) {
+        const PlaneSection& p = state.slicePlanes[s];
+        if (!p.enabled) continue;
+        if (p.preset == 3) continue; // Custom = exact cut, not a voxel quad
+        const int axis = p.preset;
+        if (!sliceTex[axis]) continue;
+        // p.origin holds the section's world position; for axis-aligned presets
+        // the cutting coordinate is origin[axis].
+        float worldPos = p.origin[axis];
         buildQuad(worldPos, axis, boxMin, boxMax);
-        const float mapMin = state.sliceColorRangeOverrideEnabled ? state.sliceColorRangeLo : state.sliceScalarMin[axis];
-        const float mapMax = state.sliceColorRangeOverrideEnabled ? state.sliceColorRangeHi : state.sliceScalarMax[axis];
+        const float mapMin = state.sliceColorRangeOverrideEnabled ? state.sliceColorRangeLo : state.sliceScalarMin[s];
+        const float mapMax = state.sliceColorRangeOverrideEnabled ? state.sliceColorRangeHi : state.sliceScalarMax[s];
         glUniform1f(m_scalarMinLoc, mapMin);
         glUniform1f(m_scalarMaxLoc, mapMax);
-        glUniform1f(m_alphaLoc, state.slicePlaneOpacity[axis]);
+        glUniform1f(m_alphaLoc, p.opacity);
         if (m_axisLoc != -1) glUniform1i(m_axisLoc, axis);
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_3D, sliceTex[axis]);

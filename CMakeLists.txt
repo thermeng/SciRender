@@ -131,6 +131,11 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/core/isosurface.cpp
         src/core/cell_topology.cpp
         src/core/unstructured_volume.cpp
+        src/core/plane_section.cpp
+        src/core/plane_manipulator_math.h
+        src/core/plane_manipulator_math.cpp
+        src/core/plane_manipulator_model.h
+        src/core/plane_manipulator_model.cpp
         src/core/mesh_utils.cpp
         src/core/vtk_parser.cpp
         src/core/vtk_common.cpp
@@ -270,6 +275,7 @@ if(SCIRENDER_BUILD_APP)
         src/render/settings/render_settings.cpp
         src/render/settings/render_settings_apply.cpp
         src/render/settings/isosurface_controller.cpp
+        src/render/settings/plane_section_controller.cpp
         src/render/settings/derived_volume_controller.cpp
         src/render/settings/animation_controller.cpp
         src/render/settings/AnimationExporter.cpp
@@ -291,6 +297,7 @@ if(SCIRENDER_BUILD_APP)
         src/render/overlays/light_markers.cpp
         src/render/overlays/colorbar_overlay.cpp
         src/render/overlays/BBoxOverlay.cpp
+        src/render/overlays/PlaneManipulatorOverlay.cpp
         src/render/overlays/QualityOverlayRenderer.cpp
         src/render/overlays/LineProbeOverlay.cpp
         src/render/overlays/ProbeOverlay.cpp
@@ -354,7 +361,7 @@ if(SCIRENDER_BUILD_APP)
         src/ui/forms/main_window.ui
         src/ui/forms/scalar_page.ui
         src/ui/forms/isosurface_page.ui
-        src/ui/forms/slice_plane_page.ui
+        src/ui/forms/plane_section_page.ui
         src/ui/forms/probe_page.ui
         src/ui/forms/lighting_page.ui
         src/ui/forms/clipping_page.ui
@@ -383,8 +390,8 @@ if(SCIRENDER_BUILD_APP)
         src/ui/pages/vectors_page.cpp
         src/ui/pages/streamlines_page.h
         src/ui/pages/streamlines_page.cpp
-        src/ui/pages/slice_plane_page.h
-        src/ui/pages/slice_plane_page.cpp
+        src/ui/pages/plane_section_page.h
+        src/ui/pages/plane_section_page.cpp
         src/ui/pages/volume_page.h
         src/ui/pages/volume_page.cpp
         src/ui/pages/isosurface_page.h
@@ -473,6 +480,8 @@ if(SCIRENDER_BUILD_APP)
             src/resources/icons/auto_rotate.svg
             src/resources/icons/parallel_view.svg
             src/resources/icons/volume.svg
+            src/resources/icons/eye.svg
+            src/resources/icons/eye-off.svg
             src/resources/icons/ortho_px.svg
             src/resources/icons/ortho_nx.svg
             src/resources/icons/ortho_py.svg

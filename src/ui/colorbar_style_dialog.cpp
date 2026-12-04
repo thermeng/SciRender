@@ -28,15 +28,18 @@ ColorbarStyleDialog::ColorbarStyleDialog(RenderSettings* settings, const QString
     const auto categoricalScalar = [this]() {
         return m_barSubtitle == "Scalar" && m_settings->snapshot().scalarCategorical;
     };
+    // Slice bars arrive per-axis ("Slice X"/"Slice Y"/"Slice Z") but share one
+    // slice style backend — normalize for all logic below. Plane sections arrive
+    // per-axis ("Section X"/"Section Y"/"Section Z") or per-index ("Section N")
+    // but share one scalar style backend — normalize. Title keeps the original
+    // subtitle so the user still sees which plane they right-clicked.
+    const QString displaySubtitle = m_barSubtitle;
+    if (m_barSubtitle.startsWith("Slice")) m_barSubtitle = "Slice";
+    else if (m_barSubtitle.startsWith("Section")) m_barSubtitle = "Section";
     const bool paletteSupported = !m_barSubtitle.isEmpty()
         && (m_barSubtitle == "Scalar" || m_barSubtitle == "Vector" ||
             m_barSubtitle == "Streamline" || m_barSubtitle == "Volume" ||
-            m_barSubtitle == "Slice");
-    // Slice bars arrive per-axis ("Slice X"/"Slice Y"/"Slice Z") but share one
-    // slice style backend — normalize for all logic below. Title keeps the
-    // original so the user still sees which plane they right-clicked.
-    const QString displaySubtitle = m_barSubtitle;
-    if (m_barSubtitle.startsWith("Slice")) m_barSubtitle = "Slice";
+            m_barSubtitle == "Slice" || m_barSubtitle == "Section");
     setWindowTitle(displaySubtitle.isEmpty() ? QString("Colorbar Style")
                                              : QString("Colorbar Style — %1").arg(displaySubtitle));
 
@@ -67,6 +70,9 @@ ColorbarStyleDialog::ColorbarStyleDialog(RenderSettings* settings, const QString
     } else if (m_barSubtitle == "Slice") {
         m_initialPaletteChoice = m_settings->getVolumeSliceColormapChoice();
         m_initialPaletteReversed = m_settings->getVolumeSliceColormapReversed();
+    } else if (m_barSubtitle == "Section") {
+        m_initialPaletteChoice = m_settings->getColormapChoice();
+        m_initialPaletteReversed = m_settings->getColormapReversed();
     }
 
     // Snapshot Fixed Range per bar for Cancel restore.
@@ -177,6 +183,7 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
             else if (m_barSubtitle == "Streamline") m_settings->setStreamlineColormapChoice(v);
             else if (m_barSubtitle == "Volume") m_settings->setVolumeColormapChoice(v);
             else if (m_barSubtitle == "Slice") m_settings->setVolumeSliceColormapChoice(v);
+            else if (m_barSubtitle == "Section") m_settings->setColormapChoice(v);
         };
         m_paletteCombo = createColormapCombo(m_initialPaletteChoice, paletteSetter, this);
         form->addRow("Palette", m_paletteCombo);
@@ -191,6 +198,7 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
             else if (m_barSubtitle == "Streamline") m_settings->setStreamlineColormapReversed(v);
             else if (m_barSubtitle == "Volume") m_settings->setVolumeColormapReversed(v);
             else if (m_barSubtitle == "Slice") m_settings->setVolumeSliceColormapReversed(v);
+            else if (m_barSubtitle == "Section") m_settings->setColormapReversed(v);
         };
         connect(m_paletteReverse, &QCheckBox::toggled, this, reverseSetter);
         // Keep dialog in sync if palette changes externally (sidebar alias) while open.
@@ -202,6 +210,7 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
             else if (m_barSubtitle == "Streamline") { curChoice = m_settings->getStreamlineColormapChoice(); curRev = m_settings->getStreamlineColormapReversed(); }
             else if (m_barSubtitle == "Volume") { curChoice = m_settings->getVolumeColormapChoice(); curRev = m_settings->getVolumeColormapReversed(); }
             else if (m_barSubtitle == "Slice") { curChoice = m_settings->getVolumeSliceColormapChoice(); curRev = m_settings->getVolumeSliceColormapReversed(); }
+            else if (m_barSubtitle == "Section") { curChoice = m_settings->getColormapChoice(); curRev = m_settings->getColormapReversed(); }
             else return;
             if (m_paletteCombo) {
                 const int idx = m_paletteCombo->findData(curChoice);
@@ -269,6 +278,7 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
         else if (m_barSubtitle == "Streamline") setter = [&](int v) { m_settings->setStreamlineColorBands(v); };
         else if (m_barSubtitle == "Volume") setter = [&](int v) { m_settings->setVolumeColorBands(v); };
         else if (m_barSubtitle == "Slice") setter = [&](int v) { m_settings->setVolumeSliceColorBands(v); };
+        else if (m_barSubtitle == "Section") setter = [&](int v) { m_settings->setScalarColorBands(v); };
         if (setter) {
             connect(m_bandCount, &QSpinBox::valueChanged, this, setter);
         } else {
@@ -381,6 +391,7 @@ void ColorbarStyleDialog::reject() {
     else if (m_barSubtitle == "Streamline") { m_settings->setStreamlineColormapChoice(m_initialPaletteChoice); m_settings->setStreamlineColormapReversed(m_initialPaletteReversed); }
     else if (m_barSubtitle == "Volume") { m_settings->setVolumeColormapChoice(m_initialPaletteChoice); m_settings->setVolumeColormapReversed(m_initialPaletteReversed); }
     else if (m_barSubtitle == "Slice") { m_settings->setVolumeSliceColormapChoice(m_initialPaletteChoice); m_settings->setVolumeSliceColormapReversed(m_initialPaletteReversed); }
+    else if (m_barSubtitle == "Section") { m_settings->setColormapChoice(m_initialPaletteChoice); m_settings->setColormapReversed(m_initialPaletteReversed); }
     // Restore Fixed Range per bar
     if (m_barSubtitle == "Scalar") {
         m_settings->setColorRangeOverrideEnabled(m_initialSimpleRangeEnabled);
@@ -419,6 +430,7 @@ void ColorbarStyleDialog::reject() {
         else if (m_barSubtitle == "Streamline") m_settings->setStreamlineColorBands(m_initialBandCount);
         else if (m_barSubtitle == "Volume") m_settings->setVolumeColorBands(m_initialBandCount);
         else if (m_barSubtitle == "Slice") m_settings->setVolumeSliceColorBands(m_initialBandCount);
+        else if (m_barSubtitle == "Section") m_settings->setScalarColorBands(m_initialBandCount);
     }
     QDialog::reject();
 }

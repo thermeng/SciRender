@@ -55,20 +55,32 @@ endfunction()
 # ---------------------------------------------------------------------------
 # core — parsers, field store, post-processing, isosurface, camera math
 # ---------------------------------------------------------------------------
+set(scirender_core_sources
+    core/parse_test.cpp
+    core/isosurface_test.cpp
+    core/cell_topology_test.cpp
+    core/unstructured_volume_test.cpp
+    core/pvd_test.cpp
+    core/field_names_test.cpp
+    core/anim_range_test.cpp
+    core/post_fields_test.cpp
+    core/post_fields_visualization_test.cpp
+    core/plane_section_test.cpp
+    core/camera_math_test.cpp
+    core/plane_manipulator_math_test.cpp
+    core/plane_manipulator_model_test.cpp
+)
+set(scirender_core_libs CoreLib)
+# renderer.h pulls in Qt (+glad) headers, only available when the app is built;
+# keep the Qt-free test-only preset able to configure.
+if(SCIRENDER_BUILD_APP)
+    list(APPEND scirender_core_sources core/plane_section_model_test.cpp)
+    list(APPEND scirender_core_sources core/render_settings_plane_sections_test.cpp)
+    list(APPEND scirender_core_libs Qt6::Core Qt6::OpenGLWidgets glad RenderLib)
+endif()
 scirender_add_test_suite(scirender_core_tests
-    SOURCES
-        core/parse_test.cpp
-        core/isosurface_test.cpp
-        core/cell_topology_test.cpp
-        core/unstructured_volume_test.cpp
-        core/pvd_test.cpp
-        core/field_names_test.cpp
-        core/anim_range_test.cpp
-        core/post_fields_test.cpp
-        core/post_fields_visualization_test.cpp
-        core/camera_math_test.cpp
-    LIBRARIES
-        CoreLib)
+    SOURCES ${scirender_core_sources}
+    LIBRARIES ${scirender_core_libs})
 
 # ---------------------------------------------------------------------------
 # fvm — steady solver benchmarks: Ghia cavity and skewed tetrahedral channel.

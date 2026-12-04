@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QObject>
+#include <QVector3D>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -25,6 +26,7 @@
 #include "core/camera_math.h"
 #include "core/isosurface.h"
 #include "render/settings/isosurface_controller.h"
+#include "render/settings/plane_section_controller.h"
 #include "render/settings/derived_volume_controller.h"
 #include "render/settings/animation_controller.h"
 #include "render/settings/StateStore.h"
@@ -306,6 +308,17 @@ class RenderSettings : public QObject {
     Q_PROPERTY(bool volumeColormapReversed READ getVolumeColormapReversed WRITE setVolumeColormapReversed NOTIFY viewChanged)
     Q_PROPERTY(double volumeStepSize READ getVolumeStepSize WRITE setVolumeStepSize NOTIFY viewChanged)
     Q_PROPERTY(double volumeOpacity READ getVolumeOpacity WRITE setVolumeOpacity NOTIFY viewChanged)
+    // ------------------------------------------------------------------
+    // Legacy per-axis slice plane slots (X/Y/Z). Kept as compat wrappers:
+    // legacy .scfd/.qsettings files round-trip through the persistence table
+    // (render_settings.cpp:402-446) and migration populates slicePlanes from
+    // these keys (render_settings.cpp:624-642, migrateLegacySlicePlanesIfNeeded).
+    // The draw path ORs them via anySlicePlaneEnabled() and the volume-cache
+    // fallback still reads sliceScalarName[axis] (renderer.cpp:719), so the
+    // [3] arrays in RenderRenderState remain live consumers. The list API
+    // (slicePlanes / PlaneSection) is the canonical path; do not remove these
+    // wrappers unless every consumer and the legacy keys are proven unused.
+    // ------------------------------------------------------------------
     Q_PROPERTY(bool slicePlaneEnabledX READ getSlicePlaneEnabledX WRITE setSlicePlaneEnabledX NOTIFY viewChanged)
     Q_PROPERTY(bool slicePlaneEnabledY READ getSlicePlaneEnabledY WRITE setSlicePlaneEnabledY NOTIFY viewChanged)
     Q_PROPERTY(bool slicePlaneEnabledZ READ getSlicePlaneEnabledZ WRITE setSlicePlaneEnabledZ NOTIFY viewChanged)
@@ -410,6 +423,7 @@ public:
     // state is dirty, then hands the (already-built) buffer to the Renderer.
     // Skips the ~75-field assembly entirely on idle frames.
     void publishRenderState(::Renderer* scene);
+    void migrateLegacySlicePlanesIfNeeded();
 
     // ---- view state accessors ----
     bool isWireframe() const { return m_state.showWireframe; }
@@ -735,9 +749,13 @@ public:
     void setSlicePlaneEnabledY(bool v) { if (m_state.slicePlaneEnabled[1] != v) { m_state.slicePlaneEnabled[1] = v; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     bool getSlicePlaneEnabledZ() const { return m_state.slicePlaneEnabled[2]; }
     void setSlicePlaneEnabledZ(bool v) { if (m_state.slicePlaneEnabled[2] != v) { m_state.slicePlaneEnabled[2] = v; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
-    STATE_PROP_CAST(getSlicePlanePosX, setSlicePlanePosX, float, m_state.slicePlanePos[0], Display)
-    STATE_PROP_CAST(getSlicePlanePosY, setSlicePlanePosY, float, m_state.slicePlanePos[1], Display)
-    STATE_PROP_CAST(getSlicePlanePosZ, setSlicePlanePosZ, float, m_state.slicePlanePos[2], Display)
+    double getSlicePlanePosX() const { return static_cast<double>(m_state.slicePlanePos[0]); }
+    double getSlicePlanePosY() const { return static_cast<double>(m_state.slicePlanePos[1]); }
+    double getSlicePlanePosZ() const { return static_cast<double>(m_state.slicePlanePos[2]); }
+    void setSlicePlanePosX(double v);
+    void setSlicePlanePosY(double v);
+    void setSlicePlanePosZ(double v);
+    void setSlicePlanePos(int axis, double v);
     STATE_PROP_CAST(getSlicePlaneOpacityX, setSlicePlaneOpacityX, float, m_state.slicePlaneOpacity[0], Display)
     STATE_PROP_CAST(getSlicePlaneOpacityY, setSlicePlaneOpacityY, float, m_state.slicePlaneOpacity[1], Display)
     STATE_PROP_CAST(getSlicePlaneOpacityZ, setSlicePlaneOpacityZ, float, m_state.slicePlaneOpacity[2], Display)
@@ -749,6 +767,30 @@ public:
     void setSlicePlaneShowColorbarZ(bool v) { if (m_state.slicePlaneShowColorbar[2] != v) { m_state.slicePlaneShowColorbar[2] = v; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     void setSlicePlaneField(int axis, const QString& fieldName);
     QString getSlicePlaneField(int axis) const { return QString::fromStdString(m_state.sliceScalarName[axis]); }
+    Q_INVOKABLE QVector3D getSlicePlaneOrigin(int axis) const;
+    Q_INVOKABLE QVector3D getSlicePlaneNormal(int axis) const;
+    Q_INVOKABLE void setSlicePlaneOrigin(int axis, const QVector3D& origin);
+    Q_INVOKABLE void setSlicePlaneNormal(int axis, const QVector3D& normal);
+    Q_INVOKABLE void setSlicePlanePreset(int axis, int preset); // 0=X,1=Y,2=Z,3=Custom
+    Q_INVOKABLE int getSlicePlanePreset(int axis) const;
+    Q_INVOKABLE void nudgeSlicePlaneAlongNormal(int axis, double delta);
+
+    // ---- dynamic plane-section list (N sections; the authoritative model) ----
+    // Backed by RenderRenderState::slicePlanes. The legacy per-axis slots
+    // (slicePlane*[3]) are kept for the current renderer draw loops; this API
+    // is what the UI/controller read/write. Index-based identity, no stable IDs.
+    int planeSectionCount() const { return static_cast<int>(m_state.slicePlanes.size()); }
+    const PlaneSection& planeSectionAt(int i) const;
+    int addPlaneSection(const PlaneSection& s = PlaneSection{});
+    void removePlaneSection(int i);
+    void setPlaneSectionEnabled(int i, bool on);
+    void updatePlaneSection(int i, const PlaneSection& s);
+
+    // Master visibility toggle for all plane sections. Off hides every section
+    // from the renderer; on restores each section's own enabled state.
+    bool getShowPlaneSections() const { return m_state.showPlaneSections; }
+    void setShowPlaneSections(bool v);
+
     STATE_PROP(getVolumeSliceUseColormap, setVolumeSliceUseColormap, bool, m_state.volumeSliceUseColormap, Colormap)
     int getVolumeSliceColormapChoice() const { return m_state.volumeSliceColormapChoice; }
     void setVolumeSliceColormapChoice(int v);
@@ -945,6 +987,8 @@ enum class PlotMode { Histogram = 0, Line = 1, Monitor = 2 };
                (m_meshData.loadedMesh->hasVolumeGrid() ||
                 m_meshData.loadedMesh->hasUnstructuredVolumeCells());
     }
+    bool hasExactSectionData() const;
+    double meshBoundsDiagonal() const;
     bool hasVolumeData() const {
         if (!m_meshData.loadedMesh) return false;
         const RenderMesh& mesh = *m_meshData.loadedMesh;
@@ -1215,6 +1259,7 @@ private:
     // on completion; onMeshParsed() compares it to m_loadToken to drop stale
     // (cancelled/superseded) results.
     std::shared_ptr<std::atomic<uint64_t>> m_taskToken;
+    bool m_legacySlicePlanesNeedMigration = false;
 
     // ---- post-processed fields ----
     struct PostFieldsAsyncResult {
@@ -1242,6 +1287,9 @@ private:
     // the 3 isosurface Q_PROPERTYs to it via thin forwarders.
     IsosurfaceController m_isoController;
     DerivedVolumeController m_derivedVolumeController;
+    // Exact plane sections for unstructured 3D volume meshes: debounced async
+    // cuts, stale-task guard, zero-copy handoff. Drives itself from sync().
+    PlaneSectionController m_sectionController;
 
     // ---- PVD animation ----
     AnimationController m_animController;

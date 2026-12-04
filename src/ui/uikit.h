@@ -9,6 +9,8 @@
 
 #include <functional>
 
+class QCheckBox;
+class QPushButton;
 class QDialog;
 class QDialogButtonBox;
 class QFormLayout;
@@ -96,6 +98,13 @@ void repolishTheme(QWidget* root);
 // palette's ink colour. QSvgRenderer paints "currentColor" black, which is
 // invisible on a dark toolbar.
 QIcon themedIcon(const QString& path);
+
+// Compact sidebar list row: [checkbox] [label] [trash] — checkbox toggles
+// visibility natively (OS themed checkmark), trash is a flat icon button.
+// Returns the row widget; *outEye and *outDel receive the controls so callers
+// set labels/tooltips and their own callbacks. The eye checkbox is checkable.
+QWidget* listRow(const QString& label, QCheckBox** outEye = nullptr,
+                 QPushButton** outDel = nullptr, QWidget* parent = nullptr);
 
 // Toolbar icon button with a popup menu. Native QToolButton chrome and
 // MenuButtonPopup behaviour; the icon toggles the mode, the arrow opens the

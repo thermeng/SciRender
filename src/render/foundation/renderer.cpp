@@ -9,7 +9,9 @@
 #include "render/passes/VectorTextureCache.h"
 #include "core/Colormaps.h"
 #include "core/Camera.h"
+#include "core/camera_math.h"
 #include "core/mesh_loader.h"
+#include "core/plane_manipulator_model.h"
 #include <QOpenGLFramebufferObject>
 
 #include <cstring>
@@ -65,6 +67,7 @@ Renderer::~Renderer() {
         m_lightMarkers.shutdown();
         colorbarOverlay.shutdown();
         m_bbox.shutdown();
+        m_planeManip.shutdown();
         m_qualityOverlay.shutdown();
         m_lineProbe.shutdown();
         m_probe.shutdown();
@@ -132,6 +135,7 @@ void Renderer::initShaders(const ShaderSources& sources) {
     }
 
     m_bbox.init(sources);
+    m_planeManip.init(sources);
     m_qualityOverlay.init(sources);
     m_lineProbe.init(sources);
     m_probe.init(sources);
@@ -173,7 +177,7 @@ void Renderer::uploadMesh(std::shared_ptr<const RenderMesh> renderMesh) {
     meshManager.upload(renderMesh);
     m_lastUploadedMesh = renderMesh;
     m_dataMesh = renderMesh;
-    if (vectorChanged) {
+    if (vectorChanged && !sectionModeActive()) {
         vectorGlyph.rebuild(*renderMesh, m_state.vectorStride, m_state.vectorField, m_state.vectorMagTransform, m_state.vectorPlacement, m_state.computed.get());
     }
 
@@ -202,6 +206,13 @@ void Renderer::setPendingIsosurface(std::shared_ptr<const RenderMesh> isoMesh) {
     std::lock_guard<std::mutex> lock(meshQueueMutex);
     m_pendingIsosurface = std::move(isoMesh);
     isosurfaceDirty = true;
+}
+
+void Renderer::setPendingSections(
+    const std::vector<std::shared_ptr<const RenderMesh>>& meshes) {
+    std::lock_guard<std::mutex> lock(meshQueueMutex);
+    m_pendingSections = meshes;
+    sectionsDirty = true;
 }
 
 void Renderer::setPendingDerivedVolume(std::shared_ptr<const volume::DerivedGrid> grid) {
@@ -245,6 +256,114 @@ void Renderer::consumePendingMesh() {
         meshManager.uploadIsosurface(m_lastIsosurfaceMesh);
         m_pendingIsosurface.reset();
     }
+    if (sectionsDirty.exchange(false)) {
+        m_sections = m_pendingSections;
+        meshManager.uploadSections(m_sections);
+        rebuildSectionGlyphMesh();
+        vectorGlyphDirty = true;
+        m_colorbarModelDirty = true;
+    }
+}
+
+bool Renderer::sectionModeActive() const {
+    return m_dataMesh && plane_section::canExtract(*m_dataMesh)
+        && m_state.anySlicePlaneEnabled();
+}
+
+void Renderer::rebuildSectionGlyphMesh() {
+    m_sectionGlyphMesh.reset();
+
+    std::vector<int> used(m_sections.size(), -1);
+    int count = 0;
+    for (std::size_t s = 0; s < m_sections.size(); ++s) {
+        if (m_sections[s] && !m_sections[s]->indices.empty()) {
+            used[s] = static_cast<int>(s);
+            ++count;
+        }
+    }
+    if (count == 0) return;
+    int first = -1;
+    for (std::size_t s = 0; s < m_sections.size(); ++s) if (used[s] >= 0) { first = static_cast<int>(s); break; }
+    // One section: alias it — no copy.
+    if (count == 1) {
+        m_sectionGlyphMesh = m_sections[static_cast<std::size_t>(first)];
+        return;
+    }
+
+    const RenderMesh& lead = *m_sections[static_cast<std::size_t>(first)];
+    auto merged = std::make_shared<RenderMesh>();
+    merged->datasetType = "PLANE_SECTION";
+    merged->bounds = lead.bounds;
+    merged->hasBounds = true;
+    merged->scalarName = lead.scalarName;
+    merged->vectorName = lead.vectorName;
+    merged->cellVectorName = lead.cellVectorName;
+
+    // Runs are the same on every section (one extractor), so the lead's name
+    // order defines the merged layout. Each source keeps its own offsets.
+    const std::vector<std::string> pointNames = lead.availableVectorNames;
+    const std::vector<std::string> cellNames = lead.availableCellVectorNames;
+    std::vector<std::size_t> pointBase(pointNames.size(), 0);
+    std::vector<std::size_t> cellBase(cellNames.size(), 0);
+
+    // Geometry first: merged vertex order defines vector run order.
+    for (std::size_t s = 0; s < m_sections.size(); ++s) {
+        if (used[s] < 0) continue;
+        const RenderMesh& src = *m_sections[s];
+        const std::uint32_t vertexBase = static_cast<std::uint32_t>(merged->vertices.size() / 3);
+        merged->vertices.insert(merged->vertices.end(), src.vertices.begin(), src.vertices.end());
+        merged->normals.insert(merged->normals.end(), src.normals.begin(), src.normals.end());
+        merged->scalars.insert(merged->scalars.end(), src.scalars.begin(), src.scalars.end());
+        for (std::uint32_t idx : src.indices) merged->indices.push_back(vertexBase + idx);
+
+        const std::size_t nTris = src.indices.size() / 3;
+        merged->cellCenters.insert(merged->cellCenters.end(), src.cellCenters.begin(),
+                                   src.cellCenters.begin() + static_cast<std::ptrdiff_t>(std::min(nTris, src.cellCenters.size())));
+    }
+
+    // Runs are concatenated run-major across the merged vertex order: [run0 all
+    // verts][run1 all verts]..., so offsets stay valid for the whole merged mesh.
+    merged->pointVectorCount = merged->vertices.size() / 3;
+    for (const auto& name : pointNames) {
+        merged->pointVectorOffset[name] = merged->pointVectorsData.size();
+        merged->availableVectorNames.push_back(name);
+        for (std::size_t s = 0; s < m_sections.size(); ++s) {
+            if (used[s] < 0) continue;
+            const RenderMesh& src = *m_sections[s];
+            const std::size_t nVerts = src.vertices.size() / 3;
+            std::size_t cnt = 0;
+            const glm::vec3* data = src.vectorFieldData(name, cnt);
+            const std::size_t take = (data && cnt >= nVerts) ? nVerts : 0;
+            if (take > 0) {
+                merged->pointVectorsData.insert(merged->pointVectorsData.end(), data, data + take);
+            } else {
+                merged->pointVectorsData.insert(merged->pointVectorsData.end(), nVerts, glm::vec3(0.0f));
+            }
+        }
+    }
+
+    merged->cellVectorCount = merged->indices.size() / 3;
+    for (const auto& name : cellNames) {
+        merged->cellVectorOffset[name] = merged->cellVectorsData.size();
+        merged->availableCellVectorNames.push_back(name);
+        for (std::size_t s = 0; s < m_sections.size(); ++s) {
+            if (used[s] < 0) continue;
+            const RenderMesh& src = *m_sections[s];
+            const std::size_t nTris = src.indices.size() / 3;
+            std::size_t cnt = 0;
+            const glm::vec3* data = src.cellVectorFieldData(name, cnt);
+            const std::size_t take = (data && cnt >= nTris) ? nTris : 0;
+            if (take > 0) {
+                merged->cellVectorsData.insert(merged->cellVectorsData.end(), data, data + take);
+            } else {
+                merged->cellVectorsData.insert(merged->cellVectorsData.end(), nTris, glm::vec3(0.0f));
+            }
+        }
+    }
+
+    merged->sourcePointCount = static_cast<int>(merged->vertices.size() / 3);
+
+    m_sectionGlyphMesh = std::move(merged);
 }
 
 void Renderer::markCameraMoving() {
@@ -277,12 +396,8 @@ void Renderer::setState(const RenderRenderState& state) {
         || m_state.volumeSliceColormapReversed != state.volumeSliceColormapReversed;
     bool scalarRangeChanged = m_state.dataScalarMin != state.dataScalarMin
         || m_state.dataScalarMax != state.dataScalarMax
-        || m_state.sliceScalarMin[0] != state.sliceScalarMin[0]
-        || m_state.sliceScalarMax[0] != state.sliceScalarMax[0]
-        || m_state.sliceScalarMin[1] != state.sliceScalarMin[1]
-        || m_state.sliceScalarMax[1] != state.sliceScalarMax[1]
-        || m_state.sliceScalarMin[2] != state.sliceScalarMin[2]
-        || m_state.sliceScalarMax[2] != state.sliceScalarMax[2]
+        || m_state.sliceScalarMin != state.sliceScalarMin
+        || m_state.sliceScalarMax != state.sliceScalarMax
         || m_state.activeScalarName != state.activeScalarName
         || m_state.colorbarTicks != state.colorbarTicks
         || m_state.colorRangeOverrideEnabled != state.colorRangeOverrideEnabled
@@ -363,11 +478,13 @@ void Renderer::setState(const RenderRenderState& state) {
         || m_state.sliceScalarName[0] != state.sliceScalarName[0]
         || m_state.sliceScalarName[1] != state.sliceScalarName[1]
         || m_state.sliceScalarName[2] != state.sliceScalarName[2]
+        || m_state.slicePlanes != state.slicePlanes
         || m_state.scalarColorBands != state.scalarColorBands
         || m_state.vectorColorBands != state.vectorColorBands
         || m_state.streamlineColorBands != state.streamlineColorBands
         || m_state.volumeColorBands != state.volumeColorBands
-        || m_state.volumeSliceColorBands != state.volumeSliceColorBands;
+        || m_state.volumeSliceColorBands != state.volumeSliceColorBands
+        || m_state.showPlaneSections != state.showPlaneSections;
     if (colormapChanged || scalarRangeChanged || colorbarStyleChanged || colorbarBarsChanged) {
         markColorbarDirty();
     }
@@ -511,6 +628,7 @@ void Renderer::reinitForNewContext() {
 
 
         m_bbox.shutdown();
+        m_planeManip.shutdown();
         m_qualityOverlay.shutdown();
         m_streamlines.shutdown();
         gizmo.shutdown();
@@ -927,23 +1045,37 @@ void Renderer::buildColorbarModel() {
                 }, m_state.volumeColorBands);
     }
 
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!m_state.slicePlaneEnabled[axis] || !m_state.slicePlaneShowColorbar[axis]) continue;
-        if (!m_state.volumeSliceUseColormap || !m_state.hasMeshLoaded) continue;
+    const bool sections = sectionModeActive();
+    for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+        const PlaneSection& p = m_state.slicePlanes[s];
+        // Master toggle off: no plane-section colorbars show at all.
+        if (!m_state.showPlaneSections || !p.enabled || !p.showColorbar) continue;
+        // Exact sections use the main scalar colormap; the voxel fallback keeps
+        // the slice palette. Both only make sense with a colour-mapped plane.
+        if (!sections && !m_state.volumeSliceUseColormap) continue;
+        if (!m_state.hasMeshLoaded) continue;
         const char* axisLabel[3] = { "X", "Y", "Z" };
-        const float slMin = m_state.sliceColorRangeOverrideEnabled ? m_state.sliceColorRangeLo : m_state.sliceScalarMin[axis];
-        const float slMax = m_state.sliceColorRangeOverrideEnabled ? m_state.sliceColorRangeHi : m_state.sliceScalarMax[axis];
+        const float slMin = m_state.sliceColorRangeOverrideEnabled ? m_state.sliceColorRangeLo : m_state.sliceScalarMin[s];
+        const float slMax = m_state.sliceColorRangeOverrideEnabled ? m_state.sliceColorRangeHi : m_state.sliceScalarMax[s];
         const float range = slMax - slMin;
-        std::string subtitle = std::string("Slice ") + axisLabel[axis];
-        const std::string& field = m_state.sliceScalarName[axis].empty()
-            ? m_state.activeScalarName : m_state.sliceScalarName[axis];
+        std::string subtitle;
+        if (sections) {
+            subtitle = (p.preset < 3) ? (std::string("Section ") + axisLabel[p.preset])
+                                      : (std::string("Section ") + std::to_string(s + 1));
+        } else {
+            subtitle = (p.preset < 3) ? (std::string("Slice ") + axisLabel[p.preset])
+                                      : (std::string("Slice ") + std::to_string(s + 1));
+        }
+        const std::string& field = p.field.empty()
+            ? m_state.activeScalarName : p.field;
         QString title = QString::fromStdString(field);
         makeBar(subtitle.c_str(), title,
-                stopsFor(m_state.volumeSliceColormapChoice, m_state.volumeSliceColormapReversed),
+                sections ? stopsFor(m_state.colormapChoice, m_state.colormapReversed)
+                         : stopsFor(m_state.volumeSliceColormapChoice, m_state.volumeSliceColormapReversed),
                 [&](int i) {
                     const float frac = tickCount > 1 ? static_cast<float>(i) / static_cast<float>(tickCount - 1) : 0.0f;
                     return slMin + range * frac;
-                }, m_state.volumeSliceColorBands);
+                }, sections ? m_state.scalarColorBands : m_state.volumeSliceColorBands);
     }
 }
 
@@ -966,6 +1098,41 @@ int Renderer::gizmoAxisAt(int pxDev, int pyDev) const {
                               static_cast<float>(pxDev), static_cast<float>(pyDev),
                               m_state.gizmoCorner,
                               Gizmo::footprintFor(m_state.gizmoSizeChoice));
+}
+
+int Renderer::planeManipulatorHitTest(int pxDev, int pyDevTopLeft) const {
+    if (!m_planeManipVisible) return 0; // PlaneManipHandle::None
+    const int w = effectiveDeviceW();
+    const int h = effectiveDeviceH();
+    if (w <= 0 || h <= 0) return 0;
+
+    double nearP = 0.1, farP = 100.0;
+    const glm::mat4 proj = computeProjection(w, h, nearP, farP);
+    const glm::dvec3 camPos(m_state.camera.position);
+    const glm::dvec3 center(m_state.worldCenterX, m_state.worldCenterY, m_state.worldCenterZ);
+    const double distToCenter = glm::length(camPos - center);
+    const double handleScale = std::max(static_cast<double>(m_state.worldRadius) * 0.03, distToCenter * 0.12);
+
+    PlaneManipState s;
+    s.origin = glm::dvec3(m_planeManipOrigin);
+    s.normal = glm::dvec3(m_planeManipNormal);
+    s.handleScale = handleScale;
+    const auto hit = plane_manipulator::hitTest(s, glm::dmat4(m_state.camera.getViewMatrix()),
+                                                glm::dmat4(proj),
+                                                glm::dvec4(0.0, 0.0, static_cast<double>(w), static_cast<double>(h)),
+                                                static_cast<double>(pxDev),
+                                                static_cast<double>(pyDevTopLeft),
+                                                plane_manipulator::kPickRadiusPx);
+    return static_cast<int>(hit);
+}
+
+void Renderer::setPlaneManipulatorState(bool visible, int selectedSectionIndex, glm::vec3 origin,
+                                        glm::vec3 normal, int hoverHandle, int activeHandle) {
+    m_planeManipVisible = visible;
+    m_planeManipOrigin = origin;
+    m_planeManipNormal = normal;
+    m_planeManipHover = hoverHandle;
+    m_planeManipActive = activeHandle;
 }
 
 void Renderer::setColorbarPosition(int index, float fracX, float fracY) {
@@ -1042,48 +1209,75 @@ void Renderer::updateSliceScalarRange(const VolumeTexture* sliceTextures) {
     const RenderMesh* mesh = m_dataMesh.get();
     const bool structured = mesh && mesh->gridDimX > 0 && mesh->gridDimY > 0 && mesh->gridDimZ > 0;
 
+    // sliceScalarMin/Max are per-section vectors, index-aligned with slicePlanes.
+    // Grow (never shrink) storage so the section-indexed writes below stay in bounds.
+    if (m_state.sliceScalarMin.size() < m_state.slicePlanes.size()) {
+        const std::size_t need = m_state.slicePlanes.size();
+        m_state.sliceScalarMin.resize(need, 0.0f);
+        m_state.sliceScalarMax.resize(need, 1.0f);
+    }
+
+    // PlaneSection.origin is world-space; normalise to a fractional 0..1 position
+    // along the section's axis so it mirrors the legacy slicePlanePos[axis] input.
+    const auto sectionFraction = [&](const PlaneSection& p, int axis) -> float {
+        if (!mesh) return 0.5f;
+        const float lo = axis == 0 ? mesh->bounds.minX : axis == 1 ? mesh->bounds.minY : mesh->bounds.minZ;
+        const float hi = axis == 0 ? mesh->bounds.maxX : axis == 1 ? mesh->bounds.maxY : mesh->bounds.maxZ;
+        const float span = hi - lo;
+        return span > 0.0f ? (p.origin[axis] - lo) / span : 0.5f;
+    };
+
     // Derived (unstructured) grids carry the per-slice ranges from the scatter.
     if (sliceTextures && !structured) {
-        for (int axis = 0; axis < 3; ++axis) {
-            if (!m_state.slicePlaneEnabled[axis]) continue;
+        for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+            const PlaneSection& p = m_state.slicePlanes[s];
+            if (!p.enabled) continue;
+            const int axis = p.preset;
+            if (axis < 0 || axis > 2) continue; // custom cuts have no axis-aligned scatter range
             const auto& planes = sliceTextures[axis].planes;
             float mn = 0.0f, mx = 1.0f;
-            if (planes && planes->range(axis, m_state.slicePlanePos[axis], mn, mx)) {
+            if (planes && planes->range(axis, sectionFraction(p, axis), mn, mx)) {
                 if (mx - mn < 1e-6f) mx = mn + 1.0f;
-                if (std::fabs(mn - m_state.sliceScalarMin[axis]) > 1e-5f || std::fabs(mx - m_state.sliceScalarMax[axis]) > 1e-5f) m_colorbarModelDirty = true;
-                m_state.sliceScalarMin[axis] = mn;
-                m_state.sliceScalarMax[axis] = mx;
+                if (std::fabs(mn - m_state.sliceScalarMin[s]) > 1e-5f || std::fabs(mx - m_state.sliceScalarMax[s]) > 1e-5f) m_colorbarModelDirty = true;
+                m_state.sliceScalarMin[s] = mn;
+                m_state.sliceScalarMax[s] = mx;
             } else {
                 // Empty slice (plane misses the mesh) — keep the map stable.
-                if (m_state.sliceScalarMin[axis] != 0.0f || m_state.sliceScalarMax[axis] != 1.0f) m_colorbarModelDirty = true;
-                m_state.sliceScalarMin[axis] = 0.0f;
-                m_state.sliceScalarMax[axis] = 1.0f;
+                if (m_state.sliceScalarMin[s] != 0.0f || m_state.sliceScalarMax[s] != 1.0f) m_colorbarModelDirty = true;
+                m_state.sliceScalarMin[s] = 0.0f;
+                m_state.sliceScalarMax[s] = 1.0f;
             }
         }
         return;
     }
 
     if (!mesh || mesh->gridDimX <= 0 || mesh->gridDimY <= 0 || mesh->gridDimZ <= 0) {
-        for (int a = 0; a < 3; ++a) { m_state.sliceScalarMin[a] = 0.0f; m_state.sliceScalarMax[a] = 1.0f; }
+        for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+            m_state.sliceScalarMin[s] = 0.0f;
+            m_state.sliceScalarMax[s] = 1.0f;
+        }
         return;
     }
     const int dx = mesh->gridDimX, dy = mesh->gridDimY, dz = mesh->gridDimZ;
 
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!m_state.slicePlaneEnabled[axis]) continue;
-        const std::string& field = m_state.sliceScalarName[axis].empty()
-            ? m_state.activeScalarName : m_state.sliceScalarName[axis];
+    for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+        const PlaneSection& p = m_state.slicePlanes[s];
+        if (!p.enabled) continue;
+        const int axis = p.preset;
+        if (axis < 0 || axis > 2) continue; // custom cuts have no axis-aligned slab
+        const std::string& field = p.field.empty()
+            ? m_state.activeScalarName : p.field;
         float rngMin, rngMax;
         auto placement = m_state.scalarPlacement == 1 ? FieldStore::Placement::CellCenter : FieldStore::Placement::Vertex;
-        const std::vector<float>* s = FieldStore::scalarData(*mesh, field, rngMin, rngMax, placement, m_state.computed.get());
-        if (!s || s->empty()) {
-            m_state.sliceScalarMin[axis] = 0.0f;
-            m_state.sliceScalarMax[axis] = 1.0f;
+        const std::vector<float>* sv = FieldStore::scalarData(*mesh, field, rngMin, rngMax, placement, m_state.computed.get());
+        if (!sv || sv->empty()) {
+            m_state.sliceScalarMin[s] = 0.0f;
+            m_state.sliceScalarMax[s] = 1.0f;
             continue;
         }
-        const int total = static_cast<int>(s->size());
+        const int total = static_cast<int>(sv->size());
         const int dim = (axis == 0) ? dx : (axis == 1) ? dy : dz;
-        int i0 = static_cast<int>(std::floor(m_state.slicePlanePos[axis] * static_cast<float>(dim - 1)));
+        int i0 = static_cast<int>(std::floor(sectionFraction(p, axis) * static_cast<float>(dim - 1)));
         if (i0 < 0) i0 = 0;
         if (i0 >= dim) i0 = dim - 1;
         int i1 = i0 + 1;
@@ -1096,19 +1290,19 @@ void Renderer::updateSliceScalarRange(const VolumeTexture* sliceTextures) {
                 for (int iy = 0; iy < dy; ++iy)
                     for (int iz = 0; iz < dz; ++iz) {
                         int i = plane + iy * dx + iz * dx * dy;
-                        if (i < total) { float v = (*s)[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+                        if (i < total) { float v = (*sv)[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
                     }
             } else if (axis == 1) {
                 for (int ix = 0; ix < dx; ++ix)
                     for (int iz = 0; iz < dz; ++iz) {
                         int i = ix + plane * dx + iz * dx * dy;
-                        if (i < total) { float v = (*s)[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+                        if (i < total) { float v = (*sv)[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
                     }
             } else {
                 for (int ix = 0; ix < dx; ++ix)
                     for (int iy = 0; iy < dy; ++iy) {
                         int i = ix + iy * dx + plane * dx * dy;
-                        if (i < total) { float v = (*s)[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
+                        if (i < total) { float v = (*sv)[i]; if (v < mn) mn = v; if (v > mx) mx = v; }
                     }
             }
         };
@@ -1120,13 +1314,20 @@ void Renderer::updateSliceScalarRange(const VolumeTexture* sliceTextures) {
         } else if (mx - mn < 1e-6f) {
             mx = mn + 1.0f;
         }
-        if (std::fabs(mn - m_state.sliceScalarMin[axis]) > 1e-5f || std::fabs(mx - m_state.sliceScalarMax[axis]) > 1e-5f) m_colorbarModelDirty = true;
-        m_state.sliceScalarMin[axis] = mn;
-        m_state.sliceScalarMax[axis] = mx;
+        if (std::fabs(mn - m_state.sliceScalarMin[s]) > 1e-5f || std::fabs(mx - m_state.sliceScalarMax[s]) > 1e-5f) m_colorbarModelDirty = true;
+        m_state.sliceScalarMin[s] = mn;
+        m_state.sliceScalarMax[s] = mx;
     }
 }
 
 // LIC noise/convolution is owned by SurfaceLicPass.
+
+glm::mat4 Renderer::computeProjection(int deviceW, int deviceH, double& nearP, double& farP) const {
+    return computeCameraProjection(m_state.camera,
+                                   glm::dvec3(m_state.worldCenterX, m_state.worldCenterY, m_state.worldCenterZ),
+                                   m_state.worldRadius, m_state.orthographic, m_orthoRefDist,
+                                   deviceW, deviceH, nearP, farP);
+}
 
 void Renderer::renderFrame() {
 
@@ -1166,10 +1367,26 @@ void Renderer::renderFrame() {
             meshManager.uploadIsosurface(m_lastIsosurfaceMesh);
             m_pendingIsosurface.reset();
         }
+        if (sectionsDirty.exchange(false)) {
+            m_sections = m_pendingSections;
+            meshManager.uploadSections(m_sections);
+            rebuildSectionGlyphMesh();
+            vectorGlyphDirty = true;
+            m_colorbarModelDirty = true;
+        }
     }
 
     if (vectorGlyphDirty.exchange(false)) {
-        if (m_dataMesh) vectorGlyph.rebuild(*m_dataMesh, m_state.vectorStride, m_state.vectorField, m_state.vectorMagTransform, m_state.vectorPlacement, m_state.computed.get());
+        // On a section the computed snapshot holds per-volume-grid fields, so
+        // pair the cut with its own native runs (null snapshot) instead.
+        const bool onSection = sectionModeActive() && m_sectionGlyphMesh;
+        if (onSection) {
+            vectorGlyph.rebuild(*m_sectionGlyphMesh, m_state.vectorStride, m_state.vectorField,
+                                m_state.vectorMagTransform, m_state.vectorPlacement, nullptr);
+        } else if (m_dataMesh) {
+            vectorGlyph.rebuild(*m_dataMesh, m_state.vectorStride, m_state.vectorField,
+                                m_state.vectorMagTransform, m_state.vectorPlacement, m_state.computed.get());
+        }
         for (int i = 0; i < 3; ++i) {
             m_state.vectorCompMin[i] = vectorGlyph.compMin[i];
             m_state.vectorCompMax[i] = vectorGlyph.compMax[i];
@@ -1219,80 +1436,42 @@ void Renderer::renderFrame() {
 
     glm::mat4 view = m_state.camera.getViewMatrix();
 
-    double camDist = m_state.camera.distance;
-
-
-    double sceneR = std::max(static_cast<double>(m_state.worldRadius), 1e-4);
-    glm::dvec3 camPos = m_state.camera.position;
-    glm::dvec3 center(m_state.worldCenterX, m_state.worldCenterY, m_state.worldCenterZ);
-    double distToCenter = glm::length(camPos - center);
-    if (m_state.orthographic) {
-        nearPlane = std::max(0.01, camDist * 0.001);
-        farPlane  = distToCenter + sceneR * 1.5 + 250.0;
-    } else {
-        nearPlane = std::max(0.01, camDist * 0.001);
-        farPlane  = distToCenter + sceneR + 250.0;
-    }
-
-    if (farPlane <= nearPlane + 1.0) farPlane = nearPlane + 100.0;
-
-
-
-    glm::mat4 proj = m_state.orthographic
-    ? [&]() {
-        if (m_orthoRefDist <= 0.0) m_orthoRefDist = std::max(m_state.camera.distance, 1e-6);
-        float d = static_cast<float>(m_state.camera.distance / m_orthoRefDist);
-        float effR = std::max(static_cast<float>(m_state.worldRadius), 0.01f);
-        float half = effR * d;
-        half = std::max(half, 0.01f);
-        float aspect = (deviceH > 0) ? static_cast<float>(deviceW) / static_cast<float>(deviceH) : 1.0f;
-        m_state.fovY = glm::radians(45.0f);
-        float n = static_cast<float>(nearPlane);
-        float f = static_cast<float>(farPlane);
-        const float r = half * aspect;
-        const float t = half;
-        glm::mat4 p(1.0f);
-        p[0][0] = 2.0f / (r + r);
-        p[1][1] = 2.0f / (t + t);
-        p[2][2] = -1.0f / (f - n);
-        p[2][3] = -n / (f - n);
-        p[3][3] = 1.0f;
-        return p;
-        }()
-    : [&]() {
-        float aspect = (deviceH > 0) ? static_cast<float>(deviceW) / static_cast<float>(deviceH) : 1.0f;
-        float n = static_cast<float>(nearPlane);
-        float f = static_cast<float>(farPlane);
-        float fov = glm::radians(45.0f);
-        m_state.fovY = fov;
-        float tanHalf = std::tan(fov * 0.5f);
-        float r = 1.0f / (aspect * tanHalf);
-        float t = 1.0f / tanHalf;
-        glm::mat4 p(1.0f);
-        p[0][0] = r;
-        p[1][1] = t;
-        p[2][2] = f / (n - f);
-        p[2][3] = -1.0f;
-        p[3][2] = n * f / (n - f);
-        p[3][3] = 0.0f;
-        return p;
-    }();
+    double np = 0.1, fp = 100.0;
+    glm::mat4 proj = computeProjection(deviceW, deviceH, np, fp);
+    nearPlane = np;
+    farPlane = fp;
+    if (m_state.orthographic && m_orthoRefDist <= 0.0)
+        m_orthoRefDist = std::max(m_state.camera.distance, 1e-6);
+    m_state.fovY = glm::radians(45.0f);
 
     glm::mat4 model = glm::mat4(1.0f);
     glm::mat4 mvp = proj * view * model;
 
-    std::vector<std::pair<GLuint, int>> drawList;
-    std::vector<int> drawVerts;
-    std::vector<std::pair<GLuint, int>> edgeDrawList;
+    const bool sections = sectionModeActive();
+
+    std::vector<std::pair<GLuint, int>> normalDrawList;
+    std::vector<int> normalVerts;
+    std::vector<std::pair<GLuint, int>> normalEdges;
     if (meshManager.hasMeshes()) {
         // Decimated LOD averages neighbouring scalars; categorical patch ids
         // must stay exact, so keep the full-resolution mesh while Patch is active.
         const bool useLod = m_state.useLod && !m_state.scalarCategorical;
-        meshManager.snapshotDrawList(drawList, useLod, lodScheduler.isCameraMoving(), drawVerts, &edgeDrawList);
+        meshManager.snapshotDrawList(normalDrawList, useLod, lodScheduler.isCameraMoving(), normalVerts, &normalEdges);
     }
 
-
-
+    std::vector<std::pair<GLuint, int>> sectionLists;
+    std::vector<int> sectionVerts;
+    std::vector<std::pair<GLuint, int>> sectionUnion;
+    std::vector<int> sectionUnionVerts;
+    if (sections) {
+        meshManager.snapshotSectionDrawList(sectionLists, sectionVerts);
+        for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+            if (!m_state.slicePlanes[s].enabled || s >= sectionLists.size()
+                || sectionLists[s].second == 0) continue;
+            sectionUnion.push_back(sectionLists[s]);
+            sectionUnionVerts.push_back(sectionVerts[s]);
+        }
+    }
 
     std::vector<std::pair<GLuint, int>> isoDrawList;
     std::vector<int> isoDrawVerts;
@@ -1304,10 +1483,9 @@ void Renderer::renderFrame() {
                                                isoDrawVerts);
     }
 
-
     colormap.sync(m_state);
 
-    if (!drawList.empty() && meshPass.hasProgram()) {
+    auto renderLic = [&](const std::vector<std::pair<GLuint, int>>& dl) -> GLuint {
         GLuint licTex = 0;
         m_lastLicError.clear();
         if (m_state.showLic && meshPass.hasLicProgram() && m_dataMesh && m_surfaceLicPass.hasProgram()) {
@@ -1338,7 +1516,7 @@ void Renderer::renderFrame() {
                     res.robustFloor = m_vectorCache.getRobustFloor(m_state.vectorField, m_state.vectorPlacement, m_dataMesh.get(), m_state.computed.get());
                     GLint defaultFbo = 0;
                     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &defaultFbo);
-                    licTex = m_surfaceLicPass.render(m_state, drawList, meshManager,
+                    licTex = m_surfaceLicPass.render(m_state, dl, meshManager,
                                                      meshPass.uboHandle(), static_cast<GLuint>(defaultFbo),
                                                      deviceW, deviceH, res);
                     if (licTex == 0) m_lastLicError = "LIC disabled: screen-space LIC pass failed";
@@ -1353,17 +1531,84 @@ void Renderer::renderFrame() {
                 m_loggedLicError.clear();
             }
         }
+        return licTex;
+    };
+
+    // Original mesh surface: drawn unconditionally (even when a plane section is
+    // active), so the user can keep context around the cut. Visibility still
+    // follows the Surface/Wireframe/Points toggles.
+    if (!normalDrawList.empty() && meshPass.hasProgram()) {
+        GLuint licTex = renderLic(normalDrawList);
         if (licTex != 0) {
-            meshPass.drawLic(m_state, view, proj, model, drawList, drawVerts, edgeDrawList, meshManager, colormap, licTex);
+            meshPass.drawLic(m_state, view, proj, model, normalDrawList, normalVerts, normalEdges, meshManager, colormap, licTex);
         } else {
-            auto result = meshPass.draw(m_state, view, proj, model, drawList, drawVerts, edgeDrawList, meshManager, colormap);
+            auto result = meshPass.draw(m_state, view, proj, model, normalDrawList, normalVerts, normalEdges, meshManager, colormap);
             if (!result.transparentMeshes.empty()) {
                 glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
                 renderTransparent(view, proj, meshPass.uboHandle(), result.transparentMeshes);
                 meshPass.drawOverlaysAfterTransparent(m_state, view, proj, model,
-                                                      drawList, drawVerts, edgeDrawList, meshManager, colormap);
+                                                      normalDrawList, normalVerts, normalEdges, meshManager, colormap);
             }
         }
+    }
+
+    if (sections && !sectionUnion.empty() && meshPass.hasProgram()) {
+        GLuint licTex = renderLic(sectionUnion);
+        for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+            if (!m_state.slicePlanes[s].enabled || s >= sectionLists.size()
+                || sectionLists[s].second == 0) continue;
+            // Depth test ON so planes are occluded by the surface where the
+            // surface is closer; depth mask ON so planes properly occlude
+            // each other based on depth. renderLic() may change GL state,
+            // so set depth state inside the loop before each draw.
+            glEnable(GL_DEPTH_TEST);
+            glDepthFunc(GL_LESS);
+            glDepthMask(GL_TRUE);
+            RenderRenderState st = m_state;
+            // Surface toggle controls the mesh surface, not plane sections.
+            st.showSurface = true;
+            st.surfaceOpacity = m_state.slicePlanes[s].opacity;
+            st.scalarMin = m_state.sliceScalarMin[s];
+            st.scalarMax = m_state.sliceScalarMax[s];
+            // A section is always a continuous scalar view, like the voxel
+            // slice it replaces: never categorical, always colormapped.
+            st.scalarCategorical = false;
+            st.meshUseScalarColor = true;
+            st.meshHasScalars = s < m_sections.size() && m_sections[s]
+                && !m_sections[s]->scalars.empty();
+            if (m_state.sliceColorRangeOverrideEnabled) {
+                st.colorRangeOverrideEnabled = true;
+                st.colorRangeLo = m_state.sliceColorRangeLo;
+                st.colorRangeHi = m_state.sliceColorRangeHi;
+            }
+            const std::vector<std::pair<GLuint, int>> one{sectionLists[s]};
+            const std::vector<int> oneVerts{sectionVerts[s]};
+            if (licTex != 0) {
+                auto result = meshPass.drawLic(st, view, proj, model, one, oneVerts, emptyEdges,
+                                               meshManager, colormap, licTex);
+                if (!result.transparentMeshes.empty()) {
+                    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+                    renderTransparent(view, proj, meshPass.uboHandle(), result.transparentMeshes);
+                    meshPass.drawOverlaysAfterTransparent(st, view, proj, model,
+                                                          one, oneVerts, emptyEdges,
+                                                          meshManager, colormap);
+                }
+            } else {
+                // A section is one flat layer: single-pass blending is exact
+                // there and keeps it independent of depth-peel state.
+                auto result = meshPass.draw(st, view, proj, model, one, oneVerts, emptyEdges,
+                                            meshManager, colormap, false);
+                if (!result.transparentMeshes.empty()) {
+                    glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+                    renderTransparent(view, proj, meshPass.uboHandle(), result.transparentMeshes);
+                    meshPass.drawOverlaysAfterTransparent(st, view, proj, model,
+                                                          one, oneVerts, emptyEdges,
+                                                          meshManager, colormap);
+                }
+            }
+        }
+        // Restore depth mask for subsequent drawing.
+        glDepthMask(GL_TRUE);
     }
 
 
@@ -1393,6 +1638,15 @@ void Renderer::renderFrame() {
         }
     }
 
+    {
+        const glm::dvec3 camPos(m_state.camera.position);
+        const glm::dvec3 center(m_state.worldCenterX, m_state.worldCenterY, m_state.worldCenterZ);
+        const double camDist = glm::length(camPos - center);
+        const double handleScale = std::max(static_cast<double>(m_state.worldRadius) * 0.03, camDist * 0.12);
+        m_planeManip.draw(m_planeManipVisible, m_planeManipOrigin, m_planeManipNormal,
+                          handleScale, m_planeManipHover, m_planeManipActive, view, proj,
+                          effectiveDeviceH());
+    }
     m_bbox.draw(m_state, view, proj, meshManager.hasMeshes());
     m_lineProbe.draw(m_state, view, proj);
     m_probe.draw(m_state, view, proj);
@@ -1408,7 +1662,7 @@ void Renderer::renderFrame() {
         m_streamlines.draw(m_state, streamlineSet, colormap, mvp, m_animationTime, kDir);
     }
 
-        particlePass.draw(m_state, static_cast<float>(m_lastFrameDt), mvp, streamlineSet, colormap);
+    particlePass.draw(m_state, static_cast<float>(m_lastFrameDt), mvp, streamlineSet, colormap);
 
     float pixelFootprintScale = deviceH > 0 ? std::tan(m_state.fovY * 0.5f) * 2.0f / static_cast<float>(deviceH) : 1.0f;
 
@@ -1421,26 +1675,32 @@ void Renderer::renderFrame() {
     VolumeTexture volTex = m_volumeCache.textureFor(m_state.activeScalarName, m_dataMesh,
                                                    m_derivedVolume, boxMin, boxMax,
                                                    m_state.scalarPlacement, m_state.computed.get());
+    // Volume and plane sections are independent; honour the user's Volume toggle.
     m_volume.draw(m_state, view, proj, colormap, pixelFootprintScale, volTex.scalar,
                   volTex.occupancy, boxMin, boxMax);
 
-    GLuint sliceTex[3] = {0, 0, 0};
-    GLuint sliceOcc[3] = {0, 0, 0};
-    VolumeTexture sliceTextures[3];
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!m_state.slicePlaneEnabled[axis]) continue;
-        const std::string& field = m_state.sliceScalarName[axis].empty()
-            ? m_state.activeScalarName : m_state.sliceScalarName[axis];
-        sliceTextures[axis] = m_volumeCache.textureFor(field, m_dataMesh, m_derivedVolume,
-                                                       boxMin, boxMax, m_state.scalarPlacement,
-                                                       m_state.computed.get());
-        sliceTex[axis] = sliceTextures[axis].scalar;
-        sliceOcc[axis] = sliceTextures[axis].occupancy;
+    if (!sections) {
+        GLuint sliceTex[3] = {0, 0, 0};
+        GLuint sliceOcc[3] = {0, 0, 0};
+        VolumeTexture sliceTextures[3];
+        for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
+            const PlaneSection& p = m_state.slicePlanes[s];
+            if (!p.enabled) continue;
+            if (p.preset == 3) continue; // Custom = exact cut, not a voxel quad
+            const int axis = p.preset;
+            const std::string& field = p.field.empty()
+                ? m_state.activeScalarName : p.field;
+            sliceTextures[axis] = m_volumeCache.textureFor(field, m_dataMesh, m_derivedVolume,
+                                                           boxMin, boxMax, m_state.scalarPlacement,
+                                                           m_state.computed.get());
+            sliceTex[axis] = sliceTextures[axis].scalar;
+            sliceOcc[axis] = sliceTextures[axis].occupancy;
+        }
+        // Ranges come from the scatter for derived grids, so this must run after
+        // the textures are built.
+        if (m_state.anySlicePlaneEnabled()) updateSliceScalarRange(sliceTextures);
+        m_volumeSliceOverlay.draw(m_state, view, proj, colormap, sliceTex, sliceOcc, boxMin, boxMax, m_dataMesh.get());
     }
-    // Ranges come from the scatter for derived grids, so this must run after
-    // the textures are built.
-    if (m_state.anySlicePlaneEnabled()) updateSliceScalarRange(sliceTextures);
-    m_volumeSliceOverlay.draw(m_state, view, proj, colormap, sliceTex, sliceOcc, boxMin, boxMax, m_dataMesh.get());
 
     // Gizmo is a scene-orientation aid: only once a mesh is loaded.
     if (m_state.showGizmo && m_state.hasMeshLoaded) drawGizmo(deviceW, deviceH);

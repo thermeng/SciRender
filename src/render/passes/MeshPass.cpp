@@ -71,7 +71,8 @@ MeshPassResult MeshPass::draw(const RenderRenderState& state,
                                 const std::vector<int>& drawVerts,
                                 const std::vector<std::pair<GLuint, int>>& edgeDrawList,
                                 const MeshGLManager& meshManager,
-                                const ColormapManager& colormap) {
+                                const ColormapManager& colormap,
+                                bool deferTransparent) {
     if (!meshManager.hasMeshes() || !shaderProgram.has())
         return {};
     return drawCommon(state, view, proj, model, drawList, drawVerts, edgeDrawList,
@@ -79,7 +80,7 @@ MeshPassResult MeshPass::draw(const RenderRenderState& state,
                       [&](const RenderRenderState& s, const ColormapManager& c) {
                           activateProgram(s, c);
                       },
-                      false);
+                      false, deferTransparent);
 }
 
 void MeshPass::activateProgram(const RenderRenderState& state, const ColormapManager& colormap) {
@@ -239,7 +240,7 @@ MeshPassResult MeshPass::drawLic(const RenderRenderState& state,
     return drawCommon(state, view, proj, model, drawList, drawVerts, edgeDrawList,
                       meshManager, colormap,
                       [&](const RenderRenderState& s, const ColormapManager& c) { activateLicProgram(s, c, licTex); },
-                      false);
+                      false, true);
 }
 
 template <typename Activator>
@@ -253,7 +254,8 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
                                     const MeshGLManager& meshManager,
                                     const ColormapManager& colormap,
                                     Activator activate,
-                                    bool licTransparent) {
+                                    bool licTransparent,
+                                    bool deferTransparent) {
     MeshPassResult result;
     activate(state, colormap);
     MeshUBOData ubo = makeUbo(state, view, proj, model);
@@ -270,12 +272,12 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
         } else if (opaque) {
             drawOpaque(state, drawList);
             drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, meshManager);
-        } else if (licTransparent || !m_oitAvailable) {
-            // Single-pass translucent fallback (LIC, or any surface when the
-            // depth-peel programs failed to compile). Documented tradeoff vs
-            // depth peel OIT: order-dependent blending, but no peel cost per
-            // LIC sample, and nothing gets deferred so the mesh is guaranteed
-            // to be drawn. Must not write depth or later fragments self-occlude.
+        } else if (licTransparent || !deferTransparent || !m_oitAvailable) {
+            // Single-pass translucent blending. Guaranteed to draw; no
+            // dependency on depth-peel shader programs. Order-dependent for
+            // multiple overlapping translucent layers, but correct for a
+            // single section plane. Must not write depth or later fragments
+            // self-occlude.
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_FALSE);

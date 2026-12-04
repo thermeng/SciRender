@@ -11,6 +11,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 
+#include "core/Camera.h"
+
 struct CameraPose {
     glm::dvec3 pos;
     glm::dvec3 focal;
@@ -24,3 +26,20 @@ double easeInOutCubic(double t);
 // when both inputs carry an orthonormalized up vector perpendicular to their
 // view direction (Camera maintains this invariant via orthogonalizeViewUp()).
 CameraPose interpolatePose(const CameraPose& a, const CameraPose& b, double t);
+
+struct Ray {
+    glm::dvec3 origin;
+    glm::dvec3 direction;
+};
+
+// World ray through a screen pixel. viewport is (x, y, w, h) in pixels with
+// origin bottom-left as GLM expects; yPxTopLeft uses Qt/top-left convention.
+// Direction normalized; invalid matrices/viewport return zero direction.
+Ray screenRay(const glm::dmat4& view, const glm::dmat4& proj, const glm::dvec4& viewport,
+              double xPx, double yPxTopLeft);
+
+// Camera projection shared by renderer and viewport manipulator drag math.
+// orthoRefDist is the reference camera distance captured when entering ortho.
+glm::mat4 computeCameraProjection(const Camera& camera, const glm::dvec3& worldCenter,
+                                  double worldRadius, bool orthographic, double orthoRefDist,
+                                  int deviceW, int deviceH, double& nearP, double& farP);

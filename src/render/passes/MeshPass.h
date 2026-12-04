@@ -29,7 +29,8 @@ public:
                          const std::vector<int>& drawVerts,
                          const std::vector<std::pair<GLuint, int>>& edgeDrawList,
                          const MeshGLManager& meshManager,
-                         const ColormapManager& colormap);
+                         const ColormapManager& colormap,
+                         bool deferTransparent = true);
 
 
     void drawOverlaysAfterTransparent(const RenderRenderState& state,
@@ -94,7 +95,8 @@ private:
                               const MeshGLManager& meshManager,
                               const ColormapManager& colormap,
                               Activator activate,
-                              bool licTransparent);
+                              bool licTransparent,
+                              bool deferTransparent);
 
     GlProgram shaderProgram;
     GlProgram clipShaderProgram;

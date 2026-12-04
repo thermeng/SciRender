@@ -9,6 +9,7 @@
 #include <mutex>
 #include <atomic>
 #include <memory>
+#include <array>
 
 #include "core/mesh_loader.h"
 
@@ -68,6 +69,15 @@ public:
     void snapshotIsosurfaceDrawList(std::vector<std::pair<GLuint, int>>& out,
                                     bool useLod, bool cameraMoving,
                                     std::vector<int>& outVerts) const;
+
+    // Plane-section slot: one exact cut mesh per slice plane (null = section
+    // off), sized to the current slicePlanes list (N sections). No LOD and no
+    // cell edges -- a section is drawn as plain triangles. sectionMeshes_ holds
+    // one slot per section, preserving index alignment with slicePlanes.
+    void uploadSections(const std::vector<std::shared_ptr<const RenderMesh>>& meshes);
+    void snapshotSectionDrawList(std::vector<std::pair<GLuint, int>>& out,
+                                 std::vector<int>& outVerts) const;
+    bool hasSectionMeshes() const;
 
     // Snapshots the draw-list under the mutex so the caller can iterate without
     // the vector being mutated mid-draw. `useLod` + `cameraMoving` select the
@@ -152,6 +162,10 @@ private:
     std::vector<Mesh> isosurfaceMeshes_;
     std::vector<Mesh> isosurfaceDecimatedMeshes_;
     bool hasIsoDecimated_ = false;
+
+    // Plane sections, one slot per section (empty when off), index-aligned with
+    // RenderRenderState::slicePlanes. N sections, not a fixed 3.
+    std::vector<Mesh> sectionMeshes_;
 
     mutable std::mutex mutex_;
 

@@ -446,7 +446,42 @@ void MeshGLManager::clear() {
         isosurfaceDecimatedMeshes_.clear();
         isosurfaceDecimatedMeshes_.shrink_to_fit();
         hasIsoDecimated_ = false;
+
+        for (auto& m : sectionMeshes_) m = Mesh{};
     }
+}
+
+void MeshGLManager::uploadSections(
+    const std::vector<std::shared_ptr<const RenderMesh>>& meshes) {
+    std::vector<Mesh> built(meshes.size());   // one slot per section, index-aligned
+    for (std::size_t axis = 0; axis < meshes.size(); ++axis) {
+        if (!meshes[axis]) continue;
+        std::vector<Mesh> tmp;
+        buildMeshGL(*meshes[axis], tmp);
+        if (!tmp.empty()) built[axis] = std::move(tmp.front());
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    sectionMeshes_ = std::move(built);   // the old handles die with `built`
+}
+
+void MeshGLManager::snapshotSectionDrawList(std::vector<std::pair<GLuint, int>>& out,
+                                            std::vector<int>& outVerts) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    out.resize(sectionMeshes_.size());
+    outVerts.resize(sectionMeshes_.size());
+    for (std::size_t axis = 0; axis < sectionMeshes_.size(); ++axis) {
+        const Mesh& m = sectionMeshes_[axis];
+        out[axis] = m.vao.has() ? std::pair<GLuint, int>{m.vao.get(), m.indexCount}
+                                : std::pair<GLuint, int>{0, 0};
+        outVerts[axis] = m.vao.has() ? m.vertexCount : 0;
+    }
+}
+
+bool MeshGLManager::hasSectionMeshes() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& m : sectionMeshes_)
+        if (m.vao.has()) return true;
+    return false;
 }
 
 std::vector<float> MeshGLManager::decimateScalars(

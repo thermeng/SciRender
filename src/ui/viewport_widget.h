@@ -19,6 +19,9 @@
 #include "render/settings/render_settings.h"
 #include "render/overlays/screenshot_capture.h"
 #include "render/overlays/colorbar_overlay.h"
+#include "core/plane_manipulator_model.h"
+
+namespace sidebar { class PlaneSectionPage; }
 
 class ViewportWidget : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
@@ -35,6 +38,9 @@ public:
     // used by AnimationExporter (GL context work stays on the GUI thread).
     QImage captureFrameImage(int width, int height, int samples, bool transparent);
     void forceRepaint() { m_dirty = true; update(); }
+
+    void setPlaneManipulatorTarget(sidebar::PlaneSectionPage* page, bool active);
+    bool isDraggingPlaneManipulator() const { return m_planeManipDragging; }
 
 protected:
     void initializeGL() override;
@@ -97,6 +103,31 @@ private:
 
     // Axis-triad hover state (mirrors Renderer's atomic for change detection)
     int m_gizmoHoverAxis = -1;
+
+    // Plane-section viewport manipulator
+    sidebar::PlaneSectionPage* m_planeManipPage = nullptr;
+    bool m_planeManipActive = false;
+    bool m_planeManipDragging = false;
+    int m_planeManipHoverHandle = 0; // PlaneManipHandle as int
+    PlaneManipHandle m_planeManipDragHandle = PlaneManipHandle::None;
+    int m_planeManipDragSection = -1;
+    glm::dvec3 m_planeManipStartOrigin{0.0};
+    glm::dvec3 m_planeManipStartNormal{0.0, 0.0, 1.0};
+    glm::dvec3 m_planeManipCurrentOrigin{0.0};
+    glm::dvec3 m_planeManipCurrentNormal{0.0, 0.0, 1.0};
+    QPoint m_planeManipDragStartPos;
+    double m_planeManipWorldPerPixel = 1.0;
+    double m_planeManipHandleScale = 1.0;
+    glm::dvec2 m_planeManipSlideAxisScreen{0.0, 1.0};
+    bool m_planeManipSlideAxisValid = false;
+    glm::dvec2 m_planeManipTiltTangentScreen{1.0, 0.0};
+    bool m_planeManipTiltTangentValid = false;
+
+    void updatePlaneManipulatorOverlay();
+    bool planeManipulatorActiveAndReady() const;
+    bool planeManipDragSectionValid() const;
+    void cancelPlaneManipDrag(bool restoreDraft = true);
+    void updatePlaneManipulatorHover(const QPoint& pos);
 
 private slots:
     void deferredCapture(const QString& path);

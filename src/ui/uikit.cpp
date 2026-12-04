@@ -3,6 +3,7 @@
 #include "ui/widgets/wheel_guard.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QGuiApplication>
 #include <QScreen>
 #include <QDialog>
@@ -18,6 +19,7 @@
 #include <QPushButton>
 #include <QStyle>
 #include <QSvgRenderer>
+#include <QHBoxLayout>
 
 namespace uikit {
 
@@ -161,6 +163,34 @@ QIcon themedIcon(const QString& path) {
     return icon;
 }
 
+QWidget* listRow(const QString& label, QCheckBox** outEye,
+                 QPushButton** outDel, QWidget* parent) {
+    auto* row = new QWidget(parent);
+    row->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto* lay = new QHBoxLayout(row);
+    lay->setContentsMargins(6, 5, 6, 5);
+    lay->setSpacing(8);
+
+    auto* eye = new QCheckBox(row);
+    lay->addWidget(eye, 0, Qt::AlignVCenter);
+
+    auto* name = new QLabel(label, row);
+    name->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    lay->addWidget(name, 0, Qt::AlignVCenter);
+
+    lay->addStretch(1);
+
+    auto* del = new QPushButton(row);
+    del->setFlat(true);
+    del->setIcon(del->style()->standardIcon(QStyle::SP_TrashIcon));
+    lay->addWidget(del, 0, Qt::AlignVCenter);
+
+    if (outEye) *outEye = eye;
+    if (outDel) *outDel = del;
+    return row;
+}
+
 MenuPanelButton::MenuPanelButton(QWidget* parent) : QToolButton(parent) {
     setPopupMode(QToolButton::MenuButtonPopup);
     setIconSize(QSize(32, 32));
@@ -174,3 +204,5 @@ MenuPanelButton::MenuPanelButton(QWidget* parent) : QToolButton(parent) {
 }
 
 } // namespace uikit
+
+

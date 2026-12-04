@@ -31,7 +31,7 @@ class QColorDialog;
 #include "ui/pages/scalar_page.h"
 #include "ui/pages/vectors_page.h"
 #include "ui/pages/streamlines_page.h"
-#include "ui/pages/slice_plane_page.h"
+#include "ui/pages/plane_section_page.h"
 #include "ui/pages/postproc_page.h"
 #include "ui/pages/volume_page.h"
 #include "ui/pages/isosurface_page.h"
@@ -121,6 +121,7 @@ private:
     QWidget* m_rightPanel = nullptr;
     QStackedWidget* m_sectionStack = nullptr;
     sidebar::CfdCasePage* m_cfdPage = nullptr;
+    sidebar::PlaneSectionPage* m_planeSectionPage = nullptr;
     int m_activeSection = -1;
     bool m_sidebarExpanded = false;
     static constexpr int kSidebarWidth = 240;

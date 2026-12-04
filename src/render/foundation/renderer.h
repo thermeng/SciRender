@@ -26,12 +26,14 @@
 #include <optional>
 #include <chrono>
 #include <map>
+#include <array>
 #include <cmath>
 #include <thread>
 #include <memory>
 #include <cstddef>
 
 #include "core/mesh_loader.h"
+#include "core/plane_section.h"
 #include "core/unstructured_volume.h"
 #include "render/overlays/gizmo.h"
 #include "render/overlays/light_markers.h"
@@ -44,6 +46,7 @@
 #include "render/streamlines/StreamlineSet.h"
 #include "render/passes/MeshGLManager.h"
 #include "render/overlays/BBoxOverlay.h"
+#include "render/overlays/PlaneManipulatorOverlay.h"
 #include "render/overlays/QualityOverlayRenderer.h"
 #include "render/overlays/LineProbeOverlay.h"
 #include "render/overlays/ProbeOverlay.h"
@@ -126,6 +129,27 @@ inline float applyVectorMagTransform(float m, int mode) {
     if (mode == 2) return std::log(1.0f + std::max(m, 0.0f));
     return m;
 }
+
+// A single plane section in the dynamic (N-section) plane model. The legacy
+// fixed [3] slot arrays in RenderRenderState are kept for the current renderer
+// draw loops; this struct is the unit of the new std::vector<PlaneSection>
+// model that later tasks wire into the draw path.
+struct PlaneSection {
+    bool enabled = true;
+    int preset = 0; // 0=X,1=Y,2=Z,3=Custom
+    glm::vec3 origin{0.0f};
+    glm::vec3 normal{1.0f,0.0f,0.0f};
+    std::string field;
+    float opacity = 1.0f;
+    bool showColorbar = false;
+
+    bool operator==(const PlaneSection& o) const {
+        return enabled == o.enabled && preset == o.preset && field == o.field
+            && opacity == o.opacity && showColorbar == o.showColorbar
+            && origin == o.origin && normal == o.normal;
+    }
+    bool operator!=(const PlaneSection& o) const { return !(*this == o); }
+};
 
 
 
@@ -379,21 +403,36 @@ struct RenderRenderState {
 
 
     bool slicePlaneEnabled[3] = {false, false, false};
-    float slicePlanePos[3] = {0.5f, 0.5f, 0.5f};
+    float slicePlanePos[3] = {0.5f, 0.5f, 0.5f}; // legacy/voxel-fallback axis position
+    glm::vec3 slicePlaneOrigin[3] = {{0,0,0}, {0,0,0}, {0,0,0}};
+    glm::vec3 slicePlaneNormal[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
     float slicePlaneOpacity[3] = {0.35f, 0.35f, 0.35f};
     bool slicePlaneShowColorbar[3] = {false, false, false};
+    bool showPlaneSections = true; // master visibility toggle; off hides every section
+
+    // Dynamic replacement for the fixed [3] slot plane arrays above. The
+    // legacy slicePlane*[3] arrays are kept for the current renderer draw
+    // loops (later tasks migrate them onto this vector); slicePlanes is the
+    // authoritative list for the new model, and anySlicePlaneEnabled() ORs
+    // both so legacy slots still count.
+    std::vector<PlaneSection> slicePlanes;
 
 
 
     bool volumeSliceUseColormap = true;
     int  volumeSliceColormapChoice = 3;
     bool volumeSliceColormapReversed = false;
-    float sliceScalarMin[3] = {0.0f, 0.0f, 0.0f};
-    float sliceScalarMax[3] = {1.0f, 1.0f, 1.0f};
+    std::vector<float> sliceScalarMin;   // per-section scalar range (index-aligned with slicePlanes)
+    std::vector<float> sliceScalarMax;   // per-section scalar range (index-aligned with slicePlanes)
     std::string sliceScalarName[3];
 
     bool anySlicePlaneEnabled() const {
-        return slicePlaneEnabled[0] || slicePlaneEnabled[1] || slicePlaneEnabled[2];
+        if (!showPlaneSections) return false; // master toggle off: nothing shows
+        if (slicePlaneEnabled[0] || slicePlaneEnabled[1] || slicePlaneEnabled[2])
+            return true;
+        for (const PlaneSection& p : slicePlanes)
+            if (p.enabled) return true;
+        return false;
     }
 
 
@@ -545,6 +584,11 @@ public:
 
     void setPendingIsosurface(std::shared_ptr<const RenderMesh> isoMesh);
 
+    // Exact plane-section meshes, one per slice plane (null = section off).
+    // Consumed in consumePendingMesh() on the render thread. Sized to the
+    // current slicePlanes list (N sections), not a fixed 3.
+    void setPendingSections(const std::vector<std::shared_ptr<const RenderMesh>>& meshes);
+
     // Derived voxel grid for volume rendering / axis-aligned slices of an
     // unstructured mesh. The GUI thread builds it asynchronously (topology-only)
     // and hands the immutable result over; the render thread consumes it at the
@@ -694,6 +738,13 @@ public:
     int gizmoAxisAt(int pxDev, int pyDev) const;
     void setGizmoHoverAxis(int axis) { m_gizmoHoverAxis.store(axis, std::memory_order_relaxed); }
 
+    // Plane manipulator: returns PlaneManipHandle as int (0=None,1=Slide,2=TiltU,3=TiltV).
+    int planeManipulatorHitTest(int pxDev, int pyDevTopLeft) const;
+    void setPlaneManipulatorState(bool visible, int selectedSectionIndex, glm::vec3 origin,
+                                  glm::vec3 normal, int hoverHandle, int activeHandle);
+    glm::mat4 computeProjection(int deviceW, int deviceH, double& nearP, double& farP) const;
+    double orthoRefDistance() const { return m_orthoRefDist; }
+
 
     float vectorMagMin() const { return vectorGlyph.magMin; }
     float vectorMagMax() const { return vectorGlyph.magMax; }
@@ -705,6 +756,15 @@ public:
     float streamlineMagMax() const { return streamlineSet.magMax; }
     float streamlineCompMin(int comp) const { return streamlineSet.compMin[comp]; }
     float streamlineCompMax(int comp) const { return streamlineSet.compMax[comp]; }
+
+    // Plane sections: one exact cut mesh per slice plane (null = section off),
+    // and the merged mesh the glyph pass reads. sectionModeActive() is
+    // mesh-based, not "a cut arrived", so the scene does not flicker back to
+    // the surface while a debounced re-cut runs.
+    bool sectionModeActive() const;
+    void rebuildSectionGlyphMesh();
+    std::vector<std::shared_ptr<const RenderMesh>> m_sections;
+    std::shared_ptr<const RenderMesh> m_sectionGlyphMesh;
 
 private:
     void drawGizmo(int deviceW, int deviceH);
@@ -745,6 +805,12 @@ private:
     std::atomic<bool> vectorGlyphDirty{false};
     std::atomic<int>  m_gizmoHoverAxis{-1};
 
+    bool m_planeManipVisible = false;
+    glm::vec3 m_planeManipOrigin{0.0f};
+    glm::vec3 m_planeManipNormal{0.0f, 0.0f, 1.0f};
+    int m_planeManipHover = 0;  // PlaneManipHandle as int
+    int m_planeManipActive = 0;
+
     bool m_destroying = false;
 
 
@@ -777,6 +843,11 @@ private:
     std::shared_ptr<const RenderMesh> m_lastIsosurfaceMesh;
     std::atomic<bool> isosurfaceDirty{false};
 
+    // Plane sections: pending handoff + the slots uploaded on the GPU, sized
+    // to the current slicePlanes list (N sections).
+    std::vector<std::shared_ptr<const RenderMesh>> m_pendingSections;
+    std::atomic<bool> sectionsDirty{false};
+
     // Derived volume grid (unstructured meshes) + the pending handoff slot.
     std::shared_ptr<const volume::DerivedGrid> m_derivedVolume;
     std::shared_ptr<const volume::DerivedGrid> m_pendingDerivedVolume;
@@ -806,6 +877,7 @@ private:
     ParticlePass particlePass;
     LodScheduler lodScheduler;
     BBoxOverlay m_bbox;
+    PlaneManipulatorOverlay m_planeManip;
     QualityOverlayRenderer m_qualityOverlay;
     LineProbeOverlay m_lineProbe;
     ProbeOverlay m_probe;

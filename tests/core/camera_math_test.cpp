@@ -8,6 +8,8 @@
 #include "doctest/doctest.h"
 #include "render/overlays/gizmo.h"
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <cmath>
 
 namespace {
@@ -145,6 +147,65 @@ TEST_CASE("core.camera.footprint_clamp") {
     CHECK_NEAR(Gizmo::footprintFor(2), 160.0, 1e-6);
     CHECK_NEAR(Gizmo::footprintFor(-3), 128.0, 1e-6); // out-of-range falls back to M
     CHECK_NEAR(Gizmo::footprintFor(99), 128.0, 1e-6);
+}
+
+TEST_CASE("core.camera.screen_ray_center") {
+    // Simple ortho-like sanity via identity-ish perspective: center pixel should
+    // produce a ray roughly forward along -Z in view space transformed to world.
+    // Use glm::lookAt and glm::perspective with known viewport.
+    glm::dmat4 view = glm::lookAt(glm::dvec3(0,0,5), glm::dvec3(0,0,0), glm::dvec3(0,1,0));
+    glm::dmat4 proj = glm::perspective(glm::radians(45.0), 1.0, 0.1, 100.0);
+    glm::dvec4 vp(0,0,100,100);
+    Ray r = screenRay(view, proj, vp, 50.0, 50.0);
+    CHECK(std::abs(glm::length(r.direction) - 1.0) < 1e-6);
+    CHECK(r.direction.z < -0.9); // pointing toward -Z
+}
+
+TEST_CASE("core.camera.screen_ray_non_origin_viewport") {
+    glm::dmat4 view = glm::lookAt(glm::dvec3(0,0,5), glm::dvec3(0,0,0), glm::dvec3(0,1,0));
+    glm::dmat4 proj = glm::perspective(glm::radians(45.0), 1.0, 0.1, 100.0);
+    // Same viewport-relative center pixel: non-origin viewport must include viewport[1] in y conversion.
+    glm::dvec4 originVp(0, 0, 100, 100);
+    glm::dvec4 offsetVp(0, 10, 100, 100);
+    Ray a = screenRay(view, proj, originVp, 50.0, 50.0);
+    Ray b = screenRay(view, proj, offsetVp, 50.0, 50.0);
+    CHECK(std::abs(glm::length(b.direction) - 1.0) < 1e-6);
+    CHECK_NEAR(b.origin.x, a.origin.x, 1e-9);
+    CHECK_NEAR(b.origin.y, a.origin.y, 1e-9);
+    CHECK_NEAR(b.origin.z, a.origin.z, 1e-9);
+    CHECK_NEAR(b.direction.x, a.direction.x, 1e-9);
+    CHECK_NEAR(b.direction.y, a.direction.y, 1e-9);
+    CHECK_NEAR(b.direction.z, a.direction.z, 1e-9);
+}
+
+TEST_CASE("core.camera.screen_ray_invalid_input") {
+    glm::dmat4 view = glm::lookAt(glm::dvec3(0, 0, 5), glm::dvec3(0, 0, 0), glm::dvec3(0, 1, 0));
+    glm::dmat4 proj = glm::perspective(glm::radians(45.0), 1.0, 0.1, 100.0);
+
+    auto isZeroRay = [](const Ray& r) {
+        return glm::length(r.direction) <= 1e-12
+            && glm::length(r.origin) <= 1e-12;
+    };
+
+    CHECK(isZeroRay(screenRay(view, proj, glm::dvec4(0, 0, 0, 100), 50.0, 50.0)));
+    CHECK(isZeroRay(screenRay(view, proj, glm::dvec4(0, 0, 100, -1), 50.0, 50.0)));
+    CHECK(isZeroRay(screenRay(view, proj, glm::dvec4(0, 0, 100, 100), NAN, 50.0)));
+
+    glm::dmat4 singularProj(0.0);
+    CHECK(isZeroRay(screenRay(view, singularProj, glm::dvec4(0, 0, 100, 100), 50.0, 50.0)));
+}
+
+TEST_CASE("core.camera.compute_projection_ortho_zoom") {
+    Camera cam;
+    cam.position = glm::dvec3(0.0, 0.0, 10.0);
+    cam.distance = 5.0;
+    const glm::dvec3 center(0.0, 0.0, 0.0);
+    double np = 0.0, fp = 0.0;
+    const glm::mat4 p = computeCameraProjection(cam, center, 2.0, true, 10.0, 100, 100, np, fp);
+    // half = effR * (distance / orthoRefDist) = 2.0 * 0.5 = 1.0
+    CHECK_NEAR(p[0][0], 1.0f, 1e-5);
+    CHECK_NEAR(p[1][1], 1.0f, 1e-5);
+    CHECK_NEAR(p[3][3], 1.0f, 1e-5);
 }
 
 } // TEST_SUITE("core")

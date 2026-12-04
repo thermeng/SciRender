@@ -1,6 +1,8 @@
 #include <glad/gl.h>
 #include "viewport_widget.h"
 #include "gl_context_scope.h"
+#include "ui/pages/plane_section_page.h"
+#include <glm/gtc/matrix_transform.hpp>
 #include "colorbar_style_dialog.h"
 #include "render/foundation/render_config.h"
 #include <QApplication>
@@ -26,6 +28,16 @@
 #include <string>
 
 namespace {
+// Hover label per plane-manipulator handle (PlaneManipHandle int values).
+const char* planeManipHandleLabel(int handle) {
+    switch (handle) {
+        case 1: return "Slide along normal";
+        case 2: return "Tilt plane (U)";
+        case 3: return "Tilt plane (V)";
+        default: return nullptr;
+    }
+}
+
 void GLAPIENTRY glDebugCallback(GLenum source, GLenum type, GLuint id, GLenum severity,
                                 GLsizei length, const GLchar* message, const void* userParam) {
     (void)length; (void)userParam;
@@ -88,6 +100,7 @@ void ViewportWidget::setSettings(::RenderSettings* s) {
 
     if (m_settings) {
         connect(m_settings, &::RenderSettings::meshDataUpdated, this, [this]() {
+            updatePlaneManipulatorOverlay();
             m_dirty = true;
             update();
         });
@@ -97,6 +110,7 @@ void ViewportWidget::setSettings(::RenderSettings* s) {
             update();
         });
         connect(m_settings, &::RenderSettings::viewChanged, this, [this](ChangeFlags) {
+            updatePlaneManipulatorOverlay();
             m_dirty = true;
             update();
         });
@@ -254,10 +268,12 @@ void ViewportWidget::paintGL() {
     // Publish the current GUI state into the renderer snapshot.
     m_settings->publishRenderState(scene);
 
+    updatePlaneManipulatorOverlay();
     const bool continuous = (scene->autoRotate() || scene->showFps()
                              || scene->isParticlesAnimating()
                              || scene->consumeLodSettle()
-                             || m_resizeSettle > 0);
+                             || m_resizeSettle > 0
+                             || planeManipulatorActiveAndReady() || m_planeManipDragging);
     if (!m_dirty && !continuous && m_pendingScreenshot.isEmpty()) return;
 
     // Process any pending mesh upload first so that scalar updates bind to
@@ -408,6 +424,126 @@ void ViewportWidget::deferredCapture(const QString& path) {
     m_settings->screenshotCaptured(result.success ? path : QString());
 }
 
+bool ViewportWidget::planeManipulatorActiveAndReady() const {
+    if (!m_planeManipActive || !m_planeManipPage || !m_settings) return false;
+    return m_planeManipPage->canManipulateSelectedSection();
+}
+
+bool ViewportWidget::planeManipDragSectionValid() const {
+    if (!m_planeManipDragging || !m_planeManipPage || !m_settings) return false;
+    if (m_planeManipDragSection < 0) return false;
+    if (m_planeManipDragSection != m_planeManipPage->selectedPlaneSectionIndex()) return false;
+    if (m_planeManipDragSection >= m_settings->planeSectionCount()) return false;
+    return m_settings->planeSectionAt(m_planeManipDragSection).enabled;
+}
+
+void ViewportWidget::cancelPlaneManipDrag(bool restoreDraft) {
+    if (!m_planeManipDragging) return;
+    if (restoreDraft && m_planeManipPage && m_settings
+        && m_planeManipDragSection >= 0
+        && m_planeManipDragSection == m_planeManipPage->selectedPlaneSectionIndex()
+        && m_planeManipDragSection < m_settings->planeSectionCount()) {
+        m_planeManipPage->setManipulatorDraftOriginNormal(
+            m_planeManipDragSection,
+            glm::vec3(m_planeManipStartOrigin),
+            glm::vec3(m_planeManipStartNormal));
+    }
+    m_planeManipDragging = false;
+    m_planeManipDragHandle = PlaneManipHandle::None;
+    m_planeManipDragSection = -1;
+    m_planeManipHoverHandle = 0;
+    QToolTip::hideText();
+    setCursor(Qt::ArrowCursor);
+    updatePlaneManipulatorOverlay();
+    m_dirty = true;
+    update();
+}
+
+void ViewportWidget::updatePlaneManipulatorOverlay() {
+    ::Renderer* scene = m_settings ? m_settings->backend() : nullptr;
+    if (!scene) return;
+    if (m_planeManipDragging && (!planeManipulatorActiveAndReady() || !planeManipDragSectionValid())) {
+        cancelPlaneManipDrag(true);
+        return;
+    }
+    if (!planeManipulatorActiveAndReady()) {
+        scene->setPlaneManipulatorState(false, -1, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f), 0, 0);
+        return;
+    }
+    const int idx = m_planeManipPage->selectedPlaneSectionIndex();
+    if (idx < 0 || idx >= m_settings->planeSectionCount()) {
+        scene->setPlaneManipulatorState(false, -1, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f), 0, 0);
+        return;
+    }
+    const PlaneSection& sec = m_settings->planeSectionAt(idx);
+    glm::vec3 origin = sec.origin;
+    glm::vec3 normal = sec.normal;
+    if (m_planeManipDragging && m_planeManipDragSection == idx) {
+        origin = glm::vec3(m_planeManipCurrentOrigin);
+        normal = glm::vec3(m_planeManipCurrentNormal);
+    }
+    scene->setPlaneManipulatorState(true, idx, origin, normal, m_planeManipHoverHandle,
+                                    m_planeManipDragging ? static_cast<int>(m_planeManipDragHandle) : 0);
+}
+
+void ViewportWidget::updatePlaneManipulatorHover(const QPoint& pos) {
+    if (!planeManipulatorActiveAndReady() || m_planeManipDragging) {
+        if (m_planeManipHoverHandle != 0) {
+            m_planeManipHoverHandle = 0;
+            QToolTip::hideText();
+            updatePlaneManipulatorOverlay();
+            m_dirty = true;
+            update();
+        }
+        return;
+    }
+    ::Renderer* scene = m_settings ? m_settings->backend() : nullptr;
+    if (!scene) return;
+    const float dpr = static_cast<float>(devicePixelRatioF());
+    const int hit = scene->planeManipulatorHitTest(
+        static_cast<int>(pos.x() * dpr), static_cast<int>(pos.y() * dpr));
+    // Colorbar and gizmo hover win the cursor and the label; their hit tests run
+    // first and the manipulator must not steal focus from a bar drawn over it.
+    const bool otherOverlayHover = m_colorbarHover || m_gizmoHoverAxis >= 0;
+    if (hit != m_planeManipHoverHandle) {
+        m_planeManipHoverHandle = hit;
+        updatePlaneManipulatorOverlay();
+        m_dirty = true;
+        update();
+        if (!otherOverlayHover) {
+            if (hit == static_cast<int>(PlaneManipHandle::None)) {
+                QToolTip::hideText();
+            } else {
+                QToolTip::showText(mapToGlobal(pos), QString::fromUtf8(planeManipHandleLabel(hit)),
+                                   this);
+            }
+        }
+    }
+    if (otherOverlayHover) return;
+    if (hit == static_cast<int>(PlaneManipHandle::Slide)) {
+        setCursor(Qt::SizeAllCursor);
+    } else if (hit == static_cast<int>(PlaneManipHandle::TiltU)
+               || hit == static_cast<int>(PlaneManipHandle::TiltV)) {
+        setCursor(Qt::OpenHandCursor);
+    } else {
+        setCursor(Qt::ArrowCursor);
+    }
+}
+
+void ViewportWidget::setPlaneManipulatorTarget(sidebar::PlaneSectionPage* page, bool active) {
+    if (m_planeManipDragging)
+        cancelPlaneManipDrag(true);
+    m_planeManipPage = page;
+    m_planeManipActive = active;
+    if (!planeManipulatorActiveAndReady()) {
+        m_planeManipHoverHandle = 0;
+        QToolTip::hideText();
+    }
+    updatePlaneManipulatorOverlay();
+    m_dirty = true;
+    update();
+}
+
 void ViewportWidget::mousePressEvent(QMouseEvent* event) {
     m_lastMousePos = event->pos();
     m_isMiddleClick = (event->button() == Qt::MiddleButton);
@@ -423,6 +559,71 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event) {
             const float dpr = static_cast<float>(devicePixelRatioF());
             const int dw = static_cast<int>(width() * dpr);
             const int dh = static_cast<int>(height() * dpr);
+            // Plane manipulator hit test first (if active)
+            if (planeManipulatorActiveAndReady()) {
+                const int manipHit = scene->planeManipulatorHitTest(
+                    static_cast<int>(event->pos().x() * dpr),
+                    static_cast<int>(event->pos().y() * dpr));
+                if (manipHit != static_cast<int>(PlaneManipHandle::None)) {
+                    // Begin drag
+                    const int secIdx = m_planeManipPage->selectedPlaneSectionIndex();
+                    if (secIdx < 0 || secIdx >= m_settings->planeSectionCount()) {
+                        event->accept();
+                        return;
+                    }
+                    m_planeManipDragging = true;
+                    m_planeManipDragHandle = static_cast<PlaneManipHandle>(manipHit);
+                    m_planeManipDragSection = secIdx;
+                    const PlaneSection& sec = m_settings->planeSectionAt(m_planeManipDragSection);
+                    m_planeManipStartOrigin = glm::dvec3(sec.origin);
+                    m_planeManipStartNormal = glm::dvec3(sec.normal);
+                    m_planeManipCurrentOrigin = m_planeManipStartOrigin;
+                    m_planeManipCurrentNormal = m_planeManipStartNormal;
+                    m_planeManipDragStartPos = event->pos();
+                    // Compute drag parameters from the same projection the renderer uses.
+                    const RenderRenderState& snap = m_settings->snapshot();
+                    glm::dmat4 viewMat = glm::dmat4(snap.camera.getViewMatrix());
+                    double nearP = 0.1, farP = 100.0;
+                    glm::dmat4 projMat = glm::dmat4(scene->computeProjection(dw, dh, nearP, farP));
+                    glm::dvec4 viewport(0.0, 0.0, static_cast<double>(dw), static_cast<double>(dh));
+                    const auto basis = plane_manipulator::makeBasis(m_planeManipStartNormal);
+                    const glm::dvec3 camPos(snap.camera.position);
+                    const glm::dvec3 center(snap.worldCenterX, snap.worldCenterY, snap.worldCenterZ);
+                    const double distToCenter = glm::length(camPos - center);
+                    m_planeManipHandleScale = std::max(static_cast<double>(snap.worldRadius) * 0.03, distToCenter * 0.12);
+                    const double dist = std::max(glm::length(camPos - m_planeManipStartOrigin), 1e-6);
+                    if (!snap.orthographic) {
+                        const double fov = glm::radians(45.0);
+                        m_planeManipWorldPerPixel = 2.0 * dist * std::tan(fov * 0.5) / static_cast<double>(dh);
+                    } else {
+                        const double orthoRef = scene->orthoRefDistance() > 0.0
+                            ? scene->orthoRefDistance() : std::max(snap.camera.distance, 1e-6);
+                        const double d = snap.camera.distance / orthoRef;
+                        const double effR = std::max(static_cast<double>(snap.worldRadius), 0.01);
+                        m_planeManipWorldPerPixel = (2.0 * effR * d) / static_cast<double>(dh);
+                    }
+                    auto projectDir = [&](const glm::dvec3& dir, glm::dvec2& out) -> bool {
+                        const glm::dvec3 win0 = glm::project(m_planeManipStartOrigin, viewMat, projMat, viewport);
+                        const glm::dvec3 win1 = glm::project(m_planeManipStartOrigin + dir * 0.01, viewMat, projMat, viewport);
+                        if (win0.z < 0.0 || win0.z > 1.0 || win1.z < 0.0 || win1.z > 1.0) return false;
+                        glm::dvec2 s0(win0.x, viewport[1] + viewport[3] - win0.y);
+                        glm::dvec2 s1(win1.x, viewport[1] + viewport[3] - win1.y);
+                        glm::dvec2 d = s1 - s0;
+                        if (glm::length(d) <= 1e-6) return false;
+                        out = glm::normalize(d);
+                        return true;
+                    };
+                    m_planeManipSlideAxisValid = projectDir(basis.n, m_planeManipSlideAxisScreen);
+                    glm::dvec3 tangentDir = (m_planeManipDragHandle == PlaneManipHandle::TiltU) ? basis.u : basis.v;
+                    m_planeManipTiltTangentValid = projectDir(tangentDir, m_planeManipTiltTangentScreen);
+                    m_planeManipHoverHandle = manipHit;
+                    updatePlaneManipulatorOverlay();
+                    QToolTip::hideText();
+                    setCursor(Qt::ClosedHandCursor);
+                    event->accept();
+                    return;
+                }
+            }
             m_colorbarBars = scene->colorbarBars();
             int hitIdx = scene->colorbarIndexAt(static_cast<int>(event->pos().x() * dpr),
                                                  static_cast<int>(event->pos().y() * dpr),
@@ -457,10 +658,60 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
+    if (m_planeManipDragging && m_settings && m_planeManipPage) {
+        if (!planeManipulatorActiveAndReady() || !planeManipDragSectionValid()) {
+            cancelPlaneManipDrag(true);
+            event->accept();
+            return;
+        }
+        const float dpr = static_cast<float>(devicePixelRatioF());
+        const QPoint delta = event->pos() - m_planeManipDragStartPos;
+        const double dx = static_cast<double>(delta.x()) * dpr;
+        const double dy = static_cast<double>(delta.y()) * dpr;
+        PlaneManipState startState;
+        startState.origin = m_planeManipStartOrigin;
+        startState.normal = m_planeManipStartNormal;
+        startState.handleScale = m_planeManipHandleScale;
+
+        if (m_planeManipDragHandle == PlaneManipHandle::Slide) {
+            const double along = m_planeManipSlideAxisValid
+                ? (dx * m_planeManipSlideAxisScreen.x + dy * m_planeManipSlideAxisScreen.y) : 0.0;
+            m_planeManipCurrentOrigin = plane_manipulator::applySlide(startState, along, m_planeManipWorldPerPixel);
+            m_planeManipCurrentNormal = m_planeManipStartNormal;
+        } else if (m_planeManipDragHandle == PlaneManipHandle::TiltU ||
+                   m_planeManipDragHandle == PlaneManipHandle::TiltV) {
+            const double along = m_planeManipTiltTangentValid
+                ? (dx * m_planeManipTiltTangentScreen.x + dy * m_planeManipTiltTangentScreen.y) : 0.0;
+            const double radius = std::max(m_planeManipHandleScale * plane_manipulator::kRingRadius, 1e-6);
+            const double radians = along * m_planeManipWorldPerPixel / radius;
+            m_planeManipCurrentNormal = plane_manipulator::applyTilt(startState, m_planeManipDragHandle, radians);
+            m_planeManipCurrentOrigin = m_planeManipStartOrigin;
+        }
+
+        // Update page draft live (no commit)
+        m_planeManipPage->setManipulatorDraftOriginNormal(
+            m_planeManipDragSection, glm::vec3(m_planeManipCurrentOrigin), glm::vec3(m_planeManipCurrentNormal));
+
+        // Proxy update
+        ::Renderer* scene = m_settings->backend();
+        if (scene) {
+            scene->setPlaneManipulatorState(true, m_planeManipDragSection,
+                                            glm::vec3(m_planeManipCurrentOrigin),
+                                            glm::vec3(m_planeManipCurrentNormal),
+                                            static_cast<int>(m_planeManipDragHandle),
+                                            static_cast<int>(m_planeManipDragHandle));
+        }
+        m_dirty = true;
+        update();
+        event->accept();
+        return;
+    }
+
     if (event->buttons() == Qt::NoButton) {
         m_lastMousePos = event->pos();
         updateColorbarHitState();
         updateGizmoHover(event->pos());
+        updatePlaneManipulatorHover(event->pos());
         event->accept();
         return;
     }
@@ -506,6 +757,35 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
 void ViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
     if (m_draggingColorbar) {
         endColorbarDrag();
+        event->accept();
+        return;
+    }
+    if (m_planeManipDragging) {
+        if (!planeManipulatorActiveAndReady() || !planeManipDragSectionValid()) {
+            cancelPlaneManipDrag(true);
+            event->accept();
+            return;
+        }
+        // Normalize and commit on release (A/R1: re-cut on mouse release)
+        if (m_planeManipPage && m_planeManipDragSection >= 0
+            && m_planeManipDragSection < m_settings->planeSectionCount()) {
+            glm::dvec3 n = m_planeManipCurrentNormal;
+            const double len = glm::length(n);
+            if (len > 1e-8) n /= len;
+            else n = m_planeManipStartNormal;
+            m_planeManipCurrentNormal = n;
+            m_planeManipPage->setManipulatorDraftOriginNormal(
+                m_planeManipDragSection, glm::vec3(m_planeManipCurrentOrigin), glm::vec3(n));
+            m_planeManipPage->commitManipulatorDraft(m_planeManipDragSection);
+        }
+        m_planeManipDragging = false;
+        m_planeManipDragHandle = PlaneManipHandle::None;
+        m_planeManipDragSection = -1;
+        m_planeManipHoverHandle = 0;
+        updatePlaneManipulatorOverlay();
+        updatePlaneManipulatorHover(event->pos());
+        m_dirty = true;
+        update();
         event->accept();
         return;
     }
@@ -811,6 +1091,17 @@ void ViewportWidget::leaveEvent(QEvent* event) {
         }
         setCursor(Qt::ArrowCursor);
         QToolTip::hideText();
+        m_dirty = true;
+        update();
+    }
+    if (m_planeManipHoverHandle != 0) {
+        m_planeManipHoverHandle = 0;
+        QToolTip::hideText();
+        if (m_settings) {
+            if (::Renderer* scene = m_settings->backend()) updatePlaneManipulatorOverlay();
+        }
+        if (!m_planeManipDragging) setCursor(Qt::ArrowCursor);
+        m_dirty = true;
         update();
     }
     QOpenGLWidget::leaveEvent(event);

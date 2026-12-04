@@ -413,9 +413,9 @@ static const NavSection navSections[] = {
     { "Volume",          NavCapability::VolumeData,
       QT_TRANSLATE_NOOP("MainWindow", "Volume rendering needs a 3D grid with a scalar field. "
                                       "Load a .vtu, .vts or .vti volume dataset.") },
-    { "Slice Plane",     NavCapability::VolumeData,
-      QT_TRANSLATE_NOOP("MainWindow", "Slice planes need a 3D grid with a scalar field to "
-                                      "texture. Load a .vtu, .vts or .vti volume dataset.") },
+    { "Plane Section",   NavCapability::VolumeData,
+      QT_TRANSLATE_NOOP("MainWindow", "Plane sections need a 3D volume mesh with a scalar field. "
+                                      "Load a CFD case or a .vtu with 3D cells.") },
     { "Isosurface",      NavCapability::IsosurfaceData,
       QT_TRANSLATE_NOOP("MainWindow", "Isosurface extraction needs a 3D grid with a scalar "
                                       "field to contour. Load a .vtu, .vts or .vti "
@@ -526,7 +526,7 @@ void MainWindow::setupSidebar() {
         return slPage;
     });
     registerSectionFactory(8, [this]() -> sidebar::SidebarPage* { return new sidebar::VolumePage(m_settings); });
-    registerSectionFactory(9, [this]() -> sidebar::SidebarPage* { return new sidebar::SlicePlanePage(m_settings); });
+    registerSectionFactory(9, [this]() -> sidebar::SidebarPage* { return new sidebar::PlaneSectionPage(m_settings); });
     registerSectionFactory(10, [this]() -> sidebar::SidebarPage* { return new sidebar::IsosurfacePage(m_settings); });
     registerSectionFactory(11, [this]() -> sidebar::SidebarPage* { return new sidebar::PostProcPage(m_settings); });
     registerSectionFactory(12, [this]() -> sidebar::SidebarPage* {
@@ -563,7 +563,7 @@ void MainWindow::setupSidebar() {
             ts << "navWidth=" << m_navWidth << " sidebarWidth=" << kSidebarWidth
                << " usableContent=" << (kSidebarWidth - 20) << "\n";
             const char* names[] = {"MeshInfo","Lighting","Clipping","ViewDisplay","Scalar",
-                                   "Probe","Vectors","Streamlines","Volume","SlicePlane",
+                                   "Probe","Vectors","Streamlines","Volume","PlaneSection",
                                    "Isosurface","PostProc","Screenshot","Animation","Plots","CFD"};
             for (int i = 0; i < m_sectionStack->count(); ++i) {
                 QWidget* page = m_sectionStack->widget(i);
@@ -671,6 +671,7 @@ void MainWindow::ensureSectionPage(int section) {
     m_sectionBuilt[section] = 1; // mark first: factory may re-enter navigation
     auto* page = m_sectionFactories[section]();
     if (!page) return;
+    if (section == 9) m_planeSectionPage = static_cast<sidebar::PlaneSectionPage*>(page);
     if (section == 15) m_cfdPage = static_cast<sidebar::CfdCasePage*>(page);
     QWidget* wrapper = m_sectionStack->widget(section);
     if (auto* lay = qobject_cast<QVBoxLayout*>(wrapper->layout())) {
@@ -868,6 +869,8 @@ void MainWindow::setSidebarSection(int section) {
     }
     m_settings->setSidebarWidth(m_sidebarExpanded ? m_navWidth + kSidebarWidth : m_navWidth);
     m_sidebarDock->setFixedWidth(m_sidebarExpanded ? m_navWidth + kSidebarWidth : m_navWidth);
+    if (m_viewport)
+        m_viewport->setPlaneManipulatorTarget(m_planeSectionPage, m_sidebarExpanded && m_activeSection == 9);
 }
 
 
@@ -1518,6 +1521,7 @@ void MainWindow::recreateViewport() {
 
     m_viewport = new ViewportWidget(m_settings->getMsaaSamples(), m_viewportContainer);
     m_viewport->setSettings(m_settings);
+    m_viewport->setPlaneManipulatorTarget(m_planeSectionPage, m_sidebarExpanded && m_activeSection == 9);
     if (layout) {
         if (oldIndex >= 0) {
             layout->removeWidget(old);

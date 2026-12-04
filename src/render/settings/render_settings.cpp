@@ -1,4 +1,5 @@
 #include "render/settings/render_settings.h"
+#include "core/plane_section.h"
 #include "render/foundation/render_config.h"
 #include "render/settings/AnimationExporter.h"
 #include "core/Colormaps.h"
@@ -22,7 +23,8 @@
 RenderSettings::RenderSettings(QObject* parent)
     : QObject(parent)
     , m_isoController(m_renderer, this)
-    , m_derivedVolumeController(m_renderer, this) {
+    , m_derivedVolumeController(m_renderer, this)
+    , m_sectionController(m_renderer, this) {
     loadRecentFromSettings();
 
     m_animationExporter = new AnimationExporter(this);
@@ -96,6 +98,27 @@ RenderSettings::RenderSettings(QObject* parent)
                 emit viewChanged(ChangeFlag::Display);
             });
 
+    // Plane sections: the cut lands asynchronously, so repaint when it does and
+    // adopt its exact scalar range for the per-axis colourbar.
+    connect(&m_sectionController, &PlaneSectionController::displayDirty,
+            this, [this]() {
+                markStateDirty();
+                emit viewChanged(ChangeFlag::Display);
+            });
+    connect(&m_sectionController, &PlaneSectionController::rangeChanged,
+            this, [this](int axis, float lo, float hi) {
+                // axis is the section's position in slicePlanes (index-only
+                // identity); guard against the section count, not the legacy 3.
+                // Guard both slicePlanes and the index-aligned scalar-range
+                // vectors so a future change that breaks their alignment
+                // cannot write out of bounds.
+                if (axis < 0 || axis >= static_cast<int>(m_state.slicePlanes.size())
+                    || axis >= static_cast<int>(m_state.sliceScalarMin.size())
+                    || axis >= static_cast<int>(m_state.sliceScalarMax.size())) return;
+                m_state.sliceScalarMin[axis] = lo;
+                m_state.sliceScalarMax[axis] = hi;
+            });
+
     connect(&m_postWatcher, &QFutureWatcher<PostFieldsAsyncResult>::finished,
             this, &RenderSettings::onPostFieldsReady);
 }
@@ -103,6 +126,12 @@ RenderSettings::RenderSettings(QObject* parent)
 RenderSettings::~RenderSettings() = default;
 
 void RenderSettings::publishRenderState(::Renderer* scene) {
+    migrateLegacySlicePlanesIfNeeded();
+    // Section cuts depend on the mesh, the computed snapshot and the per-axis
+    // parameters, so diffing them here catches every path that can change one
+    // (mesh load, animation frame, post-field snapshot, slider). The diff is a
+    // handful of comparisons when nothing moved.
+    m_sectionController.sync(m_state, m_meshData.loadedMesh);
     if (!m_stateDirty && !m_store.isDirty()) return;
     m_store.state() = m_state;
     // The P0→P1 overlay draws only while the Plots viewport is open AND the
@@ -378,6 +407,20 @@ const std::vector<RenderSettings::StateEntry>& RenderSettings::persistenceTable(
         add("slicePlanePosX",        [](const RenderSettings& r) { return QVariant(r.m_state.slicePlanePos[0]); },              [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlanePos[0] = v.toFloat(); });
         add("slicePlanePosY",        [](const RenderSettings& r) { return QVariant(r.m_state.slicePlanePos[1]); },              [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlanePos[1] = v.toFloat(); });
         add("slicePlanePosZ",        [](const RenderSettings& r) { return QVariant(r.m_state.slicePlanePos[2]); },              [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlanePos[2] = v.toFloat(); });
+        auto addVec3 = [&](const char* kx, const char* ky, const char* kz, int i, bool origin) {
+            add(kx, [i,origin](const RenderSettings& r){ const auto& v = origin ? r.m_state.slicePlaneOrigin[i] : r.m_state.slicePlaneNormal[i]; return QVariant(v.x); },
+                [i,origin](RenderSettings& r, const QVariant& v){ auto& vec = origin ? r.m_state.slicePlaneOrigin[i] : r.m_state.slicePlaneNormal[i]; vec.x = v.toFloat(); });
+            add(ky, [i,origin](const RenderSettings& r){ const auto& v = origin ? r.m_state.slicePlaneOrigin[i] : r.m_state.slicePlaneNormal[i]; return QVariant(v.y); },
+                [i,origin](RenderSettings& r, const QVariant& v){ auto& vec = origin ? r.m_state.slicePlaneOrigin[i] : r.m_state.slicePlaneNormal[i]; vec.y = v.toFloat(); });
+            add(kz, [i,origin](const RenderSettings& r){ const auto& v = origin ? r.m_state.slicePlaneOrigin[i] : r.m_state.slicePlaneNormal[i]; return QVariant(v.z); },
+                [i,origin](RenderSettings& r, const QVariant& v){ auto& vec = origin ? r.m_state.slicePlaneOrigin[i] : r.m_state.slicePlaneNormal[i]; vec.z = v.toFloat(); });
+        };
+        addVec3("slicePlaneOrigin0X","slicePlaneOrigin0Y","slicePlaneOrigin0Z",0,true);
+        addVec3("slicePlaneOrigin1X","slicePlaneOrigin1Y","slicePlaneOrigin1Z",1,true);
+        addVec3("slicePlaneOrigin2X","slicePlaneOrigin2Y","slicePlaneOrigin2Z",2,true);
+        addVec3("slicePlaneNormal0X","slicePlaneNormal0Y","slicePlaneNormal0Z",0,false);
+        addVec3("slicePlaneNormal1X","slicePlaneNormal1Y","slicePlaneNormal1Z",1,false);
+        addVec3("slicePlaneNormal2X","slicePlaneNormal2Y","slicePlaneNormal2Z",2,false);
         add("slicePlaneOpacityX",    [](const RenderSettings& r) { return QVariant(r.m_state.slicePlaneOpacity[0]); },          [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlaneOpacity[0] = v.toFloat(); });
         add("slicePlaneOpacityY",    [](const RenderSettings& r) { return QVariant(r.m_state.slicePlaneOpacity[1]); },          [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlaneOpacity[1] = v.toFloat(); });
         add("slicePlaneOpacityZ",    [](const RenderSettings& r) { return QVariant(r.m_state.slicePlaneOpacity[2]); },          [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlaneOpacity[2] = v.toFloat(); });
@@ -503,6 +546,24 @@ void RenderSettings::saveStateToSettings() const {
     s.setValue("textColor", QVariantList{ m_state.textColor[0], m_state.textColor[1], m_state.textColor[2] });
     // Scalar settings, table-driven.
     for (const auto& e : persistenceTable()) s.setValue(e.key, e.get(*this));
+    // Dynamic plane-section list (new model). Legacy per-axis keys above are
+    // still written so old files keep roundtripping; the list is authoritative.
+    s.setValue("planeSectionCount", static_cast<int>(m_state.slicePlanes.size()));
+    for (int i = 0; i < static_cast<int>(m_state.slicePlanes.size()); ++i) {
+        const PlaneSection& p = m_state.slicePlanes[i];
+        const QString base = QString("planeSection/%1").arg(i);
+        s.setValue(base + "/enabled", p.enabled);
+        s.setValue(base + "/preset", p.preset);
+        s.setValue(base + "/originX", p.origin.x);
+        s.setValue(base + "/originY", p.origin.y);
+        s.setValue(base + "/originZ", p.origin.z);
+        s.setValue(base + "/normalX", p.normal.x);
+        s.setValue(base + "/normalY", p.normal.y);
+        s.setValue(base + "/normalZ", p.normal.z);
+        s.setValue(base + "/field", QString::fromStdString(p.field));
+        s.setValue(base + "/opacity", p.opacity);
+        s.setValue(base + "/showColorbar", p.showColorbar);
+    }
     // GUI members with bespoke storage.
     s.setValue("msaaSamples", msaaSamples);
     s.setValue("screenshotResolution", m_screenshotResolution);
@@ -535,8 +596,59 @@ void RenderSettings::restoreStateFromSettings() {
     // Scalar settings, table-driven. Missing keys keep the constructor default,
     // which already matches the historical restore defaults for the slice
     // colormap fields.
+    const bool hasNewPlaneKeys = s.contains("slicePlaneOrigin0X");
     for (const auto& e : persistenceTable())
         if (s.contains(e.key)) e.set(*this, s.value(e.key));
+    m_legacySlicePlanesNeedMigration = s.contains("slicePlanePosX") && !hasNewPlaneKeys;
+    // Dynamic plane-section list: new keys win over the legacy slots. When a
+    // file carries no list keys but has legacy per-axis keys, migrate them
+    // into the vector (one entry per legacy axis, preserving each axis's
+    // enabled state). Once list keys exist they are authoritative.
+    const bool hasListKeys = s.contains("planeSectionCount");
+    if (hasListKeys) {
+        m_state.slicePlanes.clear();
+        int count = s.value("planeSectionCount").toInt();
+        count = std::clamp(count, 0, 4096);
+        for (int i = 0; i < count; ++i) {
+            const QString base = QString("planeSection/%1").arg(i);
+            PlaneSection p;
+            p.enabled = s.value(base + "/enabled", true).toBool();
+            p.preset = s.value(base + "/preset", 0).toInt();
+            p.origin.x = s.value(base + "/originX", 0.0).toFloat();
+            p.origin.y = s.value(base + "/originY", 0.0).toFloat();
+            p.origin.z = s.value(base + "/originZ", 0.0).toFloat();
+            p.normal.x = s.value(base + "/normalX", 1.0).toFloat();
+            p.normal.y = s.value(base + "/normalY", 0.0).toFloat();
+            p.normal.z = s.value(base + "/normalZ", 0.0).toFloat();
+            p.field = s.value(base + "/field", "").toString().toStdString();
+            p.opacity = s.value(base + "/opacity", 0.35).toFloat();
+            p.showColorbar = s.value(base + "/showColorbar", false).toBool();
+            m_state.slicePlanes.push_back(p);
+        }
+        markStateDirty();
+    } else if (s.contains("slicePlanePosX") || s.contains("slicePlanePosY")
+               || s.contains("slicePlanePosZ") || s.contains("slicePlaneEnabledX")
+               || s.contains("slicePlaneEnabledY") || s.contains("slicePlaneEnabledZ")) {
+        // Migrate the legacy per-axis slots into the vector (faithful roundtrip;
+        // disabled axes stay disabled). The table above already populated the
+        // [3] arrays from these same keys.
+        for (int axis = 0; axis < 3; ++axis) {
+            PlaneSection p;
+            p.enabled = m_state.slicePlaneEnabled[axis];
+            p.preset = axis;
+            p.origin = m_state.slicePlaneOrigin[axis];
+            p.normal = m_state.slicePlaneNormal[axis];
+            p.field = m_state.sliceScalarName[axis];
+            p.opacity = m_state.slicePlaneOpacity[axis];
+            p.showColorbar = m_state.slicePlaneShowColorbar[axis];
+            m_state.slicePlanes.push_back(p);
+        }
+        markStateDirty();
+    }
+    // Keep the per-section scalar-range storage aligned with the section list
+    // so rangeChanged() and the draw path can index sliceScalarMin/Max by section.
+    m_state.sliceScalarMin.assign(m_state.slicePlanes.size(), 0.0f);
+    m_state.sliceScalarMax.assign(m_state.slicePlanes.size(), 1.0f);
     // Sync vectorVisMode ↔ showVectors/showLic for legacy settings that stored
     // the two bools directly. New path stores vectorVisMode.
     if (!s.contains("vectorVisMode")) {
@@ -1234,8 +1346,8 @@ void RenderSettings::clearMeshes(bool skipGpu) {
     m_state.filterEnabled = false;
     m_state.volumeFilterMin = 0.0f; m_state.volumeFilterMax = 1.0f;
     m_state.volumeFilterEnabled = false;
-    m_state.sliceScalarMin[0] = m_state.sliceScalarMin[1] = m_state.sliceScalarMin[2] = 0.0f;
-    m_state.sliceScalarMax[0] = m_state.sliceScalarMax[1] = m_state.sliceScalarMax[2] = 1.0f;
+    m_state.sliceScalarMin.assign(m_state.slicePlanes.size(), 0.0f);
+    m_state.sliceScalarMax.assign(m_state.slicePlanes.size(), 1.0f);
     m_state.colorRangeOverrideEnabled = false;
     m_state.colorRangeLo = 0.0f; m_state.colorRangeHi = 1.0f;
     m_state.volumeColorRangeOverrideEnabled = false;
@@ -1274,6 +1386,7 @@ void RenderSettings::clearMeshes(bool skipGpu) {
 
     m_isoController.clear();
     m_derivedVolumeController.clear();
+    m_sectionController.clear();
     markStateDirty();
     m_state.qualityDegenerateTris.reset(); m_state.qualityOpenEdges.reset(); m_state.qualityNonManifoldEdges.reset();
     emit meshLoadStateChanged();
@@ -1621,6 +1734,205 @@ void RenderSettings::setScalarPlacement(int v) {
             m_isoController.setCurrentField(m_state.isosurfaceField);
             m_isoController.recompute();
         }
+    }
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Display);
+}
+
+static bool validSliceNormal(const glm::vec3& n) {
+    return std::isfinite(n.x) && std::isfinite(n.y) && std::isfinite(n.z) && glm::length(n) > 1e-8f;
+}
+
+static glm::vec3 meshBoundsCenter(const RenderMesh* mesh) {
+    if (!mesh) return glm::vec3(0.0f);
+    return glm::vec3(static_cast<float>((mesh->bounds.minX + mesh->bounds.maxX) * 0.5),
+                     static_cast<float>((mesh->bounds.minY + mesh->bounds.maxY) * 0.5),
+                     static_cast<float>((mesh->bounds.minZ + mesh->bounds.maxZ) * 0.5));
+}
+
+void RenderSettings::migrateLegacySlicePlanesIfNeeded() {
+    if (!m_legacySlicePlanesNeedMigration || !m_meshData.loadedMesh) return;
+    const RenderMesh& mesh = *m_meshData.loadedMesh;
+    const glm::vec3 center = meshBoundsCenter(&mesh);
+    for (int axis = 0; axis < 3; ++axis) {
+        glm::vec3 n(axis == 0, axis == 1, axis == 2);
+        m_state.slicePlaneNormal[axis] = n;
+        const double minv = axis==0?mesh.bounds.minX:axis==1?mesh.bounds.minY:mesh.bounds.minZ;
+        const double maxv = axis==0?mesh.bounds.maxX:axis==1?mesh.bounds.maxY:mesh.bounds.maxZ;
+        glm::vec3 o = center;
+        o[axis] = static_cast<float>(minv + static_cast<double>(m_state.slicePlanePos[axis]) * (maxv - minv));
+        m_state.slicePlaneOrigin[axis] = o;
+    }
+    m_legacySlicePlanesNeedMigration = false;
+    markStateDirty();
+}
+
+bool RenderSettings::hasExactSectionData() const {
+    return m_meshData.loadedMesh && plane_section::canExtract(*m_meshData.loadedMesh);
+}
+
+double RenderSettings::meshBoundsDiagonal() const {
+    if (!m_meshData.loadedMesh) return 1.0;
+    const auto& b = m_meshData.loadedMesh->bounds;
+    const double dx = b.maxX - b.minX, dy = b.maxY - b.minY, dz = b.maxZ - b.minZ;
+    const double d = std::sqrt(dx*dx + dy*dy + dz*dz);
+    return d > 1e-12 ? d : 1.0;
+}
+
+QVector3D RenderSettings::getSlicePlaneOrigin(int axis) const {
+    if (axis < 0 || axis > 2) return {};
+    const glm::vec3& o = m_state.slicePlaneOrigin[axis];
+    return QVector3D(o.x, o.y, o.z);
+}
+
+QVector3D RenderSettings::getSlicePlaneNormal(int axis) const {
+    if (axis < 0 || axis > 2) return {};
+    const glm::vec3& n = m_state.slicePlaneNormal[axis];
+    return QVector3D(n.x, n.y, n.z);
+}
+
+void RenderSettings::setSlicePlaneOrigin(int axis, const QVector3D& origin) {
+    if (axis < 0 || axis > 2) return;
+    const glm::vec3 o(origin.x(), origin.y(), origin.z());
+    if (!std::isfinite(o.x) || !std::isfinite(o.y) || !std::isfinite(o.z)) return;
+    if (glm::distance(o, m_state.slicePlaneOrigin[axis]) <= 1e-6f) return;
+    m_state.slicePlaneOrigin[axis] = o;
+    // Keep legacy pos in sync for axis-aligned normals/fallback.
+    const glm::vec3 n = m_state.slicePlaneNormal[axis];
+    if (m_meshData.loadedMesh) {
+        const RenderMesh& mesh = *m_meshData.loadedMesh;
+        const int a = (std::abs(n.x) > 0.9f) ? 0 : (std::abs(n.y) > 0.9f) ? 1 : 2;
+        const double minv = a==0?mesh.bounds.minX:a==1?mesh.bounds.minY:mesh.bounds.minZ;
+        const double maxv = a==0?mesh.bounds.maxX:a==1?mesh.bounds.maxY:mesh.bounds.maxZ;
+        const double extent = maxv - minv;
+        if (extent > 1e-12) m_state.slicePlanePos[axis] = static_cast<float>(std::clamp((o[a] - minv) / extent, 0.0, 1.0));
+    }
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Display);
+}
+
+void RenderSettings::setSlicePlaneNormal(int axis, const QVector3D& normal) {
+    if (axis < 0 || axis > 2) return;
+    glm::vec3 n(normal.x(), normal.y(), normal.z());
+    if (!validSliceNormal(n)) return;
+    n = glm::normalize(n);
+    if (glm::distance(n, m_state.slicePlaneNormal[axis]) <= 1e-6f) return;
+    m_state.slicePlaneNormal[axis] = n;
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Display);
+}
+
+void RenderSettings::setSlicePlanePreset(int axis, int preset) {
+    if (axis < 0 || axis > 2) return;
+    if (preset < 0 || preset > 2) return; // 3=Custom is no-op
+    glm::vec3 n(0.0f); n[preset] = 1.0f;
+    glm::vec3 o = meshBoundsCenter(m_meshData.loadedMesh.get());
+    if (m_meshData.loadedMesh) {
+        const RenderMesh& mesh = *m_meshData.loadedMesh;
+        const double minv = preset==0?mesh.bounds.minX:preset==1?mesh.bounds.minY:mesh.bounds.minZ;
+        const double maxv = preset==0?mesh.bounds.maxX:preset==1?mesh.bounds.maxY:mesh.bounds.maxZ;
+        o[preset] = static_cast<float>((minv + maxv) * 0.5);
+        m_state.slicePlanePos[axis] = 0.5f;
+    }
+    m_state.slicePlaneNormal[axis] = n;
+    m_state.slicePlaneOrigin[axis] = o;
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Display);
+}
+
+int RenderSettings::getSlicePlanePreset(int axis) const {
+    if (axis < 0 || axis > 2) return 3;
+    const glm::vec3& n = m_state.slicePlaneNormal[axis];
+    if (glm::distance(n, glm::vec3(1,0,0)) < 1e-4f) return 0;
+    if (glm::distance(n, glm::vec3(0,1,0)) < 1e-4f) return 1;
+    if (glm::distance(n, glm::vec3(0,0,1)) < 1e-4f) return 2;
+    return 3;
+}
+
+const PlaneSection& RenderSettings::planeSectionAt(int i) const {
+    Q_ASSERT(i >= 0 && i < m_state.slicePlanes.size());
+    // Index-based identity; the caller must supply a valid index
+    // (0 <= i < planeSectionCount()).
+    return m_state.slicePlanes[i];
+}
+
+int RenderSettings::addPlaneSection(const PlaneSection& s) {
+    m_state.slicePlanes.push_back(s);
+    m_state.sliceScalarMin.push_back(0.0f);
+    m_state.sliceScalarMax.push_back(1.0f);
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Slicing);
+    return static_cast<int>(m_state.slicePlanes.size()) - 1;
+}
+
+void RenderSettings::removePlaneSection(int i) {
+    if (i < 0 || i >= static_cast<int>(m_state.slicePlanes.size())) return;
+    m_state.slicePlanes.erase(m_state.slicePlanes.begin() + i);
+    m_state.sliceScalarMin.erase(m_state.sliceScalarMin.begin() + i);
+    m_state.sliceScalarMax.erase(m_state.sliceScalarMax.begin() + i);
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Slicing);
+}
+
+void RenderSettings::setPlaneSectionEnabled(int i, bool on) {
+    if (i < 0 || i >= static_cast<int>(m_state.slicePlanes.size())) return;
+    if (m_state.slicePlanes[i].enabled == on) return;
+    m_state.slicePlanes[i].enabled = on;
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Slicing);
+}
+
+void RenderSettings::updatePlaneSection(int i, const PlaneSection& s) {
+    if (i < 0 || i >= static_cast<int>(m_state.slicePlanes.size())) return;
+    PlaneSection& cur = m_state.slicePlanes[i];
+    if (cur.enabled == s.enabled && cur.preset == s.preset && cur.field == s.field
+        && cur.opacity == s.opacity && cur.showColorbar == s.showColorbar
+        && glm::all(glm::equal(cur.origin, s.origin))
+        && glm::all(glm::equal(cur.normal, s.normal)))
+        return;
+    cur = s;
+    markStateDirty();
+    emit viewChanged(ChangeFlag::Slicing);
+}
+
+void RenderSettings::setShowPlaneSections(bool v) {
+    if (m_state.showPlaneSections != v) {
+        m_state.showPlaneSections = v;
+        markStateDirty();
+        emit viewChanged(ChangeFlag::Display);
+    }
+}
+
+// -----------------------------------------------------------------------------
+void RenderSettings::nudgeSlicePlaneAlongNormal(int axis, double delta) {
+    if (axis < 0 || axis > 2 || !std::isfinite(delta)) return;
+    const glm::vec3 n = m_state.slicePlaneNormal[axis];
+    if (!validSliceNormal(n)) return;
+    setSlicePlaneOrigin(axis, QVector3D(m_state.slicePlaneOrigin[axis].x + n.x * static_cast<float>(delta),
+                                        m_state.slicePlaneOrigin[axis].y + n.y * static_cast<float>(delta),
+                                        m_state.slicePlaneOrigin[axis].z + n.z * static_cast<float>(delta)));
+}
+
+void RenderSettings::setSlicePlanePosX(double v) { setSlicePlanePos(0, v); }
+void RenderSettings::setSlicePlanePosY(double v) { setSlicePlanePos(1, v); }
+void RenderSettings::setSlicePlanePosZ(double v) { setSlicePlanePos(2, v); }
+
+void RenderSettings::setSlicePlanePos(int axis, double v) {
+    if (axis < 0 || axis > 2 || !std::isfinite(v)) return;
+    const float pos = static_cast<float>(std::clamp(v, 0.0, 1.0));
+    m_state.slicePlanePos[axis] = pos;
+    if (m_meshData.loadedMesh) {
+        const RenderMesh& mesh = *m_meshData.loadedMesh;
+        glm::vec3 n = m_state.slicePlaneNormal[axis];
+        if (!validSliceNormal(n)) n = glm::vec3(axis == 0, axis == 1, axis == 2);
+        n = glm::normalize(n);
+        const glm::vec3 center = meshBoundsCenter(&mesh);
+        // Project bounds extents onto normal to get a sensible travel range.
+        const glm::vec3 halfExt(static_cast<float>((mesh.bounds.maxX - mesh.bounds.minX) * 0.5),
+                                static_cast<float>((mesh.bounds.maxY - mesh.bounds.minY) * 0.5),
+                                static_cast<float>((mesh.bounds.maxZ - mesh.bounds.minZ) * 0.5));
+        const float r = std::abs(n.x) * halfExt.x + std::abs(n.y) * halfExt.y + std::abs(n.z) * halfExt.z;
+        m_state.slicePlaneOrigin[axis] = center + n * ((pos - 0.5f) * 2.0f * r);
     }
     markStateDirty();
     emit viewChanged(ChangeFlag::Display);
