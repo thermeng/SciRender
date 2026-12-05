@@ -27,7 +27,6 @@ class QColorDialog;
 #include "render/settings/render_settings.h"
 #include "ui/pages/lighting_page.h"
 #include "ui/pages/clipping_page.h"
-#include "ui/pages/view_display_page.h"
 #include "ui/pages/scalar_page.h"
 #include "ui/pages/vectors_page.h"
 #include "ui/pages/streamlines_page.h"

@@ -351,6 +351,13 @@
     </layout>
    </item>
    <item>
+    <widget class="QCheckBox" name="defectsCb">
+     <property name="text">
+      <string>Show defects overlay</string>
+     </property>
+    </widget>
+   </item>
+   <item>
     <widget class="QLabel" name="bboxHeader">
      <property name="text">
       <string>Bounding Box</string>

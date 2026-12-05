@@ -42,8 +42,8 @@ VolumePage::VolumePage(RenderSettings* settings, QWidget* parent)
     // hidden. Say so instead of leaving the user to guess why nothing appears.
     {
         auto* hint = new QLabel(tr("The outer surface hides an interior volume. "
-                                   "Lower Surface Opacity or turn Surface off in "
-                                   "View & Display to see inside."));
+                                   "Lower Surface Opacity or hide the Surface from the "
+                                   "Surface toolbar panel to see inside."));
         hint->setObjectName("volumeOcclusionHintLabel");
         hint->setWordWrap(true);
         if (auto* root = qobject_cast<QVBoxLayout*>(content->layout()))

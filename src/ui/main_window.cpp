@@ -302,6 +302,47 @@ void MainWindow::setupMenus() {
     viewMenu->addActions(shadingGroup->actions());
     viewMenu->addSeparator();
 
+    auto* fpsAction = viewMenu->addAction("FPS HUD");
+    fpsAction->setCheckable(true);
+    fpsAction->setChecked(m_settings->getShowFps());
+    connect(fpsAction, &QAction::toggled, m_settings, &RenderSettings::setShowFps);
+
+    auto* gizmoMenu = viewMenu->addMenu("&Gizmo");
+    auto* gizmoShow = gizmoMenu->addAction("Show Gizmo");
+    gizmoShow->setCheckable(true);
+    gizmoShow->setChecked(m_settings->isGizmoVisible());
+    connect(gizmoShow, &QAction::toggled, m_settings, &RenderSettings::setGizmoVisible);
+
+    auto* gizmoNeg = gizmoMenu->addAction("Show Negative Axes");
+    gizmoNeg->setCheckable(true);
+    gizmoNeg->setChecked(m_settings->getGizmoShowNegative());
+    connect(gizmoNeg, &QAction::toggled, m_settings, &RenderSettings::setGizmoShowNegative);
+
+    auto* gizmoSizeMenu = gizmoMenu->addMenu("Size");
+    auto* gizmoSizeGroup = new QActionGroup(this);
+    gizmoSizeGroup->setExclusive(true);
+    const char* gizmoSizeNames[] = {"Small", "Medium", "Large"};
+    for (int i = 0; i < 3; ++i) {
+        auto* a = gizmoSizeGroup->addAction(gizmoSizeNames[i]);
+        a->setCheckable(true);
+        a->setChecked(m_settings->getGizmoSizeChoice() == i);
+        connect(a, &QAction::triggered, m_settings, [this, i]() { m_settings->setGizmoSizeChoice(i); });
+        gizmoSizeMenu->addAction(a);
+    }
+
+    auto* gizmoCornerMenu = gizmoMenu->addMenu("Corner");
+    auto* gizmoCornerGroup = new QActionGroup(this);
+    gizmoCornerGroup->setExclusive(true);
+    const char* gizmoCornerNames[] = {"Bottom Left", "Bottom Right", "Top Left", "Top Right"};
+    for (int i = 0; i < 4; ++i) {
+        auto* a = gizmoCornerGroup->addAction(gizmoCornerNames[i]);
+        a->setCheckable(true);
+        a->setChecked(m_settings->getGizmoCorner() == i);
+        connect(a, &QAction::triggered, m_settings, [this, i]() { m_settings->setGizmoCorner(i); });
+        gizmoCornerMenu->addAction(a);
+    }
+
+    viewMenu->addSeparator();
     viewMenu->addAction("&Reset Camera", m_settings, &RenderSettings::resetCamera);
 
     auto addColorAction = [this, viewMenu](const QString& label, QColorDialog** dlg,
@@ -399,7 +440,6 @@ static const NavSection navSections[] = {
     { "Mesh Info",       NavCapability::Always,        nullptr },
     { "Lighting",        NavCapability::Always,        nullptr },
     { "Clipping",        NavCapability::Always,        nullptr },
-    { "View & Display",  NavCapability::Always,        nullptr },
     { "Scalar",          NavCapability::ScalarData,
       QT_TRANSLATE_NOOP("MainWindow", "Coloring by scalar needs a scalar field. "
                                       "Load a mesh with point or cell scalars.") },
@@ -510,31 +550,30 @@ void MainWindow::setupSidebar() {
     m_sectionBuilt.assign(kNavSectionCount, 0);
 
     // Lazy pages: factories run on first navigation instead of building
-    // all 15 widget trees at launch (~30 MB saved; see ensureSectionPage).
+    // all section widget trees at launch (~30 MB saved; see ensureSectionPage).
     registerSectionFactory(0, [this]() -> sidebar::SidebarPage* { return new sidebar::MeshInfoPage(m_settings); });
     registerSectionFactory(1, [this]() -> sidebar::SidebarPage* { return new sidebar::LightingPage(m_settings); });
     registerSectionFactory(2, [this]() -> sidebar::SidebarPage* { return new sidebar::ClippingPage(m_settings); });
-    registerSectionFactory(3, [this]() -> sidebar::SidebarPage* { return new sidebar::ViewDisplayPage(m_settings); });
-    registerSectionFactory(4, [this]() -> sidebar::SidebarPage* { return new sidebar::ScalarPage(m_settings); });
-    registerSectionFactory(5, [this]() -> sidebar::SidebarPage* { return new sidebar::ProbePage(m_settings); });
-    registerSectionFactory(6, [this]() -> sidebar::SidebarPage* { return new sidebar::VectorsPage(m_settings); });
-    registerSectionFactory(7, [this]() -> sidebar::SidebarPage* {
+    registerSectionFactory(3, [this]() -> sidebar::SidebarPage* { return new sidebar::ScalarPage(m_settings); });
+    registerSectionFactory(4, [this]() -> sidebar::SidebarPage* { return new sidebar::ProbePage(m_settings); });
+    registerSectionFactory(5, [this]() -> sidebar::SidebarPage* { return new sidebar::VectorsPage(m_settings); });
+    registerSectionFactory(6, [this]() -> sidebar::SidebarPage* {
         auto* slPage = new sidebar::StreamlinesPage(m_settings);
         // The page marks the backend dirty itself; MainWindow only wakes the viewport.
         connect(slPage, &sidebar::StreamlinesPage::viewportUpdateRequested,
                 this, [this] { if (m_viewport) m_viewport->update(); });
         return slPage;
     });
-    registerSectionFactory(8, [this]() -> sidebar::SidebarPage* { return new sidebar::VolumePage(m_settings); });
-    registerSectionFactory(9, [this]() -> sidebar::SidebarPage* { return new sidebar::PlaneSectionPage(m_settings); });
-    registerSectionFactory(10, [this]() -> sidebar::SidebarPage* { return new sidebar::IsosurfacePage(m_settings); });
-    registerSectionFactory(11, [this]() -> sidebar::SidebarPage* { return new sidebar::PostProcPage(m_settings); });
-    registerSectionFactory(12, [this]() -> sidebar::SidebarPage* {
+    registerSectionFactory(7, [this]() -> sidebar::SidebarPage* { return new sidebar::VolumePage(m_settings); });
+    registerSectionFactory(8, [this]() -> sidebar::SidebarPage* { return new sidebar::PlaneSectionPage(m_settings); });
+    registerSectionFactory(9, [this]() -> sidebar::SidebarPage* { return new sidebar::IsosurfacePage(m_settings); });
+    registerSectionFactory(10, [this]() -> sidebar::SidebarPage* { return new sidebar::PostProcPage(m_settings); });
+    registerSectionFactory(11, [this]() -> sidebar::SidebarPage* {
         auto* ssPage = new sidebar::ScreenshotPage(m_settings);
         connect(ssPage, &sidebar::ScreenshotPage::saveRequested, this, &MainWindow::saveScreenshot);
         return ssPage;
     });
-    registerSectionFactory(13, [this]() -> sidebar::SidebarPage* {
+    registerSectionFactory(12, [this]() -> sidebar::SidebarPage* {
         auto* animPage = new sidebar::AnimationPage(m_settings);
         connect(animPage, &sidebar::AnimationPage::exportRequested, this, &MainWindow::exportAnimation);
         return animPage;
@@ -542,7 +581,7 @@ void MainWindow::setupSidebar() {
     // Animation badge re-evaluates on stateChanged regardless of page build state.
     connect(m_settings->anim(), &AnimationController::stateChanged,
             this, &MainWindow::refreshSidebarCapabilityBadges);
-    registerSectionFactory(14, [this]() -> sidebar::SidebarPage* {
+    registerSectionFactory(13, [this]() -> sidebar::SidebarPage* {
         auto* plotsPage = new sidebar::PlotsPage(m_settings, ensurePlotWindow(), m_histogramVisible);
         connect(plotsPage, &sidebar::PlotsPage::viewportToggleRequested, this, &MainWindow::setHistogramVisible);
         if (m_plotDock)
@@ -550,7 +589,7 @@ void MainWindow::setupSidebar() {
                     [plotsPage](bool v) { plotsPage->setViewportVisible(v); });
         return plotsPage;
     });
-    registerSectionFactory(15, [this]() -> sidebar::SidebarPage* { return ensureCfdPage(); });
+    registerSectionFactory(14, [this]() -> sidebar::SidebarPage* { return ensureCfdPage(); });
 
     rightLayout->addWidget(m_sectionStack, 1);
     m_sectionStack->setVisible(false);
@@ -562,7 +601,7 @@ void MainWindow::setupSidebar() {
             QTextStream ts(&dump);
             ts << "navWidth=" << m_navWidth << " sidebarWidth=" << kSidebarWidth
                << " usableContent=" << (kSidebarWidth - 20) << "\n";
-            const char* names[] = {"MeshInfo","Lighting","Clipping","ViewDisplay","Scalar",
+            const char* names[] = {"MeshInfo","Lighting","Clipping","Scalar",
                                    "Probe","Vectors","Streamlines","Volume","PlaneSection",
                                    "Isosurface","PostProc","Screenshot","Animation","Plots","CFD"};
             for (int i = 0; i < m_sectionStack->count(); ++i) {
@@ -671,9 +710,9 @@ void MainWindow::ensureSectionPage(int section) {
     m_sectionBuilt[section] = 1; // mark first: factory may re-enter navigation
     auto* page = m_sectionFactories[section]();
     if (!page) return;
-    if (section == 9) m_planeSectionPage = static_cast<sidebar::PlaneSectionPage*>(page);
-    if (section == 7) m_streamlinesPage = static_cast<sidebar::StreamlinesPage*>(page);
-    if (section == 15) m_cfdPage = static_cast<sidebar::CfdCasePage*>(page);
+    if (section == 8) m_planeSectionPage = static_cast<sidebar::PlaneSectionPage*>(page);
+    if (section == 6) m_streamlinesPage = static_cast<sidebar::StreamlinesPage*>(page);
+    if (section == 14) m_cfdPage = static_cast<sidebar::CfdCasePage*>(page);
     QWidget* wrapper = m_sectionStack->widget(section);
     if (auto* lay = qobject_cast<QVBoxLayout*>(wrapper->layout())) {
         // Replace the placeholder spacer with the real page.
@@ -696,7 +735,7 @@ PlotWindow* MainWindow::ensurePlotWindow() {
     if (auto* lay = qobject_cast<QVBoxLayout*>(m_histContainer->layout()))
         lay->addWidget(m_plotWindow, 1);
     connect(m_plotWindow, &PlotWindow::requestCloseHistogram, this, [this](){ setHistogramVisible(false); });
-    connect(m_plotWindow, &PlotWindow::requestOpenControls, this, [this](){ setSidebarSection(14); });
+    connect(m_plotWindow, &PlotWindow::requestOpenControls, this, [this](){ setSidebarSection(13); });
     // The CFD page may already exist (opened from the File menu or before the
     // Plots page was ever visited); wire it now and replay any live samples.
     wireCfdMonitor();
@@ -729,7 +768,7 @@ void MainWindow::wireCfdMonitor() {
 
 sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
     if (m_cfdPage) return m_cfdPage;
-    ensureSectionPage(15);
+    ensureSectionPage(14);
     if (!m_cfdPage) {
         // Fallback if section 15 factory was not registered (should not happen).
         m_cfdPage = new sidebar::CfdCasePage(m_settings);
@@ -1279,8 +1318,8 @@ void MainWindow::connectSettings() {
         refreshSidebarCapabilityBadges();
     });
 
-    // Mirror toolbar and View & Display toggles whenever the corresponding
-    // settings change (keyboard shortcuts, toolbar buttons, side-panel checkboxes).
+    // Mirror toolbar toggles whenever the corresponding settings change
+    // (keyboard shortcuts, toolbar buttons, viewport context menu).
     connect(m_settings, &RenderSettings::viewChanged, this, [this](ChangeFlags flags) {
         syncTopToolbar();
     });
@@ -1514,8 +1553,8 @@ void MainWindow::updatePlaneManipulatorTarget() {
     if (!m_viewport) return;
     sidebar::PlaneManipulatorTarget* target = nullptr;
     if (m_sidebarExpanded) {
-        if (m_activeSection == 7) target = m_streamlinesPage;
-        else if (m_activeSection == 9) target = m_planeSectionPage;
+        if (m_activeSection == 6) target = m_streamlinesPage;
+        else if (m_activeSection == 8) target = m_planeSectionPage;
     }
     m_viewport->setPlaneManipulatorTarget(target, target != nullptr);
 }

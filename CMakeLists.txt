@@ -365,7 +365,6 @@ if(SCIRENDER_BUILD_APP)
         src/ui/forms/probe_page.ui
         src/ui/forms/lighting_page.ui
         src/ui/forms/clipping_page.ui
-        src/ui/forms/view_display_page.ui
         src/ui/forms/vectors_page.ui
         src/ui/forms/volume_page.ui
         src/ui/forms/streamlines_page.ui
@@ -384,8 +383,6 @@ if(SCIRENDER_BUILD_APP)
         src/ui/pages/lighting_page.cpp
         src/ui/pages/clipping_page.h
         src/ui/pages/clipping_page.cpp
-        src/ui/pages/view_display_page.h
-        src/ui/pages/view_display_page.cpp
         src/ui/pages/scalar_page.h
         src/ui/pages/scalar_page.cpp
         src/ui/pages/vectors_page.h

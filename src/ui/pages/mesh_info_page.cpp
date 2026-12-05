@@ -1,5 +1,6 @@
 #include "mesh_info_page.h"
 
+#include <QCheckBox>
 #include <QLabel>
 #include <QLayout>
 
@@ -48,6 +49,10 @@ MeshInfoPage::MeshInfoPage(RenderSettings* settings, QWidget* parent)
     addBB("Delta", 0, meshUi.bbDeltaX);
     addBB("Delta", 1, meshUi.bbDeltaY);
     addBB("Delta", 2, meshUi.bbDeltaZ);
+
+    // Quality overlay lives with the quality numbers it explains.
+    meshUi.defectsCb->setChecked(s->getShowQualityOverlay());
+    connect(meshUi.defectsCb, &QCheckBox::toggled, s, &RenderSettings::setShowQualityOverlay);
 
     qobject_cast<QVBoxLayout*>(content->layout())->addStretch();
 
