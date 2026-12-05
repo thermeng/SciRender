@@ -1,6 +1,9 @@
 #include "render/streamlines/integrate/Integration.h"
+#include "core/plane_geometry.h"
+#include "core/plane_manipulator_math.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <random>
 
 namespace streamline {
@@ -19,16 +22,17 @@ validateParameters(IntegrationParameters p, const FieldDomain& domain) {
         return std::nullopt;
     if (p.maxSteps < 1 || p.maxSteps > p.budget.maxStepsPerPath)
         return std::nullopt;
-    if (p.seedCount < 0 || p.seedCount > p.budget.maxSeeds)
+    if (p.seed.count < 0 || p.seed.count > p.budget.maxSeeds)
         return std::nullopt;
-    if (!std::isfinite(p.planePos) || p.planePos < 0.0 || p.planePos > 1.0)
+    if (p.seed.mode == SeedMode::Plane &&
+        !plane_geometry::valid({p.seed.planeOrigin, p.seed.planeNormal}))
         return std::nullopt;
-    if (!std::isfinite(p.jitter) || p.jitter < 0.0 || p.jitter > 1.0)
+    if (!std::isfinite(p.seed.jitter) || p.seed.jitter < 0.0f || p.seed.jitter > 1.0f)
         return std::nullopt;
     if (p.maxPathLength < 0.0f || !std::isfinite(p.maxPathLength))
         return std::nullopt;
-    p.planeCountU = std::clamp(p.planeCountU, 1, 200);
-    p.planeCountV = std::clamp(p.planeCountV, 1, 200);
+    p.seed.planeCountU = std::clamp(p.seed.planeCountU, 1, 200);
+    p.seed.planeCountV = std::clamp(p.seed.planeCountV, 1, 200);
     return p;
 }
 
@@ -52,19 +56,19 @@ std::vector<glm::vec3> generateSeeds(const FieldDomain& domain,
     std::vector<glm::vec3> seeds;
     const auto& b = domain.bounds();
     const float sx = b.max.x - b.min.x, sy = b.max.y - b.min.y, sz = b.max.z - b.min.z;
-    std::mt19937_64 rng(params.rngSeed);
+    std::mt19937_64 rng(params.seed.rngSeed);
     std::uniform_real_distribution<float> jit(-1.0f, 1.0f);
     auto addJitter = [&](glm::vec3& p) {
-        if (params.jitter <= 0.0) return;
-        p.x = std::clamp(p.x + sx * 0.05f * jit(rng) * (float)params.jitter, b.min.x, b.max.x);
-        p.y = std::clamp(p.y + sy * 0.05f * jit(rng) * (float)params.jitter, b.min.y, b.max.y);
-        p.z = std::clamp(p.z + sz * 0.05f * jit(rng) * (float)params.jitter, b.min.z, b.max.z);
+        if (params.seed.jitter <= 0.0f) return;
+        p.x = std::clamp(p.x + sx * 0.05f * jit(rng) * params.seed.jitter, b.min.x, b.max.x);
+        p.y = std::clamp(p.y + sy * 0.05f * jit(rng) * params.seed.jitter, b.min.y, b.max.y);
+        p.z = std::clamp(p.z + sz * 0.05f * jit(rng) * params.seed.jitter, b.min.z, b.max.z);
     };
 
-    switch (params.seedMode) {
+    switch (params.seed.mode) {
     case SeedMode::Surface: {
         const auto& pos = domain.positions();
-        int want = std::min(params.seedCount, (int)pos.size());
+        int want = std::min(params.seed.count, (int)pos.size());
         if (want <= 0) return seeds;
         seeds.reserve(want);
         for (int i = 0; i < want; ++i) {
@@ -73,33 +77,45 @@ std::vector<glm::vec3> generateSeeds(const FieldDomain& domain,
         }
         return seeds;
     }
-    case SeedMode::PlaneXY: case SeedMode::PlaneXZ: case SeedMode::PlaneYZ: {
-        int nU = std::max(1, params.planeCountU), nV = std::max(1, params.planeCountV);
+    case SeedMode::Plane: {
+        int nU = std::max(1, params.seed.planeCountU), nV = std::max(1, params.seed.planeCountV);
         long long total = (long long)nU * nV;
         if (total > params.budget.maxSeeds) total = params.budget.maxSeeds;
         seeds.reserve((size_t)total);
-        float pos = (float)params.planePos;
+
+        // Grid the bbox cross-section on the plane basis, then let the
+        // caller's containment filter trim it to the actual geometry.
+        const plane_manipulator::Basis basis = plane_manipulator::makeBasis(params.seed.planeNormal);
+        float minU = std::numeric_limits<float>::max(), maxU = -minU;
+        float minV = minU, maxV = -minU;
+        for (int c = 0; c < 8; ++c) {
+            const glm::vec3 corner{(c & 1) ? b.max.x : b.min.x,
+                                   (c & 2) ? b.max.y : b.min.y,
+                                   (c & 4) ? b.max.z : b.min.z};
+            const float u = (float)glm::dot(glm::dvec3(corner), basis.u);
+            const float v = (float)glm::dot(glm::dvec3(corner), basis.v);
+            minU = std::min(minU, u); maxU = std::max(maxU, u);
+            minV = std::min(minV, v); maxV = std::max(maxV, v);
+        }
+        const glm::vec3 n = glm::normalize(params.seed.planeNormal);
+        const float planeD = glm::dot(params.seed.planeOrigin, n);
         for (int iv = 0; iv < nV && (int)seeds.size() < total; ++iv)
             for (int iu = 0; iu < nU && (int)seeds.size() < total; ++iu) {
-                float tu = (iu + 0.5f) / nU, tv = (iv + 0.5f) / nV;
-                glm::vec3 p;
-                if (params.seedMode == SeedMode::PlaneXY)
-                    p = {b.min.x + tu*sx, b.min.y + tv*sy, b.min.z + pos*sz};
-                else if (params.seedMode == SeedMode::PlaneXZ)
-                    p = {b.min.x + tu*sx, b.min.y + pos*sy, b.min.z + tv*sz};
-                else
-                    p = {b.min.x + pos*sx, b.min.y + tu*sy, b.min.z + tv*sz};
+                const float tu = (iu + 0.5f) / nU, tv = (iv + 0.5f) / nV;
+                glm::vec3 p = glm::vec3(basis.u) * (minU + tu * (maxU - minU))
+                            + glm::vec3(basis.v) * (minV + tv * (maxV - minV))
+                            + n * planeD;
                 addJitter(p); seeds.push_back(p);
             }
         return seeds;
     }
     case SeedMode::Volume: {
-        if (params.seedCount <= 0) return seeds;
-        int n = std::max(1, (int)std::ceil(std::cbrt((double)params.seedCount)));
+        if (params.seed.count <= 0) return seeds;
+        int n = std::max(1, (int)std::ceil(std::cbrt((double)params.seed.count)));
         // Fill the n^3 lattice in a balanced order: stride through all cells
         // so a non-cubic request still covers every axis (retires slab bias).
         long long totalCells = (long long)n * n * n;
-        int want = std::min(params.seedCount, (int)std::min<long long>(totalCells, params.budget.maxSeeds));
+        int want = std::min(params.seed.count, (int)std::min<long long>(totalCells, params.budget.maxSeeds));
         seeds.reserve(want);
         for (int s = 0; s < want; ++s) {
             long long cell = (long long)s * totalCells / want; // even stride over lattice
@@ -167,7 +183,7 @@ StreamlineData integrateAll(const FieldDomain& domain,
                             const IntegrationParameters& params,
                             const std::atomic<bool>& cancel) {
     StreamlineData data;
-    data.stats.seedsRequested = params.seedCount;
+    data.stats.seedsRequested = params.seed.count;
     auto sampler = makeSampler(domain);
     auto seeds = generateSeeds(domain, params);
     data.stats.seedsProduced = (int)seeds.size();

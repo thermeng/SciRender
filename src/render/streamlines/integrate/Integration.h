@@ -3,6 +3,7 @@
 #include "render/streamlines/data/StreamlineData.h"
 #include "render/streamlines/domain/FieldDomain.h"
 #include "render/streamlines/domain/Sampling.h"
+#include "render/streamlines/SeedParameters.h"
 #include <atomic>
 #include <cstdint>
 #include <optional>
@@ -11,7 +12,6 @@
 namespace streamline {
 
 enum class Direction { Forward, Backward, Both };
-enum class SeedMode   { Volume, Surface, PlaneXY, PlaneXZ, PlaneYZ };
 
 struct Budget {
     int    maxSeeds        = 50'000;
@@ -24,12 +24,7 @@ struct IntegrationParameters {
     int      maxSteps       = 200;
     float    maxPathLength  = 0.0f;   // 0 = unset; always honoured WITH maxSteps
     Direction direction     = Direction::Both;
-    SeedMode  seedMode      = SeedMode::Volume;
-    int       seedCount     = 100;
-    double    planePos      = 0.5;
-    double    jitter        = 0.0;
-    int       planeCountU   = 10, planeCountV = 10;
-    uint64_t  rngSeed       = 0x5eedULL;
+    SeedParameters seed{};
     Budget    budget{};
     // App-side seeds already checked against the actual mesh surface.
     // The flag distinguishes an intentionally empty list from "not supplied".

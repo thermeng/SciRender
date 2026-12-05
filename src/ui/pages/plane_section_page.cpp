@@ -21,31 +21,12 @@
 #include "ui_plane_section_page.h"
 #include "render/settings/render_settings.h"
 #include "ui/panel_helpers.h"
+#include "ui/plane_geometry_fields.h"
 #include "ui/uikit.h"
 
 #include <glm/geometric.hpp>
 
 namespace sidebar {
-namespace {
-
-QString formatTriplet(const glm::vec3& v) {
-    return QString("[%1, %2, %3]").arg(v.x, 0, 'f', 3).arg(v.y, 0, 'f', 3).arg(v.z, 0, 'f', 3);
-}
-
-bool parseTriplet(const QString& text, glm::vec3& out) {
-    QString cleaned = text;
-    cleaned.remove(QRegularExpression(R"([\[\]\s])"));
-    const QStringList parts = cleaned.split(',', Qt::SkipEmptyParts);
-    if (parts.size() != 3) return false;
-    bool okX = false, okY = false, okZ = false;
-    const glm::vec3 parsed(parts[0].toFloat(&okX), parts[1].toFloat(&okY), parts[2].toFloat(&okZ));
-    if (!okX || !okY || !okZ) return false;
-    if (!std::isfinite(parsed.x) || !std::isfinite(parsed.y) || !std::isfinite(parsed.z)) return false;
-    out = parsed;
-    return true;
-}
-
-} // namespace
 
 PlaneSectionPage::PlaneSectionPage(RenderSettings* settings, QWidget* parent)
     : SidebarPage(settings, parent) {
@@ -170,12 +151,10 @@ PlaneSectionPage::PlaneSectionPage(RenderSettings* settings, QWidget* parent)
     connect(m_presetCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int preset) {
         writeDraftFromWidgets();
-        if (preset == 0) m_draft.normal = glm::vec3(1.0f, 0.0f, 0.0f);
-        else if (preset == 1) m_draft.normal = glm::vec3(0.0f, 1.0f, 0.0f);
-        else if (preset == 2) m_draft.normal = glm::vec3(0.0f, 0.0f, 1.0f);
+        if (preset >= 0 && preset <= 2) m_draft.normal = sb::presetNormal(preset);
         {
             QSignalBlocker b(*m_normalEdit);
-            m_normalEdit->setText(formatTriplet(m_draft.normal));
+            m_normalEdit->setText(sb::formatVec3(m_draft.normal));
         }
         m_updateBtn->setEnabled(m_selectedIndex >= 0 && m_dirty && m_inputValid);
         refreshStatus();
@@ -294,8 +273,8 @@ void PlaneSectionPage::writeDraftFromWidgets() {
     if (m_selectedIndex < 0) return;
 
     glm::vec3 o, n;
-    const bool oValid = parseTriplet(m_originEdit->text(), o);
-    const bool nValid = parseTriplet(m_normalEdit->text(), n);
+    const bool oValid = sb::parseVec3(m_originEdit->text(), o);
+    const bool nValid = sb::parseVec3(m_normalEdit->text(), n);
     const bool normalNonZero = nValid && glm::length(n) > 1e-6f;
     m_inputValid = oValid && nValid && normalNonZero;
 
@@ -334,35 +313,40 @@ void PlaneSectionPage::commitUpdate() {
     refreshStatus();
 }
 
-bool PlaneSectionPage::canManipulateSelectedSection() const {
+bool PlaneSectionPage::canManipulate() const {
     auto* s = S();
     if (!s->getShowPlaneSections() || !s->hasVolumeData() || !s->hasExactSectionData()) return false;
     if (m_selectedIndex < 0 || m_selectedIndex >= s->planeSectionCount()) return false;
     return s->planeSectionAt(m_selectedIndex).enabled;
 }
 
-void PlaneSectionPage::setManipulatorDraftOriginNormal(int index, const glm::vec3& origin,
-                                                       const glm::vec3& normal) {
-    if (index != m_selectedIndex || m_selectedIndex < 0) return;
-    const bool normalOk = glm::length(normal) > 1e-6f;
+PlaneGeometry PlaneSectionPage::plane() const {
+    auto* s = S();
+    if (m_selectedIndex < 0 || m_selectedIndex >= s->planeSectionCount()) return {};
+    const PlaneSection& p = s->planeSectionAt(m_selectedIndex);
+    return {p.origin, p.normal};
+}
+
+void PlaneSectionPage::setDraftPlane(const PlaneGeometry& plane) {
+    if (m_selectedIndex < 0) return;
+    const bool normalOk = glm::length(plane.normal) > 1e-6f;
     if (!normalOk) return;
-    m_draft.origin = origin;
-    m_draft.normal = normal;
+    m_draft.origin = plane.origin;
+    m_draft.normal = plane.normal;
     m_draft.preset = 3; // Custom
     m_dirty = true;
     m_inputValid = true;
     {
         QSignalBlocker bo(*m_originEdit), bn(*m_normalEdit), bp(*m_presetCombo);
-        m_originEdit->setText(formatTriplet(origin));
-        m_normalEdit->setText(formatTriplet(normal));
+        m_originEdit->setText(sb::formatVec3(plane.origin));
+        m_normalEdit->setText(sb::formatVec3(plane.normal));
         m_presetCombo->setCurrentIndex(3);
     }
     m_updateBtn->setEnabled(m_selectedIndex >= 0 && m_dirty && m_inputValid);
     refreshStatus();
 }
 
-void PlaneSectionPage::commitManipulatorDraft(int index) {
-    if (index != m_selectedIndex) return;
+void PlaneSectionPage::commitPlane() {
     commitUpdate();
 }
 
@@ -414,8 +398,8 @@ void PlaneSectionPage::refreshDetail() {
     {
         QSignalBlocker bo(*m_originEdit), bn(*m_normalEdit), bp(*m_presetCombo),
             bf(*m_fieldCombo), bop(*m_opacitySlider), bc(*m_colorbarCb);
-        m_originEdit->setText(formatTriplet(p.origin));
-        m_normalEdit->setText(formatTriplet(p.normal));
+        m_originEdit->setText(sb::formatVec3(p.origin));
+        m_normalEdit->setText(sb::formatVec3(p.normal));
         m_presetCombo->setCurrentIndex(p.preset);
         m_fieldCombo->clear();
         m_fieldCombo->addItems(s->getAvailableScalars());

@@ -84,6 +84,7 @@ private:
     void updateStatusBar();
     void syncTopToolbar();
     void recreateViewport();
+    void updatePlaneManipulatorTarget();
     void applyThemeAwareStylesheets();
 
     ::RenderSettings* m_settings = nullptr;
@@ -122,6 +123,7 @@ private:
     QStackedWidget* m_sectionStack = nullptr;
     sidebar::CfdCasePage* m_cfdPage = nullptr;
     sidebar::PlaneSectionPage* m_planeSectionPage = nullptr;
+    sidebar::StreamlinesPage* m_streamlinesPage = nullptr;
     int m_activeSection = -1;
     bool m_sidebarExpanded = false;
     static constexpr int kSidebarWidth = 240;

@@ -546,163 +546,6 @@ bool StreamlineSet::isInsideDomain(const StreamlineSet::StructuredGridInfo& info
     return info.cellActive[ciIdx];
 }
 
-std::vector<glm::vec3> StreamlineSet::generateSeeds(const RenderMesh& mesh, int seedCount, const std::string& mode, double planePos, double jitter, int planeCountU, int planeCountV,
-                                                    const std::vector<glm::vec3>* positionsOverride) {
-    std::vector<glm::vec3> seeds;
-    if (seedCount <= 0) return seeds;
-
-    float minX = static_cast<float>(mesh.bounds.minX);
-    float minY = static_cast<float>(mesh.bounds.minY);
-    float minZ = static_cast<float>(mesh.bounds.minZ);
-    float maxX = static_cast<float>(mesh.bounds.maxX);
-    float maxY = static_cast<float>(mesh.bounds.maxY);
-    float maxZ = static_cast<float>(mesh.bounds.maxZ);
-
-    std::mt19937 rng(static_cast<uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()));
-    std::uniform_real_distribution<float> jitterDist(-1.0f, 1.0f);
-
-    if (mode == "Surface") {
-        int numVerts = positionsOverride ? static_cast<int>(positionsOverride->size())
-                                       : static_cast<int>(mesh.vertices.size() / 3);
-        if (numVerts <= 0) return seeds;
-        int actualCount = std::min(seedCount, numVerts);
-        float stride = static_cast<float>(numVerts) / static_cast<float>(actualCount);
-        for (int i = 0; i < actualCount; ++i) {
-            int idx = static_cast<int>(i * stride);
-            if (idx < 0) idx = 0;
-            if (idx >= numVerts) idx = numVerts - 1;
-            float x, y, z;
-            if (positionsOverride) {
-                x = (*positionsOverride)[idx].x;
-                y = (*positionsOverride)[idx].y;
-                z = (*positionsOverride)[idx].z;
-            } else {
-                x = mesh.vertices[idx * 3 + 0];
-                y = mesh.vertices[idx * 3 + 1];
-                z = mesh.vertices[idx * 3 + 2];
-            }
-            if (jitter > 0.0) {
-                float dx = (maxX - minX) * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                float dy = (maxY - minY) * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                float dz = (maxZ - minZ) * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                x = std::clamp(x + dx, minX, maxX);
-                y = std::clamp(y + dy, minY, maxY);
-                z = std::clamp(z + dz, minZ, maxZ);
-            }
-            seeds.emplace_back(x, y, z);
-        }
-        return seeds;
-    }
-
-    if (mode == "PlaneXY" || mode == "PlaneXZ" || mode == "PlaneYZ") {
-float pos = static_cast<float>(planePos);
-        int nU = std::max(1, planeCountU);
-        int nV = std::max(1, planeCountV);
-        int totalGrid = nU * nV;
-        int actualCount = totalGrid;
-        if (actualCount <= 0) return seeds;
-        float stride = static_cast<float>(totalGrid) / static_cast<float>(actualCount);
-
-        float sx = maxX - minX;
-        float sy = maxY - minY;
-        float sz = maxZ - minZ;
-
-        int count = 0;
-        for (int iv = 0; iv < nV && count < actualCount; ++iv) {
-            for (int iu = 0; iu < nU && count < actualCount; ++iu) {
-                if ((iv * nU + iu) % std::max(1, static_cast<int>(stride)) != 0) continue;
-
-                float tx = (iu + 0.5f) / static_cast<float>(nU);
-                float ty = (iv + 0.5f) / static_cast<float>(nV);
-
-                float x = minX + tx * sx;
-                float y = minY + ty * sy;
-                float z = minZ + pos * sz;
-
-                if (mode == "PlaneXZ") {
-                    y = minY + pos * sy;
-                    z = minZ + ty * sz;
-                } else if (mode == "PlaneYZ") {
-                    x = minX + pos * sx;
-                    y = minY + ty * sy;
-                    z = minZ + tx * sz;
-                }
-
-                if (jitter > 0.0) {
-                    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
-                    if (mode != "PlaneXZ" && mode != "PlaneYZ")
-                        dx = sx * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                    if (mode != "PlaneXY" && mode != "PlaneYZ")
-                        dy = sy * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                    if (mode != "PlaneXY" && mode != "PlaneXZ")
-                        dz = sz * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                    if (dx != 0.0f) x = std::clamp(x + dx, minX, maxX);
-                    if (dy != 0.0f) y = std::clamp(y + dy, minY, maxY);
-                    if (dz != 0.0f) z = std::clamp(z + dz, minZ, maxZ);
-                }
-
-                seeds.emplace_back(x, y, z);
-                ++count;
-            }
-        }
-        return seeds;
-    }
-
-    int n = static_cast<int>(std::ceil(std::cbrt(static_cast<double>(seedCount))));
-    n = std::max(1, n);
-    int totalPts = n * n * n;
-    int actualCount = std::min(seedCount, totalPts);
-    if (actualCount <= 0) return seeds;
-
-    float sx = maxX - minX;
-    float sy = maxY - minY;
-    float sz = maxZ - minZ;
-
-    int nOut = std::min(n, static_cast<int>(std::ceil(std::cbrt(static_cast<double>(actualCount)))));
-    if (nOut < 1) nOut = 1;
-
-    std::vector<int> ixs, iys, izs;
-    for (int i = 0; i < nOut; ++i) {
-        int ix = (nOut == 1) ? (n / 2) : (i * (n - 1)) / (nOut - 1);
-        ixs.push_back(ix);
-        iys.push_back(ix);
-        izs.push_back(ix);
-    }
-    // use same count for each axis
-    iys = ixs;
-    izs = ixs;
-
-    int count = 0;
-    for (int iz : izs) {
-        for (int iy : iys) {
-            for (int ix : ixs) {
-                if (count >= actualCount) break;
-                float tx = (ix + 0.5f) / n;
-                float ty = (iy + 0.5f) / n;
-                float tz = (iz + 0.5f) / n;
-                float x = minX + tx * sx;
-                float y = minY + ty * sy;
-                float z = minZ + tz * sz;
-
-                if (jitter > 0.0) {
-                    float dx = sx * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                    float dy = sy * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                    float dz = sz * 0.05f * jitterDist(rng) * static_cast<float>(jitter);
-                    x = std::clamp(x + dx, minX, maxX);
-                    y = std::clamp(y + dy, minY, maxY);
-                    z = std::clamp(z + dz, minZ, maxZ);
-                }
-
-                seeds.emplace_back(x, y, z);
-                ++count;
-            }
-            if (count >= actualCount) break;
-        }
-        if (count >= actualCount) break;
-    }
-    return seeds;
-}
-
 glm::mat3 StreamlineSet::buildFrame(const glm::vec3& dir) {
     if (glm::length(dir) < 1e-8f) return glm::mat3(1.0f);
     glm::vec3 t = glm::normalize(dir);
@@ -963,9 +806,8 @@ bool pointInMesh(const RenderMesh& mesh, const glm::vec3& p) {
 } // namespace
 
 StreamlineSet::StreamlineResult StreamlineSet::computeStatic(
-        const RenderMesh& mesh, int seedCountParam, float stepSize, int maxSteps,
-        const std::string& fieldName, const std::string& mode, const std::string& direction,
-        double planePos, double jitter, int planeCountU, int planeCountV,
+        const RenderMesh& mesh, const streamline::SeedParameters& seed, float stepSize, int maxSteps,
+        const std::string& fieldName, const std::string& direction,
         bool showArrows, float arrowSpacingFrac, float arrowSize,
         float ribbonWidth, float taperFactor, int style, float maxPathLength,
         const postfields::ComputedSnapshot* snap) {
@@ -1018,14 +860,7 @@ StreamlineSet::StreamlineResult StreamlineSet::computeStatic(
         params.direction = (direction == "Forward") ? streamline::Direction::Forward
                          : (direction == "Backward") ? streamline::Direction::Backward
                          : streamline::Direction::Both;
-        params.seedMode = (mode == "Surface") ? streamline::SeedMode::Surface
-                      : (mode == "PlaneXY") ? streamline::SeedMode::PlaneXY
-                      : (mode == "PlaneXZ") ? streamline::SeedMode::PlaneXZ
-                      : (mode == "PlaneYZ") ? streamline::SeedMode::PlaneYZ
-                      : streamline::SeedMode::Volume;
-        params.seedCount = seedCountParam;
-        params.planePos = planePos; params.jitter = jitter;
-        params.planeCountU = planeCountU; params.planeCountV = planeCountV;
+        params.seed = seed;
         auto validated = streamline::validateParameters(params, domain);
         if (!validated) return result;
         params = *validated;
@@ -1085,15 +920,14 @@ StreamlineSet::StreamlineResult StreamlineSet::computeStatic(
     }
 }
 
-StreamlineSet::StreamlineResult StreamlineSet::compute(const RenderMesh& mesh, int seedCountParam, float stepSize, int maxSteps,
-                                  const std::string& fieldName, const std::string& mode, const std::string& direction,
-                                  double planePos, double jitter, int planeCountU, int planeCountV,
+StreamlineSet::StreamlineResult StreamlineSet::compute(const RenderMesh& mesh, const streamline::SeedParameters& seed, float stepSize, int maxSteps,
+                                  const std::string& fieldName, const std::string& direction,
                                   bool showArrows, float arrowSpacingFrac, float arrowSize,
                                   float ribbonWidth, float taperFactor, int style, float maxPathLength,
                                   const postfields::ComputedSnapshot* snap) {
-    return computeStatic(mesh, seedCountParam, stepSize, maxSteps, fieldName, mode, direction,
-                         planePos, jitter, planeCountU, planeCountV, showArrows, arrowSpacingFrac,
-                         arrowSize, ribbonWidth, taperFactor, style, maxPathLength, snap);
+    return computeStatic(mesh, seed, stepSize, maxSteps, fieldName, direction,
+                         showArrows, arrowSpacingFrac, arrowSize, ribbonWidth, taperFactor,
+                         style, maxPathLength, snap);
 }
 
 void StreamlineSet::uploadGL(StreamlineSet::StreamlineResult&& res, bool showArrows, float arrowSize) {
@@ -1130,14 +964,12 @@ void StreamlineSet::uploadGL(StreamlineSet::StreamlineResult&& res, bool showArr
     }
 }
 
-void StreamlineSet::rebuild(const RenderMesh& mesh, int seedCountParam, float stepSize, int maxSteps,
-                                  const std::string& fieldName, const std::string& mode, const std::string& direction,
-                                  double planePos, double jitter, int planeCountU, int planeCountV,
+void StreamlineSet::rebuild(const RenderMesh& mesh, const streamline::SeedParameters& seed, float stepSize, int maxSteps,
+                                  const std::string& fieldName, const std::string& direction,
                                   bool showArrows, float arrowSpacingFrac, float arrowSize,
                                   float ribbonWidth, float taperFactor, int style, float maxPathLength,
                                   const postfields::ComputedSnapshot* snap) {
-    auto result = compute(mesh, seedCountParam, stepSize, maxSteps, fieldName, mode, direction,
-                          planePos, jitter, planeCountU, planeCountV,
+    auto result = compute(mesh, seed, stepSize, maxSteps, fieldName, direction,
                           showArrows, arrowSpacingFrac, arrowSize, ribbonWidth, taperFactor, style, maxPathLength, snap);
     uploadGL(std::move(result), showArrows, arrowSize);
 }

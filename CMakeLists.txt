@@ -376,6 +376,8 @@ if(SCIRENDER_BUILD_APP)
         src/ui/forms/cfd_case_page.ui
         src/ui/panel_helpers.h
         src/ui/panel_helpers.cpp
+        src/ui/plane_geometry_fields.h
+        src/ui/plane_geometry_fields.cpp
         src/ui/pages/sidebar_page.h
         src/ui/pages/sidebar_page.cpp
         src/ui/pages/lighting_page.h

@@ -21,7 +21,7 @@
 #include "render/overlays/colorbar_overlay.h"
 #include "core/plane_manipulator_model.h"
 
-namespace sidebar { class PlaneSectionPage; }
+namespace sidebar { class PlaneManipulatorTarget; }
 
 class ViewportWidget : public QOpenGLWidget, protected QOpenGLFunctions {
     Q_OBJECT
@@ -39,7 +39,7 @@ public:
     QImage captureFrameImage(int width, int height, int samples, bool transparent);
     void forceRepaint() { m_dirty = true; update(); }
 
-    void setPlaneManipulatorTarget(sidebar::PlaneSectionPage* page, bool active);
+    void setPlaneManipulatorTarget(sidebar::PlaneManipulatorTarget* target, bool active);
     bool isDraggingPlaneManipulator() const { return m_planeManipDragging; }
 
 protected:
@@ -104,13 +104,12 @@ private:
     // Axis-triad hover state (mirrors Renderer's atomic for change detection)
     int m_gizmoHoverAxis = -1;
 
-    // Plane-section viewport manipulator
-    sidebar::PlaneSectionPage* m_planeManipPage = nullptr;
+    // Plane manipulator (shared by Plane Section and Streamline seed plane)
+    sidebar::PlaneManipulatorTarget* m_planeManipTarget = nullptr;
     bool m_planeManipActive = false;
     bool m_planeManipDragging = false;
     int m_planeManipHoverHandle = 0; // PlaneManipHandle as int
     PlaneManipHandle m_planeManipDragHandle = PlaneManipHandle::None;
-    int m_planeManipDragSection = -1;
     glm::dvec3 m_planeManipStartOrigin{0.0};
     glm::dvec3 m_planeManipStartNormal{0.0, 0.0, 1.0};
     glm::dvec3 m_planeManipCurrentOrigin{0.0};
@@ -125,7 +124,7 @@ private:
 
     void updatePlaneManipulatorOverlay();
     bool planeManipulatorActiveAndReady() const;
-    bool planeManipDragSectionValid() const;
+    bool planeManipDragTargetValid() const;
     void cancelPlaneManipDrag(bool restoreDraft = true);
     void updatePlaneManipulatorHover(const QPoint& pos);
 

@@ -13,6 +13,8 @@
 #include <cmath>
 #include <limits>
 
+#include <glm/geometric.hpp>
+
 using namespace streamline;
 
 namespace {
@@ -81,7 +83,7 @@ TEST_CASE("render.streamline_v2.full_domain_tracing") {
     CHECK(p.maxSteps > 8);
     REQUIRE(validateParameters(p, *d).has_value());
 
-    p.seedCount = 1;
+    p.seed.count = 1;
     p.direction = Direction::Both;
     std::atomic<bool> cancel{false};
     auto data = integrateAll(*d, p, cancel);
@@ -98,7 +100,7 @@ TEST_CASE("render.streamline_v2.validate_rejects_bad_params") {
     CHECK(validateParameters(p, *d) == std::nullopt);
     p.stepSize = std::numeric_limits<float>::quiet_NaN();
     CHECK(validateParameters(p, *d) == std::nullopt);
-    p.stepSize = 0.1f; p.seedCount = 999999;
+    p.stepSize = 0.1f; p.seed.count = 999999;
     CHECK(validateParameters(p, *d) == std::nullopt);
 }
 
@@ -107,7 +109,7 @@ TEST_CASE("render.streamline_v2.deterministic_seeds") {
     auto val = uniformField(pos.size(), {1,0,0});
     auto d = FieldDomain::build(pos, val, StructuredDims{2,2,2});
     REQUIRE(d.has_value());
-    IntegrationParameters p; p.seedCount = 27; p.jitter = 1.0; p.rngSeed = 42;
+    IntegrationParameters p; p.seed.count = 27; p.seed.jitter = 1.0; p.seed.rngSeed = 42;
     auto a = generateSeeds(*d, p);
     auto b = generateSeeds(*d, p);
     REQUIRE(a.size() == b.size());
@@ -120,7 +122,7 @@ TEST_CASE("render.streamline_v2.uniform_field_straight_line") {
     auto d = FieldDomain::build(pos, val, StructuredDims{5,5,5});
     REQUIRE(d.has_value());
     IntegrationParameters p;
-    p.stepSize = 0.25f; p.maxSteps = 200; p.seedCount = 8; p.seedMode = SeedMode::Volume;
+    p.stepSize = 0.25f; p.maxSteps = 200; p.seed.count = 8; p.seed.mode = SeedMode::Volume;
     std::atomic<bool> cancel{false};
     auto data = integrateAll(*d, p, cancel);
     REQUIRE(!data.paths.empty());
@@ -136,7 +138,7 @@ TEST_CASE("render.streamline_v2.zero_field_no_paths") {
     auto val = uniformField(pos.size(), {0,0,0});
     auto d = FieldDomain::build(pos, val, StructuredDims{3,3,3});
     REQUIRE(d.has_value());
-    IntegrationParameters p; p.seedCount = 27;
+    IntegrationParameters p; p.seed.count = 27;
     std::atomic<bool> cancel{false};
     auto data = integrateAll(*d, p, cancel);
     CHECK(data.paths.empty());
@@ -147,7 +149,7 @@ TEST_CASE("render.streamline_v2.geometry_vertex_count") {
     auto val = uniformField(pos.size(), {1,0,0});
     auto d = FieldDomain::build(pos, val, StructuredDims{5,5,5});
     REQUIRE(d.has_value());
-    IntegrationParameters p; p.stepSize = 0.25f; p.maxSteps = 50; p.seedCount = 4;
+    IntegrationParameters p; p.stepSize = 0.25f; p.maxSteps = 50; p.seed.count = 4;
     std::atomic<bool> cancel{false};
     auto data = integrateAll(*d, p, cancel);
     REQUIRE(!data.paths.empty());
@@ -172,7 +174,9 @@ TEST_CASE("render.streamline_v2.particles_survive_paths_cleared") {
     // before particles are re-initialised (the quiesce window).
     const RenderMesh& mesh = referenceMeshForV2();
     StreamlineSet set;
-    auto res = set.compute(mesh, 27, 0.05f, 200, "Wind_Flow", "Volume", "Both", 0.5, 0.0, 10, 10,
+    SeedParameters seed;
+    seed.count = 27;
+    auto res = set.compute(mesh, seed, 0.05f, 200, "Wind_Flow", "Both",
                            false, 0.15f, 0.02f, 0.01f, 0.3f);
     REQUIRE(!res.paths.empty());
     set.paths = std::move(res.paths);
@@ -197,7 +201,9 @@ TEST_CASE("render.streamline_v2.comp_coloring_varies") {
     // varying scalar, not a constant. Wind_Flow Y varies with z.
     const RenderMesh& mesh = referenceMeshForV2();
     StreamlineSet set;
-    auto res = set.compute(mesh, 27, 0.05f, 200, "Wind_Flow", "Volume", "Both", 0.5, 0.0, 10, 10,
+    SeedParameters seed;
+    seed.count = 27;
+    auto res = set.compute(mesh, seed, 0.05f, 200, "Wind_Flow", "Both",
                            false, 0.15f, 0.02f, 0.01f, 0.3f);
     REQUIRE(!res.verts.empty());
     CHECK(res.compMax[1] > res.compMin[1]); // Y range is non-degenerate
@@ -255,8 +261,10 @@ TEST_CASE("render.streamline_v2.volume_seeds_stay_inside_surface") {
     mesh.availableVectorNames.push_back("Flow");
 
     StreamlineSet set;
-    auto res = set.computeStatic(mesh, 125, 0.0f, 0, "Flow", "Volume", "Both",
-                                 0.5, 0.0, 10, 10, false, 0.15f, 0.02f, 0.01f, 0.0f, 0, 0.0f);
+    SeedParameters seed;
+    seed.count = 125;
+    auto res = set.computeStatic(mesh, seed, 0.0f, 0, "Flow", "Both",
+                                 false, 0.15f, 0.02f, 0.01f, 0.0f, 0, 0.0f);
     REQUIRE(res.seedCount > 0);
     for (size_t i = 0; i + 2 < res.seedVerts.size(); i += 3) {
         CHECK(res.seedVerts[i]     <= 0.5f + 1e-4f);
@@ -312,7 +320,7 @@ TEST_CASE("render.streamline_v2.geometry_arrows_present") {
     auto val = uniformField(pos.size(), {1,0,0});
     auto d = FieldDomain::build(pos, val, StructuredDims{5,5,5});
     REQUIRE(d.has_value());
-    IntegrationParameters p; p.stepSize = 0.25f; p.maxSteps = 50; p.seedCount = 4;
+    IntegrationParameters p; p.stepSize = 0.25f; p.maxSteps = 50; p.seed.count = 4;
     std::atomic<bool> cancel{false};
     auto data = integrateAll(*d, p, cancel);
     REQUIRE(!data.paths.empty());
@@ -329,6 +337,79 @@ TEST_CASE("render.streamline_v2.parallel_transport_continuity") {
     CHECK(std::abs(glm::dot(g.normal, g.tangent)) < 1e-4f);
     CHECK(std::abs(glm::length(g.normal) - 1.0f) < 1e-4f);
     CHECK(std::abs(glm::length(g.binormal) - 1.0f) < 1e-4f);
+}
+
+TEST_CASE("render.streamline_v2.plane_seeds_lie_on_plane") {
+    auto pos = gridPositions(5,5,5);
+    auto val = uniformField(pos.size(), {1,0,0});
+    auto d = FieldDomain::build(pos, val, StructuredDims{5,5,5});
+    REQUIRE(d.has_value());
+    IntegrationParameters p;
+    p.seed.mode = SeedMode::Plane;
+    p.seed.planeOrigin = {2.0f, 2.0f, 2.0f};
+    p.seed.planeNormal = glm::normalize(glm::vec3(1.0f, 1.0f, 0.5f));
+    p.seed.planeCountU = 5;
+    p.seed.planeCountV = 4;
+    const auto seeds = generateSeeds(*d, p);
+    REQUIRE(seeds.size() == 20);
+    for (const auto& s : seeds)
+        CHECK(std::abs(glm::dot(s - p.seed.planeOrigin, p.seed.planeNormal)) < 1e-3f);
+}
+
+TEST_CASE("render.streamline_v2.plane_seeds_inside_bbox") {
+    auto pos = gridPositions(5,5,5);
+    auto val = uniformField(pos.size(), {1,0,0});
+    auto d = FieldDomain::build(pos, val, StructuredDims{5,5,5});
+    REQUIRE(d.has_value());
+    IntegrationParameters p;
+    p.seed.mode = SeedMode::Plane;
+    p.seed.planeOrigin = {2.0f, 2.0f, 2.0f};
+    p.seed.planeNormal = {0.0f, 0.0f, 1.0f};
+    p.seed.planeCountU = 6;
+    p.seed.planeCountV = 6;
+    const auto seeds = generateSeeds(*d, p);
+    REQUIRE(seeds.size() == 36);
+    for (const auto& s : seeds) {
+        CHECK(s.x >= -1e-3f); CHECK(s.x <= 4.0f + 1e-3f);
+        CHECK(s.y >= -1e-3f); CHECK(s.y <= 4.0f + 1e-3f);
+        CHECK(std::abs(s.z - 2.0f) < 1e-4f);
+    }
+}
+
+TEST_CASE("render.streamline_v2.plane_seed_normal_rejected") {
+    auto pos = gridPositions(3,3,3);
+    auto val = uniformField(pos.size(), {1,0,0});
+    auto d = FieldDomain::build(pos, val, StructuredDims{3,3,3});
+    REQUIRE(d.has_value());
+    IntegrationParameters p;
+    p.seed.mode = SeedMode::Plane;
+    p.seed.planeNormal = {0.0f, 0.0f, 0.0f};
+    CHECK_FALSE(validateParameters(p, *d).has_value());
+
+    p.seed.planeNormal = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 1.0f};
+    CHECK_FALSE(validateParameters(p, *d).has_value());
+
+    p.seed.planeNormal = {0.0f, 0.0f, 1.0f};
+    CHECK(validateParameters(p, *d).has_value());
+}
+
+TEST_CASE("render.streamline_v2.plane_seed_deterministic") {
+    auto pos = gridPositions(5,5,5);
+    auto val = uniformField(pos.size(), {1,0,0});
+    auto d = FieldDomain::build(pos, val, StructuredDims{5,5,5});
+    REQUIRE(d.has_value());
+    IntegrationParameters p;
+    p.seed.mode = SeedMode::Plane;
+    p.seed.planeOrigin = {2.0f, 1.5f, 2.5f};
+    p.seed.planeNormal = glm::normalize(glm::vec3(0.3f, 1.0f, 0.2f));
+    p.seed.planeCountU = 4;
+    p.seed.planeCountV = 3;
+    p.seed.jitter = 0.5f;
+    p.seed.rngSeed = 7;
+    const auto a = generateSeeds(*d, p);
+    const auto b = generateSeeds(*d, p);
+    REQUIRE(a.size() == b.size());
+    for (size_t i = 0; i < a.size(); ++i) CHECK(a[i] == b[i]);
 }
 
 } // TEST_SUITE

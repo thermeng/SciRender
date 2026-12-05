@@ -2275,13 +2275,8 @@ void RenderSettings::resetStreamlineDefaults() {
     m_state.streamlineVectorField = available.isEmpty()
         ? m_state.vectorField
         : available.first().toStdString();
-    m_state.streamlineSeedCount = 25;
-    m_state.seedMode = "Volume";
+    m_state.seed = {};
     m_state.streamlineDirection = "Both";
-    m_state.seedPlanePos = 0.5;
-    m_state.seedJitter = 0.0;
-    m_state.seedPlaneCountU = 10;
-    m_state.seedPlaneCountV = 10;
     m_state.showStreamlineArrows = true;
     m_state.streamlineArrowSpacingFrac = 0.15f;
     m_state.streamlineArrowSize = 0.02f;

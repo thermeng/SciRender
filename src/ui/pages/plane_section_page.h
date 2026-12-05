@@ -13,6 +13,8 @@ class QSlider;
 class RenderSettings;
 
 #include "sidebar_page.h"
+#include "core/plane_geometry.h"
+#include "ui/plane_manipulator_target.h"
 
 namespace sidebar {
 
@@ -21,15 +23,16 @@ namespace sidebar {
 // Plane identity is index only; selection is by list index and refreshed on
 // add/remove. Detail edits stage in a local draft and commit on Update.
 // Hide/unhide and add/remove apply immediately via the settings API.
-class PlaneSectionPage final : public SidebarPage {
+class PlaneSectionPage final : public SidebarPage, public PlaneManipulatorTarget {
     Q_OBJECT
 public:
     explicit PlaneSectionPage(RenderSettings* settings, QWidget* parent = nullptr);
 
-    int selectedPlaneSectionIndex() const { return m_selectedIndex; }
-    bool canManipulateSelectedSection() const;
-    void setManipulatorDraftOriginNormal(int index, const glm::vec3& origin, const glm::vec3& normal);
-    void commitManipulatorDraft(int index);
+    // PlaneManipulatorTarget: the selected, enabled section is the editable one.
+    bool canManipulate() const override;
+    PlaneGeometry plane() const override;
+    void setDraftPlane(const PlaneGeometry& plane) override;
+    void commitPlane() override;
 
 private:
     // Working copy of the selected section's detail values.

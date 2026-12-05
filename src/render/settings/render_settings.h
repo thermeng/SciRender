@@ -21,6 +21,7 @@
 
 #include "render/foundation/renderer.h"
 #include "core/mesh_loader.h"
+#include "core/plane_geometry.h"
 #include "core/mesh_quality.h"
 #include "core/Camera.h"
 #include "core/camera_math.h"
@@ -267,17 +268,11 @@ class RenderSettings : public QObject {
 
     Q_PROPERTY(bool showStreamlines READ getShowStreamlines WRITE setShowStreamlines NOTIFY viewChanged)
     Q_PROPERTY(QString streamlineVectorField READ getStreamlineVectorField WRITE setStreamlineVectorField NOTIFY meshDataUpdated)
-    Q_PROPERTY(int streamlineSeedCount READ getStreamlineSeedCount WRITE setStreamlineSeedCount NOTIFY viewChanged)
     Q_PROPERTY(bool streamlineUseColormap READ getStreamlineUseColormap WRITE setStreamlineUseColormap NOTIFY viewChanged)
     Q_PROPERTY(int streamlineColorMode READ getStreamlineColorMode WRITE setStreamlineColorMode NOTIFY viewChanged)
     Q_PROPERTY(int streamlineColormapChoice READ getStreamlineColormapChoice WRITE setStreamlineColormapChoice NOTIFY viewChanged)
     Q_PROPERTY(bool streamlineColormapReversed READ getStreamlineColormapReversed WRITE setStreamlineColormapReversed NOTIFY viewChanged)
     Q_PROPERTY(QColor streamlineColor READ getStreamlineColorQml WRITE setStreamlineColorQml NOTIFY viewChanged)
-    Q_PROPERTY(QString seedMode READ getSeedMode WRITE setSeedMode NOTIFY viewChanged)
-    Q_PROPERTY(double seedPlanePos READ getSeedPlanePos WRITE setSeedPlanePos NOTIFY viewChanged)
-    Q_PROPERTY(int seedPlaneCountU READ getSeedPlaneCountU WRITE setSeedPlaneCountU NOTIFY viewChanged)
-    Q_PROPERTY(int seedPlaneCountV READ getSeedPlaneCountV WRITE setSeedPlaneCountV NOTIFY viewChanged)
-    Q_PROPERTY(double seedJitter READ getSeedJitter WRITE setSeedJitter NOTIFY viewChanged)
     Q_PROPERTY(bool showSeeds READ getShowSeeds WRITE setShowSeeds NOTIFY viewChanged)
     Q_PROPERTY(bool showStreamlineArrows READ getShowStreamlineArrows WRITE setShowStreamlineArrows NOTIFY viewChanged)
     Q_PROPERTY(double streamlineArrowSpacingFrac READ getStreamlineArrowSpacingFrac WRITE setStreamlineArrowSpacingFrac NOTIFY viewChanged)
@@ -678,25 +673,51 @@ public:
     void setVectorColorQml(const QColor& c) { m_state.vectorColor[0] = c.redF(); m_state.vectorColor[1] = c.greenF(); m_state.vectorColor[2] = c.blueF(); markStateDirty(); emit viewChanged(ChangeFlag::Vectors); }
     bool getShowStreamlines() const { return m_state.showStreamlines; }
     void setShowStreamlines(bool v) { if (m_state.showStreamlines != v) { m_state.showStreamlines = v; if (v) { m_renderer.markStreamlineDirty(); m_renderer.markParticleCountDirty(); } else { m_renderer.releaseParticleResources(); } markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
-    int getStreamlineSeedCount() const { return m_state.streamlineSeedCount; }
-    void setStreamlineSeedCount(int v) { v = std::clamp(v, 0, 50000); if (m_state.streamlineSeedCount != v) { m_state.streamlineSeedCount = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
+    int getSeedCount() const { return m_state.seed.count; }
+    void setSeedCount(int v) { v = std::clamp(v, 0, 50000); if (m_state.seed.count != v) { m_state.seed.count = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
+    streamline::SeedMode getSeedMode() const { return m_state.seed.mode; }
+    void setSeedMode(streamline::SeedMode v) {
+        if (m_state.seed.mode == v) return;
+        m_state.seed.mode = v;
+        if (v == streamline::SeedMode::Plane) {
+            // Enter the plane at the dataset center unless the saved plane is
+            // already inside the dataset (never discard a user placement).
+            const glm::vec3 center(static_cast<float>(m_state.worldCenterX),
+                                   static_cast<float>(m_state.worldCenterY),
+                                   static_cast<float>(m_state.worldCenterZ));
+            const glm::vec3 origin = m_state.seed.planeOrigin;
+            if (!plane_geometry::finiteVec(origin) ||
+                glm::length(origin - center) > static_cast<float>(m_state.worldRadius)) {
+                m_state.seed.planeOrigin = center;
+            }
+        }
+        m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display);
+    }
+    glm::vec3 getSeedPlaneOrigin() const { return m_state.seed.planeOrigin; }
+    glm::vec3 getSeedPlaneNormal() const { return m_state.seed.planeNormal; }
+    void setSeedPlane(const PlaneGeometry& p) {
+        if (!plane_geometry::valid(p)) return;
+        const PlaneGeometry n = plane_geometry::normalized(p);
+        if (m_state.seed.planeOrigin == n.origin && m_state.seed.planeNormal == n.normal) return;
+        m_state.seed.planeOrigin = n.origin;
+        m_state.seed.planeNormal = n.normal;
+        m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display);
+    }
+    int getSeedPlaneCountU() const { return m_state.seed.planeCountU; }
+    void setSeedPlaneCountU(int v) { if (v < 1) v = 1; if (m_state.seed.planeCountU != v) { m_state.seed.planeCountU = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
+    int getSeedPlaneCountV() const { return m_state.seed.planeCountV; }
+    void setSeedPlaneCountV(int v) { if (v < 1) v = 1; if (m_state.seed.planeCountV != v) { m_state.seed.planeCountV = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
+    double getSeedJitter() const { return m_state.seed.jitter; }
+    void setSeedJitter(double v) { if (!std::isfinite(v)) return; v = std::clamp(v, 0.0, 1.0); if (m_state.seed.jitter != v) { m_state.seed.jitter = static_cast<float>(v); m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     STATE_PROP(getStreamlineUseColormap, setStreamlineUseColormap, bool, m_state.streamlineUseColormap, Display)
     int getStreamlineColormapChoice() const { return m_state.streamlineColormapChoice; }
     void setStreamlineColormapChoice(int v);
     STATE_PROP(getStreamlineColormapReversed, setStreamlineColormapReversed, bool, m_state.streamlineColormapReversed, Colormap)
     QColor getStreamlineColorQml() const { return QColor::fromRgbF(m_state.streamlineColor[0], m_state.streamlineColor[1], m_state.streamlineColor[2]); }
     void setStreamlineColorQml(const QColor& c) { m_state.streamlineColor[0] = c.redF(); m_state.streamlineColor[1] = c.greenF(); m_state.streamlineColor[2] = c.blueF(); markStateDirty(); emit viewChanged(ChangeFlag::Display); }
-    QString getSeedMode() const { return QString::fromStdString(m_state.seedMode); }
-    void setSeedMode(const QString& v) { if (m_state.seedMode != v.toStdString()) { m_state.seedMode = v.toStdString(); m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
-    double getSeedPlanePos() const { return m_state.seedPlanePos; }
-    void setSeedPlanePos(double v) { if (!std::isfinite(v)) return; v = std::clamp(v, 0.0, 1.0); if (m_state.seedPlanePos != v) { m_state.seedPlanePos = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
-    int getSeedPlaneCountU() const { return m_state.seedPlaneCountU; }
-    void setSeedPlaneCountU(int v) { if (v < 1) v = 1; if (m_state.seedPlaneCountU != v) { m_state.seedPlaneCountU = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
-    int getSeedPlaneCountV() const { return m_state.seedPlaneCountV; }
-    void setSeedPlaneCountV(int v) { if (v < 1) v = 1; if (m_state.seedPlaneCountV != v) { m_state.seedPlaneCountV = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
-    double getSeedJitter() const { return m_state.seedJitter; }
-    void setSeedJitter(double v) { if (!std::isfinite(v)) return; v = std::clamp(v, 0.0, 1.0); if (m_state.seedJitter != v) { m_state.seedJitter = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     STATE_PROP(getShowSeeds, setShowSeeds, bool, m_state.showSeeds, Display)
+    bool getShowSeedPlaneManipulator() const { return m_state.showSeedPlaneManipulator; }
+    void setShowSeedPlaneManipulator(bool v) { if (m_state.showSeedPlaneManipulator != v) { m_state.showSeedPlaneManipulator = v; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     bool getShowStreamlineArrows() const { return m_state.showStreamlineArrows; }
     void setShowStreamlineArrows(bool v) { if (m_state.showStreamlineArrows != v) { m_state.showStreamlineArrows = v; m_renderer.markStreamlineDirty(); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     double getStreamlineArrowSpacingFrac() const { return m_state.streamlineArrowSpacingFrac; }

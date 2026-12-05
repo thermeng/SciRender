@@ -2,6 +2,7 @@
 
 #include "render/foundation/gl_raii.h"
 #include "core/post_fields.h"
+#include "render/streamlines/SeedParameters.h"
 
 #include <glm/glm.hpp>
 
@@ -70,28 +71,28 @@ public:
 
     // Static entry point: no `this` state, safe to call from a worker
     // thread while the render thread owns the live StreamlineSet.
-    static StreamlineResult computeStatic(const RenderMesh& mesh, int seedCountParam, float stepSize, int maxSteps,
-                             const std::string& fieldName, const std::string& mode, const std::string& direction,
-                             double planePos, double jitter, int planeCountU, int planeCountV,
+    static StreamlineResult computeStatic(const RenderMesh& mesh, const streamline::SeedParameters& seed,
+                             float stepSize, int maxSteps,
+                             const std::string& fieldName, const std::string& direction,
                              bool showArrows, float arrowSpacingFrac, float arrowSize,
                              float ribbonWidth, float taperFactor, int style = 1, float maxPathLength = 0.0f,
                              const postfields::ComputedSnapshot* snap = nullptr);
 
-    StreamlineResult compute(const RenderMesh& mesh, int seedCountParam, float stepSize, int maxSteps,
-                             const std::string& fieldName, const std::string& mode, const std::string& direction,
-                             double planePos, double jitter, int planeCountU, int planeCountV,
-                                  bool showArrows, float arrowSpacingFrac, float arrowSize,
-                                  float ribbonWidth, float taperFactor, int style = 1, float maxPathLength = 0.0f,
-                                  const postfields::ComputedSnapshot* snap = nullptr);
+    StreamlineResult compute(const RenderMesh& mesh, const streamline::SeedParameters& seed,
+                             float stepSize, int maxSteps,
+                             const std::string& fieldName, const std::string& direction,
+                             bool showArrows, float arrowSpacingFrac, float arrowSize,
+                             float ribbonWidth, float taperFactor, int style = 1, float maxPathLength = 0.0f,
+                             const postfields::ComputedSnapshot* snap = nullptr);
 
     void uploadGL(StreamlineResult&& result, bool showArrows, float arrowSize);
 
-    void rebuild(const RenderMesh& mesh, int seedCountParam, float stepSize, int maxSteps,
-                 const std::string& fieldName, const std::string& mode, const std::string& direction,
-                 double planePos, double jitter, int planeCountU, int planeCountV,
+    void rebuild(const RenderMesh& mesh, const streamline::SeedParameters& seed,
+                 float stepSize, int maxSteps,
+                 const std::string& fieldName, const std::string& direction,
                  bool showArrows, float arrowSpacingFrac, float arrowSize,
-                  float ribbonWidth, float taperFactor, int style = 1, float maxPathLength = 0.0f,
-                  const postfields::ComputedSnapshot* snap = nullptr);
+                 float ribbonWidth, float taperFactor, int style = 1, float maxPathLength = 0.0f,
+                 const postfields::ComputedSnapshot* snap = nullptr);
 
     void initParticles(int count);
     void clearParticles();
@@ -111,9 +112,6 @@ public:
     static std::vector<float> computeArrowPlacement(float pathLength, float extent,
                                                     float spacingFraction, float arrowSize,
                                                     float taperFactor);
-    static std::vector<glm::vec3> generateSeeds(const RenderMesh& mesh, int seedCount, const std::string& mode, double planePos, double jitter,
-                                                int planeCountU = 10, int planeCountV = 10,
-                                                const std::vector<glm::vec3>* positionsOverride = nullptr);
 
     struct StructuredGridInfo {
         std::vector<float> xs, ys, zs;

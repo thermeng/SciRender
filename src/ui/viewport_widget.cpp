@@ -1,7 +1,7 @@
 #include <glad/gl.h>
 #include "viewport_widget.h"
 #include "gl_context_scope.h"
-#include "ui/pages/plane_section_page.h"
+#include "ui/plane_manipulator_target.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include "colorbar_style_dialog.h"
 #include "render/foundation/render_config.h"
@@ -425,32 +425,21 @@ void ViewportWidget::deferredCapture(const QString& path) {
 }
 
 bool ViewportWidget::planeManipulatorActiveAndReady() const {
-    if (!m_planeManipActive || !m_planeManipPage || !m_settings) return false;
-    return m_planeManipPage->canManipulateSelectedSection();
+    return m_planeManipActive && m_planeManipTarget && m_settings && m_planeManipTarget->canManipulate();
 }
 
-bool ViewportWidget::planeManipDragSectionValid() const {
-    if (!m_planeManipDragging || !m_planeManipPage || !m_settings) return false;
-    if (m_planeManipDragSection < 0) return false;
-    if (m_planeManipDragSection != m_planeManipPage->selectedPlaneSectionIndex()) return false;
-    if (m_planeManipDragSection >= m_settings->planeSectionCount()) return false;
-    return m_settings->planeSectionAt(m_planeManipDragSection).enabled;
+bool ViewportWidget::planeManipDragTargetValid() const {
+    return m_planeManipDragging && m_planeManipTarget && m_planeManipTarget->canManipulate();
 }
 
 void ViewportWidget::cancelPlaneManipDrag(bool restoreDraft) {
     if (!m_planeManipDragging) return;
-    if (restoreDraft && m_planeManipPage && m_settings
-        && m_planeManipDragSection >= 0
-        && m_planeManipDragSection == m_planeManipPage->selectedPlaneSectionIndex()
-        && m_planeManipDragSection < m_settings->planeSectionCount()) {
-        m_planeManipPage->setManipulatorDraftOriginNormal(
-            m_planeManipDragSection,
-            glm::vec3(m_planeManipStartOrigin),
-            glm::vec3(m_planeManipStartNormal));
+    if (restoreDraft && m_planeManipTarget && m_planeManipTarget->canManipulate()) {
+        m_planeManipTarget->setDraftPlane(
+            {glm::vec3(m_planeManipStartOrigin), glm::vec3(m_planeManipStartNormal)});
     }
     m_planeManipDragging = false;
     m_planeManipDragHandle = PlaneManipHandle::None;
-    m_planeManipDragSection = -1;
     m_planeManipHoverHandle = 0;
     QToolTip::hideText();
     setCursor(Qt::ArrowCursor);
@@ -462,27 +451,22 @@ void ViewportWidget::cancelPlaneManipDrag(bool restoreDraft) {
 void ViewportWidget::updatePlaneManipulatorOverlay() {
     ::Renderer* scene = m_settings ? m_settings->backend() : nullptr;
     if (!scene) return;
-    if (m_planeManipDragging && (!planeManipulatorActiveAndReady() || !planeManipDragSectionValid())) {
+    if (m_planeManipDragging && (!planeManipulatorActiveAndReady() || !planeManipDragTargetValid())) {
         cancelPlaneManipDrag(true);
         return;
     }
     if (!planeManipulatorActiveAndReady()) {
-        scene->setPlaneManipulatorState(false, -1, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f), 0, 0);
+        scene->setPlaneManipulatorState(false, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f), 0, 0);
         return;
     }
-    const int idx = m_planeManipPage->selectedPlaneSectionIndex();
-    if (idx < 0 || idx >= m_settings->planeSectionCount()) {
-        scene->setPlaneManipulatorState(false, -1, glm::vec3(0.0f), glm::vec3(0.0f, 0.0f, 1.0f), 0, 0);
-        return;
-    }
-    const PlaneSection& sec = m_settings->planeSectionAt(idx);
-    glm::vec3 origin = sec.origin;
-    glm::vec3 normal = sec.normal;
-    if (m_planeManipDragging && m_planeManipDragSection == idx) {
+    const PlaneGeometry p = m_planeManipTarget->plane();
+    glm::vec3 origin = p.origin;
+    glm::vec3 normal = p.normal;
+    if (m_planeManipDragging) {
         origin = glm::vec3(m_planeManipCurrentOrigin);
         normal = glm::vec3(m_planeManipCurrentNormal);
     }
-    scene->setPlaneManipulatorState(true, idx, origin, normal, m_planeManipHoverHandle,
+    scene->setPlaneManipulatorState(true, origin, normal, m_planeManipHoverHandle,
                                     m_planeManipDragging ? static_cast<int>(m_planeManipDragHandle) : 0);
 }
 
@@ -530,10 +514,10 @@ void ViewportWidget::updatePlaneManipulatorHover(const QPoint& pos) {
     }
 }
 
-void ViewportWidget::setPlaneManipulatorTarget(sidebar::PlaneSectionPage* page, bool active) {
+void ViewportWidget::setPlaneManipulatorTarget(sidebar::PlaneManipulatorTarget* target, bool active) {
     if (m_planeManipDragging)
         cancelPlaneManipDrag(true);
-    m_planeManipPage = page;
+    m_planeManipTarget = target;
     m_planeManipActive = active;
     if (!planeManipulatorActiveAndReady()) {
         m_planeManipHoverHandle = 0;
@@ -565,18 +549,16 @@ void ViewportWidget::mousePressEvent(QMouseEvent* event) {
                     static_cast<int>(event->pos().x() * dpr),
                     static_cast<int>(event->pos().y() * dpr));
                 if (manipHit != static_cast<int>(PlaneManipHandle::None)) {
-                    // Begin drag
-                    const int secIdx = m_planeManipPage->selectedPlaneSectionIndex();
-                    if (secIdx < 0 || secIdx >= m_settings->planeSectionCount()) {
+                    // Begin drag from the target's current plane.
+                    const PlaneGeometry targetPlane = m_planeManipTarget->plane();
+                    if (!plane_geometry::valid(targetPlane)) {
                         event->accept();
                         return;
                     }
                     m_planeManipDragging = true;
                     m_planeManipDragHandle = static_cast<PlaneManipHandle>(manipHit);
-                    m_planeManipDragSection = secIdx;
-                    const PlaneSection& sec = m_settings->planeSectionAt(m_planeManipDragSection);
-                    m_planeManipStartOrigin = glm::dvec3(sec.origin);
-                    m_planeManipStartNormal = glm::dvec3(sec.normal);
+                    m_planeManipStartOrigin = glm::dvec3(targetPlane.origin);
+                    m_planeManipStartNormal = glm::dvec3(targetPlane.normal);
                     m_planeManipCurrentOrigin = m_planeManipStartOrigin;
                     m_planeManipCurrentNormal = m_planeManipStartNormal;
                     m_planeManipDragStartPos = event->pos();
@@ -658,8 +640,8 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
 
-    if (m_planeManipDragging && m_settings && m_planeManipPage) {
-        if (!planeManipulatorActiveAndReady() || !planeManipDragSectionValid()) {
+    if (m_planeManipDragging && m_settings && m_planeManipTarget) {
+        if (!planeManipulatorActiveAndReady() || !planeManipDragTargetValid()) {
             cancelPlaneManipDrag(true);
             event->accept();
             return;
@@ -688,14 +670,14 @@ void ViewportWidget::mouseMoveEvent(QMouseEvent* event) {
             m_planeManipCurrentOrigin = m_planeManipStartOrigin;
         }
 
-        // Update page draft live (no commit)
-        m_planeManipPage->setManipulatorDraftOriginNormal(
-            m_planeManipDragSection, glm::vec3(m_planeManipCurrentOrigin), glm::vec3(m_planeManipCurrentNormal));
+        // Update the target live (no commit).
+        m_planeManipTarget->setDraftPlane(
+            {glm::vec3(m_planeManipCurrentOrigin), glm::vec3(m_planeManipCurrentNormal)});
 
         // Proxy update
         ::Renderer* scene = m_settings->backend();
         if (scene) {
-            scene->setPlaneManipulatorState(true, m_planeManipDragSection,
+            scene->setPlaneManipulatorState(true,
                                             glm::vec3(m_planeManipCurrentOrigin),
                                             glm::vec3(m_planeManipCurrentNormal),
                                             static_cast<int>(m_planeManipDragHandle),
@@ -761,26 +743,23 @@ void ViewportWidget::mouseReleaseEvent(QMouseEvent* event) {
         return;
     }
     if (m_planeManipDragging) {
-        if (!planeManipulatorActiveAndReady() || !planeManipDragSectionValid()) {
+        if (!planeManipulatorActiveAndReady() || !planeManipDragTargetValid()) {
             cancelPlaneManipDrag(true);
             event->accept();
             return;
         }
         // Normalize and commit on release (A/R1: re-cut on mouse release)
-        if (m_planeManipPage && m_planeManipDragSection >= 0
-            && m_planeManipDragSection < m_settings->planeSectionCount()) {
+        if (m_planeManipTarget) {
             glm::dvec3 n = m_planeManipCurrentNormal;
             const double len = glm::length(n);
             if (len > 1e-8) n /= len;
             else n = m_planeManipStartNormal;
             m_planeManipCurrentNormal = n;
-            m_planeManipPage->setManipulatorDraftOriginNormal(
-                m_planeManipDragSection, glm::vec3(m_planeManipCurrentOrigin), glm::vec3(n));
-            m_planeManipPage->commitManipulatorDraft(m_planeManipDragSection);
+            m_planeManipTarget->setDraftPlane({glm::vec3(m_planeManipCurrentOrigin), glm::vec3(n)});
+            m_planeManipTarget->commitPlane();
         }
         m_planeManipDragging = false;
         m_planeManipDragHandle = PlaneManipHandle::None;
-        m_planeManipDragSection = -1;
         m_planeManipHoverHandle = 0;
         updatePlaneManipulatorOverlay();
         updatePlaneManipulatorHover(event->pos());

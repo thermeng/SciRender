@@ -69,6 +69,7 @@ set(scirender_core_sources
     core/camera_math_test.cpp
     core/plane_manipulator_math_test.cpp
     core/plane_manipulator_model_test.cpp
+    core/plane_geometry_test.cpp
 )
 set(scirender_core_libs CoreLib)
 # renderer.h pulls in Qt (+glad) headers, only available when the app is built;

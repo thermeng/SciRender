@@ -44,6 +44,7 @@
 #include "render/passes/ColormapManager.h"
 #include "render/streamlines/VectorGlyphSet.h"
 #include "render/streamlines/StreamlineSet.h"
+#include "render/streamlines/SeedParameters.h"
 #include "render/passes/MeshGLManager.h"
 #include "render/overlays/BBoxOverlay.h"
 #include "render/overlays/PlaneManipulatorOverlay.h"
@@ -349,7 +350,6 @@ struct RenderRenderState {
 
 
     bool showStreamlines = false;
-    int streamlineSeedCount = 25;
     bool streamlineUseColormap = false;
     int streamlineColormapChoice = 3;
     bool streamlineColormapReversed = false;
@@ -370,13 +370,10 @@ struct RenderRenderState {
     float seedPointSize = 4.0f;
     float seedPointColor[3] = { 1.0f, 0.2f, 0.2f };
 
-    std::string seedMode = "Volume";
+    streamline::SeedParameters seed{};
     std::string streamlineDirection = "Both";
-    double seedPlanePos = 0.5;
-    int seedPlaneCountU = 10;
-    int seedPlaneCountV = 10;
-    double seedJitter = 0.0;
     bool showSeeds = false;
+    bool showSeedPlaneManipulator = true; // viewport handles for the seed plane
     bool showStreamlineArrows = false;
     float streamlineArrowSpacingFrac = 0.15f;
     float streamlineArrowSize = 0.05f;
@@ -740,7 +737,7 @@ public:
 
     // Plane manipulator: returns PlaneManipHandle as int (0=None,1=Slide,2=TiltU,3=TiltV).
     int planeManipulatorHitTest(int pxDev, int pyDevTopLeft) const;
-    void setPlaneManipulatorState(bool visible, int selectedSectionIndex, glm::vec3 origin,
+    void setPlaneManipulatorState(bool visible, glm::vec3 origin,
                                   glm::vec3 normal, int hoverHandle, int activeHandle);
     glm::mat4 computeProjection(int deviceW, int deviceH, double& nearP, double& farP) const;
     double orthoRefDistance() const { return m_orthoRefDist; }

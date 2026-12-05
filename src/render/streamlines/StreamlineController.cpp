@@ -45,14 +45,9 @@ void StreamlineController::dispatchCompute(const RenderRenderState& state,
         if (m_worker.joinable()) m_worker.join();
 
         auto meshCopy = mesh;
-        int   seedCount     = state.streamlineSeedCount;
+        streamline::SeedParameters seed = state.seed;
         std::string field   = state.streamlineVectorField;
-        std::string mode    = state.seedMode;
         std::string direction = state.streamlineDirection;
-        double planePos     = state.seedPlanePos;
-        double jitter       = state.seedJitter;
-        int   planeCountU   = state.seedPlaneCountU;
-        int   planeCountV   = state.seedPlaneCountV;
     bool  showArrows       = state.showStreamlineArrows;
     float arrowSpacingFrac = state.streamlineArrowSpacingFrac;
     float arrowSize        = state.streamlineArrowSize;
@@ -65,14 +60,13 @@ void StreamlineController::dispatchCompute(const RenderRenderState& state,
         // payloads alive for the worker even if the GUI thread re-extracts.
         auto snapCopy = state.computed;
         m_worker = std::thread(
-            [this, meshCopy, seedCount, field, mode, direction,
-             planePos, jitter, planeCountU, planeCountV, showArrows, arrowSpacingFrac,
+            [this, meshCopy, seed, field, direction,
+             showArrows, arrowSpacingFrac,
              arrowSize, ribbonWidth, taperFactor, streamlineStyle, snapCopy]() {
               try {
                 // 0 step means auto: full-domain tracing with no length cap.
                 auto result = StreamlineSet::computeStatic(
-                    *meshCopy, seedCount, 0.0f, 0, field, mode, direction,
-                    planePos, jitter, planeCountU, planeCountV,
+                    *meshCopy, seed, 0.0f, 0, field, direction,
                     showArrows, arrowSpacingFrac, arrowSize, ribbonWidth, taperFactor, streamlineStyle, 0.0f,
                     snapCopy.get());
 

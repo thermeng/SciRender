@@ -672,6 +672,7 @@ void MainWindow::ensureSectionPage(int section) {
     auto* page = m_sectionFactories[section]();
     if (!page) return;
     if (section == 9) m_planeSectionPage = static_cast<sidebar::PlaneSectionPage*>(page);
+    if (section == 7) m_streamlinesPage = static_cast<sidebar::StreamlinesPage*>(page);
     if (section == 15) m_cfdPage = static_cast<sidebar::CfdCasePage*>(page);
     QWidget* wrapper = m_sectionStack->widget(section);
     if (auto* lay = qobject_cast<QVBoxLayout*>(wrapper->layout())) {
@@ -869,8 +870,7 @@ void MainWindow::setSidebarSection(int section) {
     }
     m_settings->setSidebarWidth(m_sidebarExpanded ? m_navWidth + kSidebarWidth : m_navWidth);
     m_sidebarDock->setFixedWidth(m_sidebarExpanded ? m_navWidth + kSidebarWidth : m_navWidth);
-    if (m_viewport)
-        m_viewport->setPlaneManipulatorTarget(m_planeSectionPage, m_sidebarExpanded && m_activeSection == 9);
+    updatePlaneManipulatorTarget();
 }
 
 
@@ -1510,6 +1510,16 @@ void MainWindow::applyThemeAwareStylesheets() {
     uikit::repolishTheme(this);
 }
 
+void MainWindow::updatePlaneManipulatorTarget() {
+    if (!m_viewport) return;
+    sidebar::PlaneManipulatorTarget* target = nullptr;
+    if (m_sidebarExpanded) {
+        if (m_activeSection == 7) target = m_streamlinesPage;
+        else if (m_activeSection == 9) target = m_planeSectionPage;
+    }
+    m_viewport->setPlaneManipulatorTarget(target, target != nullptr);
+}
+
 void MainWindow::recreateViewport() {
     // Only swap the viewport widget inside its container. Replacing the whole
     // central widget would delete m_centralHost and everything it owns (plot
@@ -1521,7 +1531,7 @@ void MainWindow::recreateViewport() {
 
     m_viewport = new ViewportWidget(m_settings->getMsaaSamples(), m_viewportContainer);
     m_viewport->setSettings(m_settings);
-    m_viewport->setPlaneManipulatorTarget(m_planeSectionPage, m_sidebarExpanded && m_activeSection == 9);
+    updatePlaneManipulatorTarget();
     if (layout) {
         if (oldIndex >= 0) {
             layout->removeWidget(old);
