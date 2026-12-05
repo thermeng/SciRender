@@ -18,6 +18,22 @@
 #include <cmath>
 #include <algorithm>
 
+namespace {
+
+// Stable colour per extra monitor series (reports, ...), so the same report
+// keeps its colour across rebuilds and runs.
+QColor monitorSeriesColor(int index) {
+    static const QColor kPalette[] = {
+        QColor(0x2E, 0x86, 0xAB), QColor(0xE6, 0x7E, 0x22), QColor(0x8E, 0x44, 0xAD),
+        QColor(0x16, 0xA0, 0x85), QColor(0xC0, 0x39, 0x2B), QColor(0x7F, 0x8C, 0x8D),
+        QColor(0xF1, 0xC4, 0x0F), QColor(0x34, 0x98, 0xDB),
+    };
+    const int n = static_cast<int>(sizeof(kPalette) / sizeof(kPalette[0]));
+    return kPalette[((index % n) + n) % n];
+}
+
+} // namespace
+
 PlotPlacementAvail plotPlacementAvailability(RenderSettings* settings, const QString& field) {
     PlotPlacementAvail avail;
     if (!settings) return avail;
@@ -115,10 +131,25 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
     monitorInfo->addWidget(m_residualStats,1); monitorInfo->addWidget(m_residualStatus);
     monitorLay->addLayout(monitorInfo);
 
+    // --- Report monitor canvas page (separate from residuals) ---
+    auto* reportPage = new QWidget;
+    auto* reportLay = new QVBoxLayout(reportPage);
+    reportLay->setContentsMargins(0,0,0,0);
+    reportLay->setSpacing(4);
+    m_reportPlot = new MonitorPlotWidget(reportPage);
+    m_reportPlot->setLogScale(false); // forces and coefficients can be <= 0
+    reportLay->addWidget(m_reportPlot,1);
+    auto* reportInfo = new QHBoxLayout;
+    m_reportStats = new QLabel(tr("No report data")); m_reportStats->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_reportStatus = new QLabel; m_reportStatus->setStyleSheet("color: palette(placeholderText);");
+    reportInfo->addWidget(m_reportStats,1); reportInfo->addWidget(m_reportStatus);
+    reportLay->addLayout(reportInfo);
+
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(histPage);
     m_stack->addWidget(linePage);
     m_stack->addWidget(monitorPage);
+    m_stack->addWidget(reportPage);
     root->addWidget(m_stack, 1);
 
     m_recomputeTimer = new QTimer(this);
@@ -170,14 +201,42 @@ void PlotWindow::exportMonitorPng() {
     if (!pm.save(path)) QMessageBox::warning(this, tr("Export PNG"), tr("Cannot save file."));
 }
 
+void PlotWindow::exportReportCsv() {
+    if (m_reportSeries.empty()) { QMessageBox::information(this, tr("Export CSV"), tr("No report data to export.")); return; }
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Report CSV"), QString(), tr("CSV (*.csv)"));
+    if (path.isEmpty()) return;
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Text)) { QMessageBox::warning(this, tr("Export CSV"), tr("Cannot open file.")); return; }
+    QTextStream out(&f);
+    // Long format: report series are sparse (non-finite values are skipped),
+    // so they do not share a common x row like the residual series do.
+    out << "iteration,series,value\n";
+    for (const auto& s : m_reportSeries) {
+        const QString name = QString(s.name).replace(',', ';');
+        for (size_t i = 0; i < s.xs.size() && i < s.ys.size(); ++i)
+            out << QString::number(s.xs[i], 'g', 10) << "," << name << ","
+                << QString::number(s.ys[i], 'g', 10) << "\n";
+    }
+    f.close();
+}
+
+void PlotWindow::exportReportPng() {
+    if (!m_reportPlot) return;
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Report PNG"), QString(), tr("PNG (*.png)"));
+    if (path.isEmpty()) return;
+    QPixmap pm = m_reportPlot->grab();
+    if (!pm.save(path)) QMessageBox::warning(this, tr("Export PNG"), tr("Cannot save file."));
+}
+
 void PlotWindow::onPlotParamsChanged() { scheduleRecompute(); }
 
 void PlotWindow::setMode(int mode) {
-    int m = (mode >= 0 && mode <= 2) ? mode : 0;
+    int m = (mode >= 0 && mode <= 3) ? mode : 0;
     if (m_mode == m && m_stack && m_stack->currentIndex() == m) return;
     m_mode = m;
     if (m_stack) m_stack->setCurrentIndex(m);
     if (m == 2) updateResidualPlot();
+    if (m == 3) updateReportPlot();
 }
 
 void PlotWindow::clearResiduals() {
@@ -225,20 +284,122 @@ void PlotWindow::appendResidual(int iteration, int dim, double continuity,
         append(tr("y+"), QColor(0xE2, 0x4a, 0x3A), static_cast<float>(maxYPlus));
     }
 
+    afterMonitorAppend();
+}
+
+void PlotWindow::afterMonitorAppend() {
+    rebuildMonitorAvailableSeries();
+    if (m_monitorHistoryWindow > 0) trimMonitorHistory();
+    if (m_mode == 2) updateResidualPlot();
+}
+
+void PlotWindow::rebuildMonitorAvailableSeries() {
     QStringList avail;
-    avail << tr("Continuity") << tr("Momentum X") << tr("Momentum Y");
-    if (m_residualDim >= 3) avail << tr("Momentum Z");
-    if (hasTurb) { avail << tr("k") << tr("omega") << tr("y+"); }
+    avail.reserve(static_cast<int>(m_monitorSeries.size()));
+    for (const auto& s : m_monitorSeries) avail << s.name;
     if (avail != m_monitorAvailableSeries) {
         m_monitorAvailableSeries = avail;
         emit monitorSeriesChanged();
     }
+}
 
-    if (m_monitorHistoryWindow > 0) {
-        trimMonitorHistory();
+void PlotWindow::appendReportPoint(const QString& name, float x, float y) {
+    if (name.isEmpty()) return;
+    for (auto& s : m_reportSeries) {
+        if (s.name != name) continue;
+        s.xs.push_back(x);
+        s.ys.push_back(y);
+        afterReportAppend();
+        return;
     }
+    PlotSeries s;
+    s.name = name;
+    s.color = monitorSeriesColor(static_cast<int>(m_reportSeries.size()));
+    s.visible = !m_hiddenReportSeries.contains(name);
+    s.xs.push_back(x);
+    s.ys.push_back(y);
+    m_reportSeries.push_back(s);
+    afterReportAppend();
+}
 
-    if (m_mode == 2) updateResidualPlot();
+void PlotWindow::removeReportSeries(const QString& name) {
+    const auto it = std::remove_if(m_reportSeries.begin(), m_reportSeries.end(),
+                                  [&name](const PlotSeries& s) { return s.name == name; });
+    if (it == m_reportSeries.end()) return;
+    m_reportSeries.erase(it, m_reportSeries.end());
+    m_hiddenReportSeries.remove(name);
+    rebuildReportAvailableSeries();
+    if (m_mode == 3) updateReportPlot();
+}
+
+void PlotWindow::afterReportAppend() {
+    rebuildReportAvailableSeries();
+    if (m_reportHistoryWindow > 0) trimReportHistory();
+    if (m_mode == 3) updateReportPlot();
+}
+
+void PlotWindow::rebuildReportAvailableSeries() {
+    QStringList avail;
+    avail.reserve(static_cast<int>(m_reportSeries.size()));
+    for (const auto& s : m_reportSeries) avail << s.name;
+    if (avail != m_reportAvailableSeries) {
+        m_reportAvailableSeries = avail;
+        emit reportSeriesChanged();
+    }
+}
+
+void PlotWindow::trimReportHistory() {
+    if (m_reportHistoryWindow <= 0) return;
+    for (auto& s : m_reportSeries) {
+        const size_t n = static_cast<size_t>(m_reportHistoryWindow);
+        if (s.xs.size() > n) s.xs.erase(s.xs.begin(), s.xs.end() - n);
+        if (s.ys.size() > n) s.ys.erase(s.ys.begin(), s.ys.end() - n);
+    }
+}
+
+void PlotWindow::updateReportPlot() {
+    if (!m_reportPlot) return;
+    if (m_reportSeries.empty()) {
+        m_reportPlot->clear();
+        if (m_reportStats) m_reportStats->setText(tr("No report data"));
+        return;
+    }
+    m_reportPlot->clear();
+    for (const auto& s : m_reportSeries) {
+        m_reportPlot->setSeries(s.name, s.xs, s.ys);
+        m_reportPlot->setSeriesVisible(s.name, s.visible);
+    }
+    if (m_reportStats)
+        m_reportStats->setText(tr("Report: %1 series, %2 points")
+                                   .arg(m_reportSeries.size())
+                                   .arg(m_reportSeries.front().xs.size()));
+    if (m_reportStatus) m_reportStatus->setText(QString());
+}
+
+void PlotWindow::setReportLogScale(bool on) {
+    if (m_reportPlot) m_reportPlot->setLogScale(on);
+}
+
+void PlotWindow::setReportLegendVisible(bool on) {
+    if (m_reportPlot) m_reportPlot->setLegendVisible(on);
+}
+
+void PlotWindow::setReportHistoryWindow(int n) {
+    m_reportHistoryWindow = n;
+    trimReportHistory();
+    if (m_mode == 3) updateReportPlot();
+}
+
+void PlotWindow::setReportYRange(bool autoRange, float ymin, float ymax) {
+    if (m_reportPlot) m_reportPlot->setManualYRange(autoRange, ymin, ymax);
+}
+
+void PlotWindow::setReportSeriesVisible(const QString& name, bool on) {
+    if (on) m_hiddenReportSeries.remove(name);
+    else    m_hiddenReportSeries.insert(name);
+    for (auto& s : m_reportSeries)
+        if (s.name == name) s.visible = on;
+    if (m_reportPlot) m_reportPlot->setSeriesVisible(name, on);
 }
 
 void PlotWindow::trimMonitorHistory() {
@@ -465,12 +626,14 @@ void PlotWindow::recomputeHistogram() {
 void PlotWindow::exportCsv() {
     if (m_mode == 1) exportLineCsv();
     else if (m_mode == 2) exportMonitorCsv();
+    else if (m_mode == 3) exportReportCsv();
     else exportHistogramCsv();
 }
 
 void PlotWindow::exportPng() {
     if (m_mode == 1) exportLinePng();
     else if (m_mode == 2) exportMonitorPng();
+    else if (m_mode == 3) exportReportPng();
     else exportHistogramPng();
 }
 

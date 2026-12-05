@@ -1,0 +1,316 @@
+#include "reports_page.h"
+
+#include "ui/controllers/cfd_controller.h"
+#include "ui/widgets/plot_window.h"
+
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QAbstractItemView>
+#include <QLabel>
+#include <QListWidget>
+#include <QPushButton>
+#include <QTableWidget>
+#include <QVBoxLayout>
+
+#include <cmath>
+
+namespace sidebar {
+namespace {
+
+const cfd::ReportType kTypes[] = {
+    cfd::ReportType::Force, cfd::ReportType::PressureForce, cfd::ReportType::ViscousForce,
+    cfd::ReportType::Moment, cfd::ReportType::ForceCoefficients,
+    cfd::ReportType::SurfaceIntegral, cfd::ReportType::Area, cfd::ReportType::AreaAverage,
+    cfd::ReportType::Average, cfd::ReportType::Sum, cfd::ReportType::MinMax,
+    cfd::ReportType::MassFlow, cfd::ReportType::VolumeFlow,
+};
+const cfd::ReportField kFields[] = {
+    cfd::ReportField::Pressure, cfd::ReportField::VelocityX, cfd::ReportField::VelocityY,
+    cfd::ReportField::VelocityZ, cfd::ReportField::VelocityMagnitude,
+    cfd::ReportField::K, cfd::ReportField::Omega, cfd::ReportField::Nut,
+};
+
+// Reports that integrate a scalar field need the field selector.
+bool usesField(cfd::ReportType t) {
+    return t == cfd::ReportType::SurfaceIntegral || t == cfd::ReportType::AreaAverage
+        || t == cfd::ReportType::Average || t == cfd::ReportType::Sum
+        || t == cfd::ReportType::MinMax;
+}
+
+QDoubleSpinBox* makeSpin(QWidget* parent, double lo, double hi, double val, int decimals,
+                        const QString& tip) {
+    auto* spin = new QDoubleSpinBox(parent);
+    spin->setRange(lo, hi);
+    spin->setDecimals(decimals);
+    spin->setValue(val);
+    spin->setToolTip(tip);
+    spin->setKeyboardTracking(false);
+    return spin;
+}
+
+} // namespace
+
+ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
+                         PlotWindow* plotWindow, QWidget* parent)
+    : SidebarPage(settings, parent), m_ctrl(controller), m_plotWindow(plotWindow) {
+    auto* content = new QWidget;
+    auto* lay = new QVBoxLayout(content);
+    lay->setContentsMargins(4, 4, 4, 4);
+    lay->setSpacing(4);
+
+    auto* header = new QLabel(tr("Boundary Reports"));
+    header->setObjectName("reportsHeader");
+    lay->addWidget(header);
+
+    auto* patchLabel = new QLabel(tr("Patches"));
+    lay->addWidget(patchLabel);
+    m_patchList = new QListWidget;
+    m_patchList->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_patchList->setMinimumHeight(72);
+    lay->addWidget(m_patchList);
+
+    m_typeCombo = new QComboBox;
+    for (cfd::ReportType t : kTypes)
+        m_typeCombo->addItem(QString::fromUtf8(cfd::reportTypeName(t)), static_cast<int>(t));
+    lay->addWidget(m_typeCombo);
+
+    m_fieldCombo = new QComboBox;
+    for (cfd::ReportField f : kFields)
+        m_fieldCombo->addItem(QString::fromUtf8(cfd::reportFieldName(f)), static_cast<int>(f));
+    lay->addWidget(m_fieldCombo);
+
+    // Reference values (force coefficients only).
+    m_refGroup = new QWidget;
+    auto* refLay = new QVBoxLayout(m_refGroup);
+    refLay->setContentsMargins(0, 0, 0, 0);
+    refLay->setSpacing(2);
+    m_rhoSpin = makeSpin(m_refGroup, 0.0, 1e9, controller ? controller->settings().rho : 1.0, 4,
+                         tr("Reference density for force coefficients"));
+    m_uRefSpin = makeSpin(m_refGroup, 0.0, 1e9, 1.0, 4, tr("Reference velocity"));
+    m_aRefSpin = makeSpin(m_refGroup, 0.0, 1e12, 0.0, 4, tr("Reference area (0 = patch area)"));
+    m_lRefSpin = makeSpin(m_refGroup, 0.0, 1e12, 0.0, 4, tr("Reference length (0 = bbox diagonal)"));
+    const std::pair<const char*, QDoubleSpinBox*> refs[] = {
+        {"Rho ref", m_rhoSpin}, {"U ref", m_uRefSpin},
+        {"A ref", m_aRefSpin}, {"L ref", m_lRefSpin},
+    };
+    for (const auto& [label, spin] : refs) {
+        auto* row = new QHBoxLayout;
+        row->addWidget(new QLabel(QString::fromUtf8(label)));
+        row->addWidget(spin, 1);
+        refLay->addLayout(row);
+    }
+    lay->addWidget(m_refGroup);
+
+    m_addBtn = new QPushButton(tr("Add Report"));
+    lay->addWidget(m_addBtn);
+
+    m_table = new QTableWidget(0, 3);
+    m_table->setHorizontalHeaderLabels({tr("Report"), tr("Quantity"), tr("Value")});
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    m_table->horizontalHeader()->setStretchLastSection(true);
+    m_table->verticalHeader()->setVisible(false);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setMinimumHeight(110);
+    lay->addWidget(m_table);
+
+    auto* actions = new QHBoxLayout;
+    m_evalBtn = new QPushButton(tr("Evaluate"));
+    m_recordCb = new QCheckBox(tr("Record"));
+    m_recordCb->setToolTip(tr("Sample every published solver frame and plot the history"));
+    m_clearBtn = new QPushButton(tr("Clear"));
+    actions->addWidget(m_evalBtn);
+    actions->addWidget(m_recordCb);
+    actions->addWidget(m_clearBtn);
+    lay->addLayout(actions);
+
+    m_statusLabel = new QLabel;
+    m_statusLabel->setWordWrap(true);
+    m_statusLabel->setStyleSheet("color: palette(mid);");
+    lay->addWidget(m_statusLabel);
+    lay->addStretch();
+
+    // --- Wiring ---------------------------------------------------------
+    connect(m_typeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int) { updateControlGating(); });
+    connect(m_patchList, &QListWidget::itemSelectionChanged,
+            this, [this]() { updateControlGating(); });
+    connect(m_addBtn, &QPushButton::clicked, this, &ReportsPage::addReport);
+    connect(m_evalBtn, &QPushButton::clicked, this, &ReportsPage::evaluateNow);
+    connect(m_clearBtn, &QPushButton::clicked, this, &ReportsPage::clearReports);
+    connect(m_recordCb, &QCheckBox::toggled, this, [this](bool on) {
+        m_lastSampledStep = -1;
+        // Recording is an explicit request to watch the history: bring the
+        // shared Monitor Plot to the front instead of a private chart.
+        if (on && m_plotWindow) m_plotWindow->setMode(3);
+        if (on) evaluateNow();
+    });
+
+    if (m_ctrl) {
+        connect(m_ctrl, &CfdController::meshLoaded, this, [this]() {
+            m_specs.clear();
+            m_latest.clear();
+            m_lastSampledStep = -1;
+            if (m_plotWindow)
+                for (const QString& name : m_reportSeries) m_plotWindow->removeReportSeries(name);
+            m_reportSeries.clear();
+            m_table->setRowCount(0);
+            m_rhoSpin->setValue(m_ctrl->settings().rho);
+            refreshPatches();
+        });
+        connect(m_ctrl, &CfdController::caseLoaded, this, [this]() {
+            m_rhoSpin->setValue(m_ctrl->settings().rho);
+            refreshPatches();
+        });
+        connect(m_ctrl, &CfdController::residualsUpdated, this,
+                [this](int, int, double, double, double, double, double, double, double, bool) {
+                    sampleLive();
+                });
+        connect(m_ctrl, &CfdController::finished, this, [this](const QString&) { evaluateNow(); });
+    }
+
+    refreshPatches();
+    updateControlGating();
+    setContent(content);
+}
+
+std::vector<std::string> ReportsPage::selectedPatches() const {
+    std::vector<std::string> out;
+    for (const QListWidgetItem* item : m_patchList->selectedItems())
+        out.push_back(item->text().toStdString());
+    return out;
+}
+
+void ReportsPage::refreshPatches() {
+    if (!m_patchList) return;
+    m_patchList->clear();
+    if (!m_ctrl) return;
+    const auto& res = m_ctrl->meshResult();
+    std::vector<std::string> names;
+    if (res.mesh3) names = res.mesh3->boundaryGroupNames();
+    else if (res.mesh2) names = res.mesh2->boundaryGroupNames();
+    if (names.empty()) {
+        m_statusLabel->setText(tr("Load a CFD mesh to report on its boundaries."));
+        updateControlGating();
+        return;
+    }
+    for (const auto& name : names) m_patchList->addItem(QString::fromStdString(name));
+    m_statusLabel->clear();
+    updateControlGating();
+}
+
+void ReportsPage::updateControlGating() {
+    const bool hasPatches = m_patchList && !m_patchList->selectedItems().isEmpty();
+    const auto type = static_cast<cfd::ReportType>(m_typeCombo->currentData().toInt());
+    if (m_fieldCombo) m_fieldCombo->setEnabled(usesField(type));
+    if (m_refGroup) m_refGroup->setEnabled(type == cfd::ReportType::ForceCoefficients);
+    if (m_addBtn) m_addBtn->setEnabled(hasPatches);
+    if (m_evalBtn) m_evalBtn->setEnabled(!m_specs.empty());
+    if (m_clearBtn) m_clearBtn->setEnabled(!m_specs.empty());
+}
+
+void ReportsPage::addReport() {
+    if (!m_ctrl) return;
+    const auto patches = selectedPatches();
+    if (patches.empty()) return;
+    const auto type = static_cast<cfd::ReportType>(m_typeCombo->currentData().toInt());
+    const auto field = static_cast<cfd::ReportField>(m_fieldCombo->currentData().toInt());
+
+    cfd::ReportSpec spec;
+    spec.type = type;
+    spec.field = field;
+    spec.patches = patches;
+    spec.rhoRef = m_rhoSpin->value();
+    spec.uRef = m_uRefSpin->value();
+    spec.aRef = m_aRefSpin->value();
+    spec.lRef = m_lRefSpin->value();
+    const QString patchText = patches.size() == 1
+        ? QString::fromStdString(patches.front())
+        : tr("%1 patches").arg(patches.size());
+    spec.name = QString("%1 %2 (%3)")
+                    .arg(QString::fromUtf8(cfd::reportTypeName(type)))
+                    .arg(m_specs.size() + 1)
+                    .arg(patchText)
+                    .toStdString();
+
+    m_specs.push_back(std::move(spec));
+    evaluateNow();
+    updateControlGating();
+}
+
+void ReportsPage::clearReports() {
+    m_specs.clear();
+    m_latest.clear();
+    m_lastSampledStep = -1;
+    m_table->setRowCount(0);
+    if (m_plotWindow) {
+        // Only the series this page owns; residual and other monitor series stay.
+        for (const QString& name : m_reportSeries) m_plotWindow->removeReportSeries(name);
+    }
+    m_reportSeries.clear();
+    m_statusLabel->clear();
+    updateControlGating();
+}
+
+void ReportsPage::evaluateNow() {
+    if (!m_ctrl || m_specs.empty()) return;
+    m_latest = m_ctrl->evaluateReports(m_specs);
+    if (m_latest.empty()) {
+        m_statusLabel->setText(tr("No solution yet - run the solver to get field data."));
+        return;
+    }
+    rebuildTable();
+    int iteration = m_latest.front().iteration;
+    m_statusLabel->setText(tr("%1 report(s) at iteration %2").arg(m_latest.size()).arg(iteration));
+    if (m_recordCb->isChecked()) appendHistory(m_latest);
+}
+
+void ReportsPage::sampleLive() {
+    if (!m_ctrl || !m_recordCb->isChecked() || m_specs.empty()) return;
+    // One sample per published solver frame: the frame bus already honours the
+    // toolbar's update cadence, so a long run cannot flood the history.
+    const auto slot = m_ctrl->latestFrameSlot();
+    const int step = slot ? slot->step : m_ctrl->latestStep();
+    if (step == m_lastSampledStep) return;
+    m_lastSampledStep = step;
+    m_latest = m_ctrl->evaluateReports(m_specs);
+    if (m_latest.empty()) return;
+    rebuildTable();
+    appendHistory(m_latest);
+    m_statusLabel->setText(tr("%1 report(s) at iteration %2").arg(m_latest.size()).arg(step));
+}
+
+void ReportsPage::appendHistory(const std::vector<cfd::ReportSample>& samples) {
+    if (!m_plotWindow) return;
+    for (const auto& sample : samples) {
+        for (const auto& value : sample.values) {
+            if (!std::isfinite(value.value)) continue;
+            const QString series = QString::fromStdString(sample.specName) + ": "
+                                 + QString::fromStdString(value.label);
+            m_plotWindow->appendReportPoint(series, static_cast<float>(sample.iteration),
+                                            static_cast<float>(value.value));
+            m_reportSeries.insert(series);
+        }
+    }
+}
+
+void ReportsPage::rebuildTable() {
+    int rows = 0;
+    for (const auto& sample : m_latest) rows += static_cast<int>(sample.values.size());
+    m_table->setRowCount(rows);
+    int row = 0;
+    for (const auto& sample : m_latest) {
+        for (const auto& value : sample.values) {
+            m_table->setItem(row, 0, new QTableWidgetItem(QString::fromStdString(sample.specName)));
+            m_table->setItem(row, 1, new QTableWidgetItem(QString::fromStdString(value.label)));
+            const QString text = std::isfinite(value.value)
+                ? QString::number(value.value, 'g', 6) : QStringLiteral("n/a");
+            m_table->setItem(row, 2, new QTableWidgetItem(text));
+            ++row;
+        }
+    }
+}
+
+} // namespace sidebar

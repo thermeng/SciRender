@@ -59,7 +59,9 @@ struct MeshBuildPolicy {
                              std::vector<int>* outTrianglePatch = nullptr) {
         (void)patchOfFace; (void)outTrianglePatch;
         if constexpr (Dim == 2) {
-            // Every cell is a surface polygon: fan-triangulate it.
+            // Every cell is a surface polygon: fan-triangulate it. Cell loops are
+            // not guaranteed CCW, so each triangle is emitted facing +Z (the
+            // plane 2D meshes are drawn in) or culling hides inverted cells.
             for (const auto& cell : m.cells()) {
                 if (cell.size() < 3) continue;
                 bool inRange = true;
@@ -67,10 +69,23 @@ struct MeshBuildPolicy {
                     if (v >= m.vertices().size()) { inRange = false; break; }
                 }
                 if (!inRange) continue;
+                auto emitTriangle = [&](std::size_t a, std::size_t b, std::size_t c) {
+                    const auto& pa = m.vertices()[a];
+                    const auto& pb = m.vertices()[b];
+                    const auto& pc = m.vertices()[c];
+                    const double area2 = (pb[0] - pa[0]) * (pc[1] - pa[1]) -
+                                         (pb[1] - pa[1]) * (pc[0] - pa[0]);
+                    rm.indices.push_back(static_cast<std::uint32_t>(a));
+                    if (area2 < 0.0) {
+                        rm.indices.push_back(static_cast<std::uint32_t>(c));
+                        rm.indices.push_back(static_cast<std::uint32_t>(b));
+                    } else {
+                        rm.indices.push_back(static_cast<std::uint32_t>(b));
+                        rm.indices.push_back(static_cast<std::uint32_t>(c));
+                    }
+                };
                 for (std::size_t i = 1; i + 1 < cell.size(); ++i) {
-                    rm.indices.push_back(static_cast<std::uint32_t>(cell[0]));
-                    rm.indices.push_back(static_cast<std::uint32_t>(cell[i]));
-                    rm.indices.push_back(static_cast<std::uint32_t>(cell[i + 1]));
+                    emitTriangle(cell[0], cell[i], cell[i + 1]);
                 }
             }
             // Wireframe: emit boundary cycle edges of every cell, deduped so
@@ -118,11 +133,36 @@ struct MeshBuildPolicy {
                 if (!inRange) continue;
                 const int patchId = (patchOfFace && f < patchOfFace->size() && (*patchOfFace)[f] >= 0)
                                   ? (*patchOfFace)[f] : 0;
-                for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
-                    rm.indices.push_back(static_cast<std::uint32_t>(loop[0]));
-                    rm.indices.push_back(static_cast<std::uint32_t>(loop[i]));
-                    rm.indices.push_back(static_cast<std::uint32_t>(loop[i + 1]));
+                // The stored loop follows the owner cell's order, while
+                // faceNormal() is oriented outward separately. Emit every
+                // triangle facing outward, or back-face culling deletes half
+                // the visible surface and shading normals point inward.
+                const auto& fn = m.faceNormal(f);
+                auto emitTriangle = [&](std::size_t a, std::size_t b, std::size_t c) {
+                    const auto& pa = m.vertices()[a];
+                    const auto& pb = m.vertices()[b];
+                    const auto& pc = m.vertices()[c];
+                    double gx = 0.0, gy = 0.0, gz = 0.0;
+                    if constexpr (Dim == 3) {
+                        const double e1[3] = {pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]};
+                        const double e2[3] = {pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]};
+                        gx = e1[1] * e2[2] - e1[2] * e2[1];
+                        gy = e1[2] * e2[0] - e1[0] * e2[2];
+                        gz = e1[0] * e2[1] - e1[1] * e2[0];
+                    }
+                    const double dot = gx * fn[0] + gy * fn[1] + gz * fn[2];
+                    rm.indices.push_back(static_cast<std::uint32_t>(a));
+                    if (dot < 0.0) {
+                        rm.indices.push_back(static_cast<std::uint32_t>(c));
+                        rm.indices.push_back(static_cast<std::uint32_t>(b));
+                    } else {
+                        rm.indices.push_back(static_cast<std::uint32_t>(b));
+                        rm.indices.push_back(static_cast<std::uint32_t>(c));
+                    }
                     if (outTrianglePatch) outTrianglePatch->push_back(patchId);
+                };
+                for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
+                    emitTriangle(loop[0], loop[i], loop[i + 1]);
                 }
                 for (std::size_t i = 0; i < loop.size(); ++i) {
                     const auto a = static_cast<std::uint32_t>(loop[i]);

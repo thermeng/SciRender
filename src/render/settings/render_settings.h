@@ -922,7 +922,7 @@ enum class PlotMode { Histogram = 0, Line = 1, Monitor = 2 };
 // ---- Plots parameters (sidebar-owned; PlotWindow consumes) ----
       // Not render state: no markStateDirty(), they never reach the Renderer.
       int getPlotMode() const { return m_plotMode; }
-       void setPlotMode(int v) { int m = (v >= 0 && v <= 2) ? v : 0; if (m_plotMode != m) { m_plotMode = m; emit plotSettingsChanged(); } }
+       void setPlotMode(int v) { int m = (v >= 0 && v <= 3) ? v : 0; if (m_plotMode != m) { m_plotMode = m; emit plotSettingsChanged(); } }
       QString getHistField() const { return m_histField; }
       void setHistField(const QString& v) { if (m_histField != v) { m_histField = v; emit plotSettingsChanged(); } }
       int getHistPlacement() const { return m_histPlacement; }
@@ -1251,7 +1251,7 @@ private:
     QStringList recentFiles;
 
     // ---- Plots parameters (see plotSettingsChanged) ----
-    int m_plotMode = 0;           // 0 = Histogram, 1 = Line Plot
+    int m_plotMode = 0;           // 0 = Histogram, 1 = Line Plot, 2 = Residual Monitor, 3 = Report Monitor
     QString m_histField;          // empty → refresh defaults to active scalar
     int m_histPlacement = 0;      // 0 = Vertex, 1 = Cell
     int m_histBins = 64;

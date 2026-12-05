@@ -3,6 +3,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QGridLayout>
 #include <QLabel>
 #include <QLayout>
 #include <QListWidget>
@@ -48,7 +49,7 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
     modeHeader->setObjectName("modeHeader");
     lay->addWidget(modeHeader);
 
-    auto* modeRow = new QHBoxLayout;
+    auto* modeRow = new QGridLayout;
     modeRow->setSpacing(4);
     m_modeHistBtn = new QToolButton(content);
     m_modeHistBtn->setText(tr("Histogram"));
@@ -68,9 +69,17 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
     m_modeResidualBtn->setAutoExclusive(true);
     m_modeResidualBtn->setFixedHeight(sb::kControlHeight + 2);
     m_modeResidualBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    modeRow->addWidget(m_modeHistBtn, 1);
-    modeRow->addWidget(m_modeLineBtn, 1);
-    modeRow->addWidget(m_modeResidualBtn, 1);
+    m_modeReportBtn = new QToolButton(content);
+    m_modeReportBtn->setText(tr("Reports"));
+    m_modeReportBtn->setCheckable(true);
+    m_modeReportBtn->setAutoExclusive(true);
+    m_modeReportBtn->setFixedHeight(sb::kControlHeight + 2);
+    m_modeReportBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    // 2x2 so four mode names fit the 240px sidebar without eliding.
+    modeRow->addWidget(m_modeHistBtn, 0, 0);
+    modeRow->addWidget(m_modeLineBtn, 0, 1);
+    modeRow->addWidget(m_modeResidualBtn, 1, 0);
+    modeRow->addWidget(m_modeReportBtn, 1, 1);
     lay->addLayout(modeRow);
 
     // --- parameter stack: one pane per mode ---
@@ -415,6 +424,137 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
     m_paramStack->addWidget(histPane);
     m_paramStack->addWidget(linePane);
     m_paramStack->addWidget(monitorPane);
+
+    // Report monitor pane: same controls as the residual monitor, wired to the
+    // separate report canvas. The series list is rebuilt from whatever the
+    // Reports page has recorded (report names are dynamic).
+    auto* reportPane = new QWidget;
+    {
+        auto* rl = new QVBoxLayout(reportPane);
+        rl->setContentsMargins(0, 0, 0, 0);
+        rl->setSpacing(4);
+
+        auto* logCb = new QCheckBox(tr("Log scale"));
+        logCb->setChecked(false); // forces and coefficients can be <= 0
+        rl->addWidget(logCb);
+        auto* legendCb = new QCheckBox(tr("Legend"));
+        legendCb->setChecked(true);
+        rl->addWidget(legendCb);
+
+        auto* histRow = new QHBoxLayout;
+        histRow->setSpacing(6);
+        auto* histLabel = new QLabel(tr("History"));
+        histLabel->setFixedWidth(56);
+        auto* histCombo = new QComboBox;
+        histCombo->addItems({tr("All"), tr("Last N")});
+        histRow->addWidget(histLabel, 0, Qt::AlignVCenter);
+        histRow->addWidget(histCombo, 1);
+        rl->addLayout(histRow);
+
+        auto* nRow = new QHBoxLayout;
+        nRow->setSpacing(6);
+        auto* nLabel = new QLabel(tr("N"));
+        nLabel->setFixedWidth(56);
+        auto* nSpin = new QSpinBox;
+        nSpin->setRange(10, 100000);
+        nSpin->setValue(1000);
+        nSpin->setEnabled(false);
+        nRow->addWidget(nLabel, 0, Qt::AlignVCenter);
+        nRow->addWidget(nSpin, 1);
+        rl->addLayout(nRow);
+
+        auto* yminRow = new QHBoxLayout;
+        yminRow->setSpacing(6);
+        auto* yminLabel = new QLabel(tr("Y min"));
+        yminLabel->setFixedWidth(56);
+        auto* yminSpin = new QDoubleSpinBox;
+        yminSpin->setRange(-1e12, 1e12);
+        yminSpin->setValue(0.0);
+        yminSpin->setEnabled(false);
+        yminRow->addWidget(yminLabel, 0, Qt::AlignVCenter);
+        yminRow->addWidget(yminSpin, 1);
+        rl->addLayout(yminRow);
+
+        auto* ymaxRow = new QHBoxLayout;
+        ymaxRow->setSpacing(6);
+        auto* ymaxLabel = new QLabel(tr("Y max"));
+        ymaxLabel->setFixedWidth(56);
+        auto* ymaxSpin = new QDoubleSpinBox;
+        ymaxSpin->setRange(-1e12, 1e12);
+        ymaxSpin->setValue(1.0);
+        ymaxSpin->setEnabled(false);
+        ymaxRow->addWidget(ymaxLabel, 0, Qt::AlignVCenter);
+        ymaxRow->addWidget(ymaxSpin, 1);
+        rl->addLayout(ymaxRow);
+
+        auto* autoYCb = new QCheckBox(tr("Auto Y"));
+        autoYCb->setChecked(true);
+        rl->addWidget(autoYCb);
+
+        auto* seriesLabel = new QLabel(tr("Series"));
+        seriesLabel->setObjectName("reportSeriesLabel");
+        rl->addWidget(seriesLabel);
+        auto* seriesHost = new QWidget;
+        auto* seriesLay = new QVBoxLayout(seriesHost);
+        seriesLay->setContentsMargins(0, 0, 0, 0);
+        seriesLay->setSpacing(2);
+        rl->addWidget(seriesHost);
+        rl->addStretch(1);
+
+        auto rebuildReportSeries = [this, seriesLay]() {
+            if (!m_plotWindow) return;
+            while (QLayoutItem* item = seriesLay->takeAt(0)) {
+                if (QWidget* w = item->widget()) w->deleteLater();
+                delete item;
+            }
+            for (const QString& name : m_plotWindow->reportAvailableSeries()) {
+                auto* cb = new QCheckBox(name);
+                cb->setChecked(m_plotWindow->isReportSeriesVisible(name));
+                QObject::connect(cb, &QCheckBox::toggled, this, [this, name](bool on) {
+                    if (m_plotWindow) m_plotWindow->setReportSeriesVisible(name, on);
+                });
+                seriesLay->addWidget(cb);
+            }
+        };
+        rebuildReportSeries();
+        if (m_plotWindow)
+            QObject::connect(m_plotWindow, &PlotWindow::reportSeriesChanged, this, rebuildReportSeries);
+
+        QObject::connect(logCb, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_plotWindow) m_plotWindow->setReportLogScale(on);
+        });
+        QObject::connect(legendCb, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_plotWindow) m_plotWindow->setReportLegendVisible(on);
+        });
+        QObject::connect(histCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                         [this, nSpin](int idx) {
+                             if (m_plotWindow) m_plotWindow->setReportHistoryWindow(idx == 1 ? nSpin->value() : 0);
+                         });
+        QObject::connect(nSpin, QOverload<int>::of(&QSpinBox::valueChanged), this,
+                         [this, histCombo](int v) {
+                             if (histCombo->currentIndex() == 1 && m_plotWindow)
+                                 m_plotWindow->setReportHistoryWindow(v);
+                         });
+        QObject::connect(histCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), nSpin,
+                         [nSpin](int idx) { nSpin->setEnabled(idx == 1); });
+        QObject::connect(autoYCb, &QCheckBox::toggled, this, [this, yminSpin, ymaxSpin](bool on) {
+            yminSpin->setEnabled(!on);
+            ymaxSpin->setEnabled(!on);
+            if (m_plotWindow)
+                m_plotWindow->setReportYRange(on, static_cast<float>(yminSpin->value()),
+                                              static_cast<float>(ymaxSpin->value()));
+        });
+        auto applyYRange = [this, autoYCb, yminSpin, ymaxSpin]() {
+            if (!autoYCb->isChecked() && m_plotWindow)
+                m_plotWindow->setReportYRange(false, static_cast<float>(yminSpin->value()),
+                                              static_cast<float>(ymaxSpin->value()));
+        };
+        QObject::connect(yminSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                         [applyYRange](double) { applyYRange(); });
+        QObject::connect(ymaxSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
+                         [applyYRange](double) { applyYRange(); });
+    }
+    m_paramStack->addWidget(reportPane);
     lay->addWidget(m_paramStack, 0);
 
     // --- export group ---
@@ -445,11 +585,13 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
         if (m_modeHistBtn) { m_modeHistBtn->blockSignals(true); m_modeHistBtn->setChecked(mode == 0); m_modeHistBtn->blockSignals(false); }
         if (m_modeLineBtn) { m_modeLineBtn->blockSignals(true); m_modeLineBtn->setChecked(mode == 1); m_modeLineBtn->blockSignals(false); }
     if (m_modeResidualBtn) { m_modeResidualBtn->blockSignals(true); m_modeResidualBtn->setChecked(mode == 2); m_modeResidualBtn->blockSignals(false); }
+    if (m_modeReportBtn) { m_modeReportBtn->blockSignals(true); m_modeReportBtn->setChecked(mode == 3); m_modeReportBtn->blockSignals(false); }
     });
 
     connect(m_modeHistBtn, &QToolButton::toggled, this, [this](bool on) { if (on && S()->getPlotMode() != 0) S()->setPlotMode(0); });
     connect(m_modeLineBtn, &QToolButton::toggled, this, [this](bool on) { if (on && S()->getPlotMode() != 1) S()->setPlotMode(1); });
     connect(m_modeResidualBtn, &QToolButton::toggled, this, [this](bool on) { if (on && S()->getPlotMode() != 2) S()->setPlotMode(2); });
+    connect(m_modeReportBtn, &QToolButton::toggled, this, [this](bool on) { if (on && S()->getPlotMode() != 3) S()->setPlotMode(3); });
 
     connect(m_histFieldCombo, &QComboBox::currentTextChanged, this, [this](const QString& t) {
         if (t == tr("(no scalar fields)")) return;
@@ -512,6 +654,7 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
         if (m_modeHistBtn) m_modeHistBtn->setChecked(mode == 0);
         if (m_modeLineBtn) m_modeLineBtn->setChecked(mode == 1);
         if (m_modeResidualBtn) m_modeResidualBtn->setChecked(mode == 2);
+        if (m_modeReportBtn) m_modeReportBtn->setChecked(mode == 3);
     }
 
     setContent(content);

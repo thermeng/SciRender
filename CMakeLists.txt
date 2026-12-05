@@ -225,6 +225,8 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/cfd/material.h
         src/cfd/convergence_policy.h
         src/cfd/convergence_policy.cpp
+        src/cfd/reports.h
+        src/cfd/reports.cpp
         src/cfd/field_utils.h
         src/cfd/mesh_build_policy.h
         src/cfd/mesh_quality.h
@@ -407,6 +409,8 @@ if(SCIRENDER_BUILD_APP)
         src/ui/pages/plots_page.cpp
         src/ui/pages/cfd_case_page.h
         src/ui/pages/cfd_case_page.cpp
+        src/ui/pages/reports_page.h
+        src/ui/pages/reports_page.cpp
         src/ui/controllers/cfd_controller.h
         src/ui/controllers/cfd_controller.cpp
         src/ui/pages/postproc_page.h

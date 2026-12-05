@@ -469,6 +469,7 @@ static const NavSection navSections[] = {
       QT_TRANSLATE_NOOP("MainWindow", "Histograms need a mesh with scalar data. "
                                       "Load a mesh with scalars, for example a .vtu.") },
     { "CFD",             NavCapability::Always,        nullptr },
+    { "Reports",         NavCapability::Always,        nullptr },
 };
 static constexpr int kNavSectionCount = int(sizeof(navSections) / sizeof(navSections[0]));
 
@@ -590,6 +591,12 @@ void MainWindow::setupSidebar() {
         return plotsPage;
     });
     registerSectionFactory(14, [this]() -> sidebar::SidebarPage* { return ensureCfdPage(); });
+    registerSectionFactory(15, [this]() -> sidebar::SidebarPage* {
+        // Reports read the CFD controller's mesh and solution state and feed
+        // the shared Monitor Plot (no private chart in the page).
+        return new sidebar::ReportsPage(m_settings, ensureCfdPage()->controller(),
+                                        ensurePlotWindow());
+    });
 
     rightLayout->addWidget(m_sectionStack, 1);
     m_sectionStack->setVisible(false);
@@ -603,7 +610,7 @@ void MainWindow::setupSidebar() {
                << " usableContent=" << (kSidebarWidth - 20) << "\n";
             const char* names[] = {"MeshInfo","Lighting","Clipping","Scalar",
                                    "Probe","Vectors","Streamlines","Volume","PlaneSection",
-                                   "Isosurface","PostProc","Screenshot","Animation","Plots","CFD"};
+                                   "Isosurface","PostProc","Screenshot","Animation","Plots","CFD","Reports"};
             for (int i = 0; i < m_sectionStack->count(); ++i) {
                 QWidget* page = m_sectionStack->widget(i);
                 QScrollArea* sa = page->findChild<QScrollArea*>();

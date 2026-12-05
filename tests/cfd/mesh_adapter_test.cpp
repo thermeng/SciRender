@@ -20,6 +20,8 @@
 
 #include <doctest/doctest.h>
 
+#include <glm/geometric.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -339,6 +341,83 @@ TEST_CASE("cfd.mesh_adapter.pipe_3d_loads_with_surface_and_topology") {
     const double bboxVolume = (hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]);
     CHECK(totalVolume > 0.0);
     CHECK(totalVolume <= bboxVolume * (1.0 + 1e-9));
+}
+
+TEST_CASE("cfd.mesh_adapter.surface_winding_is_consistent_and_outward") {
+    // Culling is only correct when the rendered boundary surface is
+    // consistently wound and faces outward. The mesh stores each face loop in
+    // owner-cell order and orients only the face *normal* separately, so the
+    // render surface must re-orient each emitted triangle or back-face culling
+    // deletes a random half of the visible surface.
+    test_support::requireSample("cfd/pipe_3d.msh");
+    const auto res = cfd::loadMesh(test_support::samplePath("cfd/pipe_3d.msh").string());
+    REQUIRE_MESSAGE(res.error.empty(), res.error);
+    REQUIRE(res.mesh3);
+    REQUIRE(res.renderMesh);
+    const auto& mesh = *res.mesh3;
+    const auto& rm = *res.renderMesh;
+    REQUIRE_FALSE(rm.indices.empty());
+
+    auto sourceVertex = [&](std::uint32_t rendered) {
+        if (rendered < rm.vertexSourceIndex.size()) return rm.vertexSourceIndex[rendered];
+        return rendered;
+    };
+
+    // In a consistently oriented closed surface every directed edge (a,b)
+    // appears exactly as often as its reverse (b,a).
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> directed;
+    for (std::size_t t = 0; t + 2 < rm.indices.size(); t += 3) {
+        const std::uint32_t a = sourceVertex(rm.indices[t]);
+        const std::uint32_t b = sourceVertex(rm.indices[t + 1]);
+        const std::uint32_t c = sourceVertex(rm.indices[t + 2]);
+        ++directed[{a, b}];
+        ++directed[{b, c}];
+        ++directed[{c, a}];
+    }
+    std::size_t mismatchedEdges = 0;
+    for (const auto& [edge, count] : directed) {
+        const auto rev = directed.find({edge.second, edge.first});
+        const int revCount = rev == directed.end() ? 0 : rev->second;
+        if (revCount != count) ++mismatchedEdges;
+    }
+    CHECK(mismatchedEdges == 0);
+
+    // Outward, not merely consistent: the signed volume of a closed surface
+    // is positive only when its triangles face away from the enclosed volume.
+    double signedVolume = 0.0;
+    for (std::size_t t = 0; t + 2 < rm.indices.size(); t += 3) {
+        auto pos = [&](std::uint32_t i) {
+            return glm::dvec3(rm.vertices[i * 3], rm.vertices[i * 3 + 1], rm.vertices[i * 3 + 2]);
+        };
+        const glm::dvec3 a = pos(rm.indices[t]);
+        const glm::dvec3 b = pos(rm.indices[t + 1]);
+        const glm::dvec3 c = pos(rm.indices[t + 2]);
+        signedVolume += glm::dot(a, glm::cross(b, c));
+    }
+    CHECK(signedVolume > 0.0);
+}
+
+TEST_CASE("cfd.mesh_adapter.surface_2d_faces_front") {
+    // Same root cause as the 3D winding test: a flat surface must be wound
+    // consistently CCW (+Z front) or back-face culling hides random cells.
+    test_support::requireSample("cfd/CavityQuad_129x129.msh");
+    const auto res = cfd::loadMesh(test_support::samplePath("cfd/CavityQuad_129x129.msh").string());
+    REQUIRE_MESSAGE(res.error.empty(), res.error);
+    REQUIRE(res.renderMesh);
+    const auto& rm = *res.renderMesh;
+    REQUIRE_FALSE(rm.indices.empty());
+    std::size_t inverted = 0;
+    for (std::size_t t = 0; t + 2 < rm.indices.size(); t += 3) {
+        auto pos = [&](std::uint32_t i) {
+            return glm::dvec2(rm.vertices[i * 3], rm.vertices[i * 3 + 1]);
+        };
+        const glm::dvec2 a = pos(rm.indices[t]);
+        const glm::dvec2 b = pos(rm.indices[t + 1]);
+        const glm::dvec2 c = pos(rm.indices[t + 2]);
+        const double area2 = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (area2 < 0.0) ++inverted;
+    }
+    CHECK(inverted == 0);
 }
 
 } // namespace

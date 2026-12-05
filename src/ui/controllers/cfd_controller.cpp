@@ -1082,3 +1082,26 @@ std::shared_ptr<const RenderMesh> CfdController::resultMesh() const {
     if (!state.hasFields()) return nullptr;
     return m_session->buildResult(m_mesh.renderMesh, state, m_settings, m_patchBCs);
 }
+
+cfd::SolutionSnapshot CfdController::currentSolution() const {
+    const auto step = m_latestStep.load();
+    if (step && step->state && step->state->hasFields()) return *step->state;
+    return m_state;
+}
+
+std::vector<cfd::ReportSample> CfdController::evaluateReports(
+    const std::vector<cfd::ReportSpec>& specs) const {
+    const cfd::SolutionSnapshot state = currentSolution();
+    if (specs.empty() || !state.hasFields()) return {};
+    int iteration = 0;
+    double time = 0.0;
+    if (const auto step = m_latestStep.load()) {
+        iteration = step->step;
+        time = step->time;
+    }
+    if (m_mesh.mesh3)
+        return cfd::evaluateReports(*m_mesh.mesh3, state, m_settings, specs, m_patchBCs, iteration, time);
+    if (m_mesh.mesh2)
+        return cfd::evaluateReports(*m_mesh.mesh2, state, m_settings, specs, m_patchBCs, iteration, time);
+    return {};
+}

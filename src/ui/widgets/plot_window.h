@@ -45,6 +45,17 @@ public:
     void appendResidual(int iteration, int dim, double continuity,
                        double momU, double momV, double momW,
                        double k, double omega, double maxYPlus, bool hasTurb);
+    // Append one point to the report monitor (boundary reports). Kept apart
+    // from the residual monitor: different scales, lifetimes and controls.
+    void appendReportPoint(const QString& name, float x, float y);
+    void removeReportSeries(const QString& name);
+    void setReportLogScale(bool on);
+    void setReportLegendVisible(bool on);
+    void setReportHistoryWindow(int n);
+    void setReportYRange(bool autoRange, float ymin, float ymax);
+    void setReportSeriesVisible(const QString& name, bool on);
+    bool isReportSeriesVisible(const QString& name) const { return !m_hiddenReportSeries.contains(name); }
+    QStringList reportAvailableSeries() const { return m_reportAvailableSeries; }
     void setMonitorLogScale(bool on);
     void setMonitorLegendVisible(bool on);
     void setMonitorHistoryWindow(int n);
@@ -60,6 +71,8 @@ public:
     void exportPng();
     void exportMonitorCsv();
     void exportMonitorPng();
+    void exportReportCsv();
+    void exportReportPng();
 
 Q_SIGNALS:
 signals:
@@ -67,6 +80,7 @@ signals:
     void requestOpenControls();
     void pinnedListChanged();
     void monitorSeriesChanged();
+    void reportSeriesChanged();
 
 public slots:
     void togglePinnedLine(int index);
@@ -81,6 +95,14 @@ private:
     void recomputeLine();
     void updateResidualPlot();
     void trimMonitorHistory();
+    // One place that owns the post-append bookkeeping for every monitor series.
+    void afterMonitorAppend();
+    void rebuildMonitorAvailableSeries();
+    // Report monitor: same machinery, separate canvas and series.
+    void updateReportPlot();
+    void trimReportHistory();
+    void afterReportAppend();
+    void rebuildReportAvailableSeries();
     void updateStatsLabel();
     void exportHistogramCsv();
     void exportHistogramPng();
@@ -106,6 +128,15 @@ private:
     // checkboxes are the single source of truth for per-series visibility.
     QSet<QString> m_hiddenMonitorSeries;
     QStringList m_monitorAvailableSeries;
+
+    // Report monitor (boundary reports), deliberately separate from residuals.
+    MonitorPlotWidget* m_reportPlot = nullptr;
+    QLabel* m_reportStats = nullptr;
+    QLabel* m_reportStatus = nullptr;
+    std::vector<PlotSeries> m_reportSeries;
+    int m_reportHistoryWindow = 0; // 0 = all
+    QSet<QString> m_hiddenReportSeries;
+    QStringList m_reportAvailableSeries;
     QTimer* m_recomputeTimer = nullptr;
     int m_mode = 0;
     // cached line data for export (primary = user-selected placement;

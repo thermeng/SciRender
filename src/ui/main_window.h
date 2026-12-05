@@ -40,6 +40,7 @@ class QColorDialog;
 #include "ui/pages/animation_page.h"
 #include "ui/pages/plots_page.h"
 #include "ui/pages/cfd_case_page.h"
+#include "ui/pages/reports_page.h"
 
 class PlotWindow;
 

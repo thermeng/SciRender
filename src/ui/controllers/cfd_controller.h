@@ -14,6 +14,7 @@
 #include "cfd/cfd_types.h"
 #include "cfd/cfd_mesh_adapter.h"
 #include "cfd/cfd_session.h"
+#include "cfd/reports.h"
 #include "cfd/solution_state.h"
 #include "cfd/transient_frame.h"
 #include "core/post_fields.h"
@@ -141,6 +142,11 @@ public:
     // Dimension-aware form used by the 3D UI path (supplies uz as well).
     std::shared_ptr<const RenderMesh> initialize(const cfd::InitConditions& ic);
     std::shared_ptr<const RenderMesh> resultMesh() const;
+    // Best available solution state: the newest published frame, else the
+    // last captured state (paused/finished run).
+    cfd::SolutionSnapshot currentSolution() const;
+    // Boundary reports over the loaded mesh and current solution.
+    std::vector<cfd::ReportSample> evaluateReports(const std::vector<cfd::ReportSpec>& specs) const;
     // Frame bus (Phase 2): latest immutable frame produced off the UI thread.
     // The slot is the single publish point — mesh, snapshot and status always
     // belong to the same time step.
