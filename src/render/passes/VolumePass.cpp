@@ -62,8 +62,22 @@ void VolumePass::draw(const RenderRenderState& state, const glm::mat4& view, con
     boxMin_ = boxMin;
     boxMax_ = boxMax;
 
-    // Save engine state we mutate; restored automatically on scope exit.
-    GLStateGuard guard;
+    // Save only the state this pass mutates (blend + depth + program). The full
+    // GLStateGuard queries ~25 GL values per construction; this pass touches
+    // only these, so query just them (shadow-state subset, audit #5).
+    GLboolean blendWas = glIsEnabled(GL_BLEND);
+    GLint blendSrcRgb = 0, blendDstRgb = 0, blendSrcA = 0, blendDstA = 0;
+    glGetIntegerv(GL_BLEND_SRC_RGB, &blendSrcRgb);
+    glGetIntegerv(GL_BLEND_DST_RGB, &blendDstRgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrcA);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDstA);
+    GLint blendEqRgb = 0, blendEqA = 0;
+    glGetIntegerv(GL_BLEND_EQUATION_RGB, &blendEqRgb);
+    glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &blendEqA);
+    GLboolean depthWas = glIsEnabled(GL_DEPTH_TEST);
+    GLint depthFunc = 0; glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    GLboolean depthMask = GL_TRUE; { GLint m = 0; glGetIntegerv(GL_DEPTH_WRITEMASK, &m); depthMask = m ? GL_TRUE : GL_FALSE; }
+    GLint prevProgram = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
 
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -81,14 +95,12 @@ void VolumePass::draw(const RenderRenderState& state, const glm::mat4& view, con
     glUniform3fv(locCamPos_, 1, glm::value_ptr(camPos));
     glUniform1i(locOrtho_, state.orthographic ? 1 : 0);
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_3D, volumeTex);
+    glBindTextureUnit(0, volumeTex);
     glUniform1i(locVolumeTex_, 0);
 
     // Occupancy mask (unstructured meshes only). Unit 3 keeps 0..2 untouched.
     if (occupancyTex) {
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_3D, occupancyTex);
+        glBindTextureUnit(3, occupancyTex);
         if (locOccupancyTex_ != -1) glUniform1i(locOccupancyTex_, 3);
         if (locHasOccupancy_ != -1) glUniform1i(locHasOccupancy_, 1);
     } else if (locHasOccupancy_ != -1) {
@@ -126,8 +138,7 @@ void VolumePass::draw(const RenderRenderState& state, const glm::mat4& view, con
     ensureTransferTex(state);
     if (locTFEnabled_ != -1) glUniform1i(locTFEnabled_, state.volumeTFEnabled ? 1 : 0);
     if (transferTex_.has()) {
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_1D, transferTex_.get());
+        glBindTextureUnit(2, transferTex_.get());
         if (locTransferTex_ != -1) glUniform1i(locTransferTex_, 2);
     } else {
         if (locTransferTex_ != -1) glUniform1i(locTransferTex_, 2);
@@ -138,8 +149,7 @@ void VolumePass::draw(const RenderRenderState& state, const glm::mat4& view, con
     // uVolumeUseColormap flag alone selects colormapped vs grayscale output,
     // so toggling it can never make the volume vanish.
     if (colormap.volumeTexture() != 0) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_1D, colormap.volumeTexture());
+        glBindTextureUnit(1, colormap.volumeTexture());
         glUniform1i(locLut_, 1);
     } else {
         glUniform1i(locLut_, 0);
@@ -156,7 +166,16 @@ void VolumePass::draw(const RenderRenderState& state, const glm::mat4& view, con
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
 
-    glUseProgram(0);
+    // Restore the state we mutated (targeted, instead of GLStateGuard's ~25
+    // glGet* round-trips).
+    if (blendWas) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    glBlendEquationSeparate(static_cast<GLenum>(blendEqRgb), static_cast<GLenum>(blendEqA));
+    glBlendFuncSeparate(static_cast<GLenum>(blendSrcRgb), static_cast<GLenum>(blendDstRgb),
+                        static_cast<GLenum>(blendSrcA), static_cast<GLenum>(blendDstA));
+    if (depthWas) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    glDepthFunc(static_cast<GLenum>(depthFunc));
+    glDepthMask(depthMask ? GL_TRUE : GL_FALSE);
+    glUseProgram(static_cast<GLuint>(prevProgram));
 }
 
 void VolumePass::clearVolume() {

@@ -111,9 +111,10 @@ void DepthPeelPass::shutdown() {
 void DepthPeelPass::reinitForNewContext() {
     destroyTargets();
     m_peelProgram.reset(); m_peelClipProgram.reset(); m_blitProgram.reset();
-    // GL objects are context-owned; the query is recreated lazily in
-    // ensureTargets, so just drop the handle here.
-    m_query.reset();
+    // GL objects are context-owned; the queries are recreated lazily in
+    // ensureTargets, so just drop the handles here.
+    m_query[0].reset();
+    m_query[1].reset();
 }
 
 void DepthPeelPass::ensureTargets(int w, int h) {
@@ -163,7 +164,8 @@ void DepthPeelPass::ensureTargets(int w, int h) {
     glTextureParameteri(m_opaqueDepth, GL_TEXTURE_COMPARE_MODE, GL_NONE);
 
     glCreateVertexArrays(1, m_dummyVao.ptr());
-    if (!m_query.has()) glGenQueries(1, m_query.ptr());
+    for (int i = 0; i < 2; ++i)
+        if (!m_query[i].has()) glGenQueries(1, m_query[i].ptr());
     m_width = w; m_height = h;
 }
 
@@ -222,12 +224,42 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
         return;
     }
 
-    GLStateGuard guard;
+    // Targeted state save (audit #5): this pass mutates viewport, depth test/mask,
+    // cull, blend and the current program. Query only those instead of the full
+    // GLStateGuard's ~25 glGet* round-trips.
+    GLint savedViewport[4]; glGetIntegerv(GL_VIEWPORT, savedViewport);
+    GLboolean depthTestWas = glIsEnabled(GL_DEPTH_TEST);
+    GLint depthFunc = 0; glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
+    GLboolean depthMaskWas = GL_TRUE; { GLint m = 0; glGetIntegerv(GL_DEPTH_WRITEMASK, &m); depthMaskWas = m ? GL_TRUE : GL_FALSE; }
+    GLboolean cullWas = glIsEnabled(GL_CULL_FACE);
+    GLboolean blendWas = glIsEnabled(GL_BLEND);
+    GLint blendSrcRgb = 0, blendDstRgb = 0, blendSrcA = 0, blendDstA = 0;
+    glGetIntegerv(GL_BLEND_SRC_RGB, &blendSrcRgb);
+    glGetIntegerv(GL_BLEND_DST_RGB, &blendDstRgb);
+    glGetIntegerv(GL_BLEND_SRC_ALPHA, &blendSrcA);
+    glGetIntegerv(GL_BLEND_DST_ALPHA, &blendDstA);
+    GLint blendEqRgb = 0, blendEqA = 0;
+    glGetIntegerv(GL_BLEND_EQUATION_RGB, &blendEqRgb);
+    glGetIntegerv(GL_BLEND_EQUATION_ALPHA, &blendEqA);
+    GLint prevProgram = 0; glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
 
     // Peel count is in ITERATIONS; each resolves up to 2 surfaces.
     int maxIters = std::clamp(state.maxPeelLayers, 1, kMaxPeelIterations);
     ensureTargets(vpW, vpH);
-    if (!m_back.has()) return;   // allocation failed; bail rather than draw garbage
+    if (!m_back.has()) {
+        // Restore the state we saved before bailing.
+        glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+        if (depthTestWas) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+        glDepthFunc(static_cast<GLenum>(depthFunc));
+        glDepthMask(depthMaskWas ? GL_TRUE : GL_FALSE);
+        if (cullWas) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+        if (blendWas) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+        glBlendEquationSeparate(static_cast<GLenum>(blendEqRgb), static_cast<GLenum>(blendEqA));
+        glBlendFuncSeparate(static_cast<GLenum>(blendSrcRgb), static_cast<GLenum>(blendDstRgb),
+                            static_cast<GLenum>(blendSrcA), static_cast<GLenum>(blendDstA));
+        glUseProgram(static_cast<GLuint>(prevProgram));
+        return;
+    }
 
     GLint prevFbo;
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
@@ -393,7 +425,8 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
             glBindTextureUnit(0, m_opaqueDepth);
             glBindTextureUnit(1, m_depthRange[srcSlot]);
             glBindTextureUnit(2, m_front[srcSlot]);
-            glBeginQuery(GL_SAMPLES_PASSED, m_query);
+            GlQuery& curQuery = m_query[pass & 1];
+            glBeginQuery(GL_SAMPLES_PASSED, curQuery);
             for (const auto& m : transparentMeshes) drawTranslucent(m.first, m.second);
             glEndQuery(GL_SAMPLES_PASSED);
         }
@@ -420,11 +453,20 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
         //     remaining layers are sub-pixel -- resolving them further cannot
         //     change a visible pixel, so stop and let the ALPHA mop-up blend
         //     the tail. This is why the user never has to pick a pass count.
-        if (m_query.has() && pass > 0) {
-            GLuint written = 0;
-            glGetQueryObjectuiv(m_query, GL_QUERY_RESULT, &written);
-            if (written <= occlusionThreshold) {
-                peelingDone = true;
+        // Read the PREVIOUS pass's query (one full pass queued behind it) without
+        // stalling: if not ready yet, just skip termination this iteration.
+        if (pass > 0) {
+            GlQuery& prevQuery = m_query[(pass - 1) & 1];
+            if (prevQuery.has()) {
+                GLuint avail = 0;
+                glGetQueryObjectuiv(prevQuery, GL_QUERY_RESULT_AVAILABLE, &avail);
+                if (avail) {
+                    GLuint written = 0;
+                    glGetQueryObjectuiv(prevQuery, GL_QUERY_RESULT, &written);
+                    if (written <= occlusionThreshold) {
+                        peelingDone = true;
+                    }
+                }
             }
         }
         if (peelingDone) break;
@@ -476,6 +518,15 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
     glBindTextureUnit(1, m_back);             // back accumulator
     drawFullscreen();
     glBindVertexArray(0);
-    glUseProgram(0);
-    // GLStateGuard restores blend/depth/cull/sRGB/clear colour on exit.
+    // Restore the state we saved (targeted, instead of GLStateGuard).
+    glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    if (depthTestWas) glEnable(GL_DEPTH_TEST); else glDisable(GL_DEPTH_TEST);
+    glDepthFunc(static_cast<GLenum>(depthFunc));
+    glDepthMask(depthMaskWas ? GL_TRUE : GL_FALSE);
+    if (cullWas) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+    if (blendWas) glEnable(GL_BLEND); else glDisable(GL_BLEND);
+    glBlendEquationSeparate(static_cast<GLenum>(blendEqRgb), static_cast<GLenum>(blendEqA));
+    glBlendFuncSeparate(static_cast<GLenum>(blendSrcRgb), static_cast<GLenum>(blendDstRgb),
+                        static_cast<GLenum>(blendSrcA), static_cast<GLenum>(blendDstA));
+    glUseProgram(static_cast<GLuint>(prevProgram));
 }

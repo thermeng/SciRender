@@ -2,6 +2,9 @@
 
 #include "render/foundation/gl_raii.h"
 
+#include <glm/glm.hpp>
+#include <glm/mat4x4.hpp>
+
 #include <glad/gl.h>
 
 #include <vector>
@@ -24,7 +27,7 @@ struct Mesh {
     int indexCount = 0;
     int vertexCount = 0;
     int edgeCount = 0;  // number of indices in edgeEbo (edge pairs for GL_LINES)
-
+    BoundingVolume bounds;  // AABB (populated in buildMeshGL) for frustum culling
     Mesh() = default;
     Mesh(Mesh&&) = default;
     Mesh& operator=(Mesh&&) = default;
@@ -68,7 +71,8 @@ public:
     void uploadIsosurface(std::shared_ptr<const RenderMesh> isoMesh);
     void snapshotIsosurfaceDrawList(std::vector<std::pair<GLuint, int>>& out,
                                     bool useLod, bool cameraMoving,
-                                    std::vector<int>& outVerts) const;
+                                    std::vector<int>& outVerts,
+                                    const glm::mat4* viewProj = nullptr) const;
 
     // Plane-section slot: one exact cut mesh per slice plane (null = section
     // off), sized to the current slicePlanes list (N sections). No LOD and no
@@ -76,7 +80,8 @@ public:
     // one slot per section, preserving index alignment with slicePlanes.
     void uploadSections(const std::vector<std::shared_ptr<const RenderMesh>>& meshes);
     void snapshotSectionDrawList(std::vector<std::pair<GLuint, int>>& out,
-                                 std::vector<int>& outVerts) const;
+                                 std::vector<int>& outVerts,
+                                 const glm::mat4* viewProj = nullptr) const;
     bool hasSectionMeshes() const;
 
     // Snapshots the draw-list under the mutex so the caller can iterate without
@@ -96,7 +101,8 @@ public:
     void snapshotDrawList(std::vector<std::pair<GLuint, int>>& out,
                            bool useLod, bool cameraMoving,
                            std::vector<int>& outVerts,
-                           std::vector<std::pair<GLuint, int>>* outEdges = nullptr) const;
+                           std::vector<std::pair<GLuint, int>>* outEdges = nullptr,
+                           const glm::mat4* viewProj = nullptr) const;
 
     bool hasMeshes() const { return !meshes_.empty(); }
     bool hasDecimated() const { return hasDecimated_; }
@@ -170,8 +176,6 @@ private:
     mutable std::mutex mutex_;
 
     // PBO double-buffer for scalar SBO streaming (Phase 2.1)
-    GlBuffer scalarPbo_[2];
-    int scalarPboIndex_ = 0;
 
     // Compute shader LOD (GPU-side vertex clustering)
     GlProgram lodProgramAccum;

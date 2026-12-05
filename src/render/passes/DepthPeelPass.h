@@ -39,8 +39,11 @@ public:
                            GLuint meshUbo,
                            const ColormapManager& colormap,
                            const std::vector<std::pair<GLuint,int>>& transparentMeshes);
+    
+    bool hasProgram() const {
+        return (m_peelProgram.has() || m_peelClipProgram.has()) && m_blitProgram.has();
+    }
 
-    bool hasProgram() const { return m_peelProgram.has() || m_peelClipProgram.has(); }
 
 private:
     // Ping-pong slot. Depth range and front accumulator each need two slots;
@@ -94,7 +97,9 @@ private:
     GlTexture m_backTemp;       // RGBA8 per-iteration back peel
     GlTexture m_opaqueDepth;    // single-sample copy of the opaque scene depth
     GlVao m_dummyVao;
-    GlQuery m_query;   // GL_SAMPLES_PASSED, drives automatic termination
+    // Ping-pong queries: pass N draws with query [N&1] while reading the
+    // previous pass's result from [(N-1)&1] without stalling the pipeline.
+    GlQuery m_query[2];   // GL_SAMPLES_PASSED, drives automatic termination
 
     int m_width = 0, m_height = 0;
 };

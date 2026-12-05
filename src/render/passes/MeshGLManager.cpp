@@ -9,6 +9,33 @@
 #include <unordered_map>
 #include <algorithm>
 #include <string>
+namespace {
+// Frustum-cull helper: returns true if the AABB is (at least partially) inside.
+bool aabbInFrustum(const glm::mat4& vp, const BoundingVolume& b) {
+    // Degenerate bounds (point/empty mesh): never cull, stay safe.
+    if ((b.maxX - b.minX) < 1e-9 && (b.maxY - b.minY) < 1e-9 && (b.maxZ - b.minZ) < 1e-9)
+        return true;
+    auto row = [&](int r) { return glm::vec4(vp[0][r], vp[1][r], vp[2][r], vp[3][r]); };
+    glm::vec4 planes[6];
+    planes[0] = row(3) + row(0); // left
+    planes[1] = row(3) - row(0); // right
+    planes[2] = row(3) + row(1); // bottom
+    planes[3] = row(3) - row(1); // top
+    planes[4] = row(3) + row(2); // near
+    planes[5] = row(3) - row(2); // far
+    for (int i = 0; i < 6; ++i) {
+        glm::vec3 n(planes[i]);
+        float px = n.x >= 0.f ? (float)b.maxX : (float)b.minX;
+        float py = n.y >= 0.f ? (float)b.maxY : (float)b.minY;
+        float pz = n.z >= 0.f ? (float)b.maxZ : (float)b.minZ;
+        if (glm::dot(n, glm::vec3(px, py, pz)) + planes[i].w < 0.f)
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+
 
 namespace {
 // Format gate for LOD (decimation). We now allow the regular volumetric grid
@@ -180,6 +207,7 @@ void MeshGLManager::buildMeshGL(const RenderMesh& renderMesh, std::vector<Mesh>&
     Mesh mesh;
     mesh.indexCount = static_cast<int>(renderMesh.indices.size());
     mesh.vertexCount = static_cast<int>(renderMesh.vertices.size() / 3);
+    mesh.bounds = renderMesh.bounds;
 
     glCreateVertexArrays(1, mesh.vao.ptr());
     glCreateBuffers(1, mesh.vbo.ptr());
@@ -438,8 +466,6 @@ void MeshGLManager::clear() {
         hasDecimated_ = false;
         hasFullSource_ = false;
         fullSource_.reset();
-        for (int i=0;i<2;++i) if (scalarPbo_[i].has()) scalarPbo_[i].reset();
-        scalarPboIndex_ = 0;
 
         isosurfaceMeshes_.clear();
         isosurfaceMeshes_.shrink_to_fit();
@@ -465,15 +491,17 @@ void MeshGLManager::uploadSections(
 }
 
 void MeshGLManager::snapshotSectionDrawList(std::vector<std::pair<GLuint, int>>& out,
-                                            std::vector<int>& outVerts) const {
+                                            std::vector<int>& outVerts,
+                                            const glm::mat4* viewProj) const {
     std::lock_guard<std::mutex> lock(mutex_);
     out.resize(sectionMeshes_.size());
     outVerts.resize(sectionMeshes_.size());
     for (std::size_t axis = 0; axis < sectionMeshes_.size(); ++axis) {
         const Mesh& m = sectionMeshes_[axis];
-        out[axis] = m.vao.has() ? std::pair<GLuint, int>{m.vao.get(), m.indexCount}
+        bool culled = (viewProj && m.vao.has() && !aabbInFrustum(*viewProj, m.bounds));
+        out[axis] = (m.vao.has() && !culled) ? std::pair<GLuint, int>{m.vao.get(), m.indexCount}
                                 : std::pair<GLuint, int>{0, 0};
-        outVerts[axis] = m.vao.has() ? m.vertexCount : 0;
+        outVerts[axis] = (m.vao.has() && !culled) ? m.vertexCount : 0;
     }
 }
 
@@ -613,8 +641,7 @@ void MeshGLManager::updateScalars(std::shared_ptr<const std::vector<float>> scal
     if (dbgScalars()) fprintf(stderr, "[scalar-debug] updateScalars: clustering decScalars...\n");
     std::vector<float> decScalars = hasData ? decimateScalars(*full) : std::vector<float>{};
 
-    // Ensure PBOs exist
-    for (int i=0;i<2;++i) if (!scalarPbo_[i].has()) { glCreateBuffers(1, scalarPbo_[i].ptr()); }
+
     auto reupload = [&](std::vector<Mesh>& meshes, const std::vector<float>& data) {
         for (auto& m : meshes) {
             if (!data.empty()) {
@@ -626,19 +653,9 @@ void MeshGLManager::updateScalars(std::shared_ptr<const std::vector<float>> scal
                     glVertexArrayVertexBuffer(m.vao, 2, m.sbo, 0, sizeof(float));
                 }
                 const size_t bytes = data.size() * sizeof(float);
-                // PBO streaming for animated scalar uploads (Phase 2.1)
-                GlBuffer& pbo = scalarPbo_[scalarPboIndex_];
-                scalarPboIndex_ = (scalarPboIndex_ + 1) % 2;
-                glNamedBufferData(pbo, bytes, nullptr, GL_STREAM_DRAW);
-                void* ptr = glMapNamedBufferRange(pbo, 0, bytes, GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_BUFFER_BIT);
-                if (ptr) {
-                    std::memcpy(ptr, data.data(), bytes);
-                    glUnmapNamedBuffer(pbo);
-                    glNamedBufferData(m.sbo, bytes, nullptr, GL_STREAM_DRAW);
-                    glCopyNamedBufferSubData(pbo.get(), m.sbo.get(), 0, 0, bytes);
-                } else {
-                    glNamedBufferData(m.sbo, bytes, data.data(), GL_STREAM_DRAW);
-                }
+                // Direct upload: the PBO map->memcpy->unmap->copy path it
+                // replaced was an allocation + GPU copy on top of the upload.
+                glNamedBufferData(m.sbo, bytes, data.data(), GL_STREAM_DRAW);
             } else if (m.sbo.has()) {
                 m.sbo.reset();
             }
@@ -652,7 +669,8 @@ void MeshGLManager::updateScalars(std::shared_ptr<const std::vector<float>> scal
 
 void MeshGLManager::snapshotIsosurfaceDrawList(std::vector<std::pair<GLuint, int>>& out,
                                                bool useLod, bool cameraMoving,
-                                               std::vector<int>& outVerts) const {
+                                               std::vector<int>& outVerts,
+                                               const glm::mat4* viewProj) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const std::vector<Mesh>& src =
         (useLod && cameraMoving && hasIsoDecimated_)
@@ -660,6 +678,7 @@ void MeshGLManager::snapshotIsosurfaceDrawList(std::vector<std::pair<GLuint, int
     out.reserve(src.size());
     outVerts.reserve(src.size());
     for (const auto& m : src) {
+        if (viewProj && !aabbInFrustum(*viewProj, m.bounds)) continue;
         out.push_back({m.vao.get(), m.indexCount});
         outVerts.push_back(m.vertexCount);
     }
@@ -668,7 +687,8 @@ void MeshGLManager::snapshotIsosurfaceDrawList(std::vector<std::pair<GLuint, int
 void MeshGLManager::snapshotDrawList(std::vector<std::pair<GLuint, int>>& out,
                                        bool useLod, bool cameraMoving,
                                        std::vector<int>& outVerts,
-                                       std::vector<std::pair<GLuint, int>>* outEdges) const {
+                                       std::vector<std::pair<GLuint, int>>* outEdges,
+                                       const glm::mat4* viewProj) const {
     std::lock_guard<std::mutex> lock(mutex_);
     const std::vector<Mesh>& src =
         (useLod && cameraMoving && hasDecimated_) ? decimatedMeshes_ : meshes_;
@@ -676,6 +696,7 @@ void MeshGLManager::snapshotDrawList(std::vector<std::pair<GLuint, int>>& out,
     outVerts.reserve(src.size());
     if (outEdges) outEdges->reserve(meshes_.size());
     for (const auto& m : src) {
+        if (viewProj && !aabbInFrustum(*viewProj, m.bounds)) continue;
         out.push_back({m.vao.get(), m.indexCount});
         outVerts.push_back(m.vertexCount);
 // Edges are only on full-resolution meshes (decimated LOD meshes skip
@@ -900,7 +921,13 @@ bool MeshGLManager::dispatchLodCompute(const RenderMesh& mesh, Mesh& outDecimate
     // GL_BUFFER_UPDATE_BARRIER_BIT (plus glFinish for a hard sync point). Without
     // it, drivers may return stale zeros from the SSBOs.
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
-    glFlush();
+    // Fence + wait: guarantees the compute writes are visible to the host
+    // readbacks below (glFlush alone only flushes, it does not wait).
+    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (fence) {
+        glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED);
+        glDeleteSync(fence);
+    }
 
     GLuint outVertCount = 0, outTriCount = 0;
     glGetNamedBufferSubData(lodCounterSsbo, 0, sizeof(unsigned int), &outVertCount);
@@ -936,6 +963,7 @@ bool MeshGLManager::dispatchLodCompute(const RenderMesh& mesh, Mesh& outDecimate
     outDecimated = Mesh{};
     outDecimated.vertexCount = static_cast<int>(outVertCount);
     outDecimated.indexCount = static_cast<int>(outIndices.size());
+    outDecimated.bounds = mesh.bounds;
 
     glCreateBuffers(1, outDecimated.vbo.ptr());
     glCreateBuffers(1, outDecimated.nbo.ptr());

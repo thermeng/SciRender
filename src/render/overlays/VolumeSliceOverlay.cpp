@@ -95,8 +95,7 @@ void VolumeSliceOverlay::draw(const RenderRenderState& state, const glm::mat4& v
     if (m_numBandsLoc != -1) glUniform1f(m_numBandsLoc, static_cast<float>(state.volumeSliceColorBands));
 
     if (state.volumeSliceUseColormap && colormap.volumeSliceTexture() != 0) {
-        glActiveTexture(GL_TEXTURE1);
-        glBindTexture(GL_TEXTURE_1D, colormap.volumeSliceTexture());
+        glBindTextureUnit(1, colormap.volumeSliceTexture());
         glUniform1i(m_lutLoc, 1);
     } else {
         glUniform1i(m_lutLoc, 0);
@@ -118,12 +117,10 @@ void VolumeSliceOverlay::draw(const RenderRenderState& state, const glm::mat4& v
         glUniform1f(m_scalarMaxLoc, mapMax);
         glUniform1f(m_alphaLoc, p.opacity);
         if (m_axisLoc != -1) glUniform1i(m_axisLoc, axis);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_3D, sliceTex[axis]);
+        glBindTextureUnit(0, sliceTex[axis]);
         glUniform1i(m_volumeTexLoc, 0);
         if (sliceOccupancy && sliceOccupancy[axis]) {
-            glActiveTexture(GL_TEXTURE3);
-            glBindTexture(GL_TEXTURE_3D, sliceOccupancy[axis]);
+            glBindTextureUnit(3, sliceOccupancy[axis]);
             if (m_occupancyTexLoc != -1) glUniform1i(m_occupancyTexLoc, 3);
             if (m_hasOccupancyLoc != -1) glUniform1i(m_hasOccupancyLoc, 1);
         } else if (m_hasOccupancyLoc != -1) {

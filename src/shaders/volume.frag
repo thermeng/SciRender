@@ -213,8 +213,5 @@ void main() {
     }
 
     if (accumA < 0.005) discard;
-
-    accum = pow(accum, vec3(1.0 / 2.2));
-
     FragColor = vec4(accum, accumA);
 }

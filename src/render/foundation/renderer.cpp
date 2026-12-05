@@ -1456,7 +1456,7 @@ void Renderer::renderFrame() {
         // Decimated LOD averages neighbouring scalars; categorical patch ids
         // must stay exact, so keep the full-resolution mesh while Patch is active.
         const bool useLod = m_state.useLod && !m_state.scalarCategorical;
-        meshManager.snapshotDrawList(normalDrawList, useLod, lodScheduler.isCameraMoving(), normalVerts, &normalEdges);
+        meshManager.snapshotDrawList(normalDrawList, useLod, lodScheduler.isCameraMoving(), normalVerts, &normalEdges, &mvp);
     }
 
     std::vector<std::pair<GLuint, int>> sectionLists;
@@ -1464,7 +1464,7 @@ void Renderer::renderFrame() {
     std::vector<std::pair<GLuint, int>> sectionUnion;
     std::vector<int> sectionUnionVerts;
     if (sections) {
-        meshManager.snapshotSectionDrawList(sectionLists, sectionVerts);
+        meshManager.snapshotSectionDrawList(sectionLists, sectionVerts, &mvp);
         for (std::size_t s = 0; s < m_state.slicePlanes.size(); ++s) {
             if (!m_state.slicePlanes[s].enabled || s >= sectionLists.size()
                 || sectionLists[s].second == 0) continue;
@@ -1480,7 +1480,8 @@ void Renderer::renderFrame() {
         meshManager.snapshotIsosurfaceDrawList(isoDrawList,
                                                m_state.useLod,
                                                lodScheduler.isCameraMoving(),
-                                               isoDrawVerts);
+                                               isoDrawVerts,
+                                               &mvp);
     }
 
     colormap.sync(m_state);
