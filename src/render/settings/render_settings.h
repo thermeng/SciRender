@@ -12,6 +12,7 @@
 #include <QDateTime>
 #include <QRegularExpression>
 
+#include <array>
 #include <memory>
 #include <atomic>
 #include <algorithm>
@@ -534,6 +535,9 @@ public slots:
     // render state — they only affect the plot canvases, not the viewport —
     // so they get a dedicated consolidated signal instead of viewChanged.
     void plotSettingsChanged();
+    // Monitor display prefs only (log/legend/grid/history/Y-range/x-axis):
+    // separate so display tweaks never trigger a histogram/line recompute.
+    void plotDisplayChanged();
     void quickBarCollapsedChanged();
     void screenshotCaptured(const QString& targetSavedPath);
     void screenshotRequested(const QString& targetPath);
@@ -937,6 +941,24 @@ enum class PlotMode { Histogram = 0, Line = 1, Monitor = 2 };
       void setLineSamples(int v) { int n = std::clamp(v, 32, 2048); if (m_lineSamples != n) { m_lineSamples = n; emit plotSettingsChanged(); } }
       bool getComparePlacements() const { return m_comparePlacements; }
       void setComparePlacements(bool v) { if (m_comparePlacements != v) { m_comparePlacements = v; emit plotSettingsChanged(); } }
+      // Per-monitor plot display prefs (0 = Residuals, 1 = Reports). Persisted
+      // via the state QSettings table like other plot params' neighbors, but
+      // kept outside RenderState: they never reach the Renderer.
+      struct PlotMonitorDisplay {
+          bool logScale = true; bool legend = true; bool grid = true;
+          bool minorGrid = true; double gridOpacity = 1.0;
+          int historyWindow = 0;      // 0 = all
+          int xAxis = 0;              // 0 = iteration, 1 = time
+          bool autoY = true; float yMin = 0.0f; float yMax = 1.0f;
+          bool autoX = true; float xMin = 0.0f; float xMax = 1.0f;
+          double legendX = 0.02, legendY = 0.02; // overlay legend position, frame fraction
+          bool operator==(const PlotMonitorDisplay&) const = default;
+      };
+      PlotMonitorDisplay getMonitorDisplay(int idx) const { return m_monDisplay[std::clamp(idx, 0, 1)]; }
+      void setMonitorDisplay(int idx, const PlotMonitorDisplay& v) {
+          PlotMonitorDisplay& cur = m_monDisplay[std::clamp(idx, 0, 1)];
+          if (!(cur == v)) { cur = v; emit plotDisplayChanged(); }
+      }
       // Whether the Plots viewport (dock) is open. ANDed with showLineProbe
       // when publishing state so the P0/P1 overlay never draws into the 3D
       // scene while the plots window is closed. Not persisted.
@@ -1259,6 +1281,12 @@ private:
     int m_linePlacement = 0;
     int m_lineSamples = 256;
     bool m_comparePlacements = false; // line plot: draw the same field sampled at the OTHER placement
+    // Defaults mirror the historical sidebar controls: Residuals log on with
+    // Y range [1e-6, 1], Reports log off with Y range [0, 1].
+    std::array<PlotMonitorDisplay,2> m_monDisplay{{
+        PlotMonitorDisplay{.logScale = true,  .yMin = 1e-6f, .yMax = 1.0f},
+        PlotMonitorDisplay{.logScale = false, .yMin = 0.0f,  .yMax = 1.0f}
+    }};
     bool m_lineProbeWindowOpen = false; // Plots dock open? gates the P0/P1 overlay in the 3D scene
 
 

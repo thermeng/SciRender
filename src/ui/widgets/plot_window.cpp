@@ -1,4 +1,5 @@
 #include "plot_window.h"
+#include "monitor_plot_widget.h"
 #include "render/settings/render_settings.h"
 #include "core/FieldStore.h"
 #include "core/field_sampler.h"
@@ -7,32 +8,25 @@
 #include "render/passes/PlotKernel.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QTabBar>
+#include <QComboBox>
+#include <QMenu>
+#include <QPushButton>
 #include <QStackedWidget>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QPixmap>
 #include <QToolButton>
 #include <QOpenGLContext>
+#include <QShortcut>
+#include <QClipboard>
+#include <QApplication>
+#include <QPainter>
+#include <QSvgGenerator>
 #include <glm/glm.hpp>
 #include <limits>
 #include <cmath>
 #include <algorithm>
-
-namespace {
-
-// Stable colour per extra monitor series (reports, ...), so the same report
-// keeps its colour across rebuilds and runs.
-QColor monitorSeriesColor(int index) {
-    static const QColor kPalette[] = {
-        QColor(0x2E, 0x86, 0xAB), QColor(0xE6, 0x7E, 0x22), QColor(0x8E, 0x44, 0xAD),
-        QColor(0x16, 0xA0, 0x85), QColor(0xC0, 0x39, 0x2B), QColor(0x7F, 0x8C, 0x8D),
-        QColor(0xF1, 0xC4, 0x0F), QColor(0x34, 0x98, 0xDB),
-    };
-    const int n = static_cast<int>(sizeof(kPalette) / sizeof(kPalette[0]));
-    return kPalette[((index % n) + n) % n];
-}
-
-} // namespace
 
 PlotPlacementAvail plotPlacementAvailability(RenderSettings* settings, const QString& field) {
     PlotPlacementAvail avail;
@@ -68,27 +62,6 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
     root->setContentsMargins(4, 4, 4, 4);
     root->setSpacing(4);
 
-    // Slim top strip: only affordances for controls that live elsewhere.
-    auto* strip = new QHBoxLayout;
-    strip->setContentsMargins(0, 0, 0, 0);
-    strip->setSpacing(2);
-    auto* gearBtn = new QToolButton(this);
-    gearBtn->setText(QStringLiteral("\u2699"));
-    gearBtn->setFixedSize(20, 20);
-    gearBtn->setToolTip(tr("Open plot controls (sidebar)"));
-    gearBtn->setStyleSheet("QToolButton{border:none;}");
-    connect(gearBtn, &QToolButton::clicked, this, &PlotWindow::requestOpenControls);
-    auto* closeBtn = new QToolButton(this);
-    closeBtn->setText(QStringLiteral("\u00D7"));
-    closeBtn->setFixedSize(20, 20);
-    closeBtn->setToolTip(tr("Close histogram"));
-    closeBtn->setStyleSheet("QToolButton{border:none;}");
-    connect(closeBtn, &QToolButton::clicked, this, [this](){ emit requestCloseHistogram(); });
-    strip->addStretch(1);
-    strip->addWidget(gearBtn);
-    strip->addWidget(closeBtn);
-    root->addLayout(strip);
-
     // --- Histogram canvas page ---
     auto* histPage = new QWidget;
     auto* histLay = new QVBoxLayout(histPage);
@@ -96,14 +69,7 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
     histLay->setSpacing(4);
     m_plot = new PlotWidget(histPage);
     histLay->addWidget(m_plot, 1);
-    auto* infoRow = new QHBoxLayout;
-    m_statsLabel = new QLabel(tr("No data"));
-    m_statsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_statusLabel = new QLabel;
-    m_statusLabel->setStyleSheet("color: palette(placeholderText);");
-    infoRow->addWidget(m_statsLabel, 1);
-    infoRow->addWidget(m_statusLabel);
-    histLay->addLayout(infoRow);
+
 
     // --- Line plot canvas page ---
     auto* linePage = new QWidget;
@@ -112,44 +78,117 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
     lineLay->setSpacing(4);
     m_linePlot = new LinePlotWidget(linePage);
     lineLay->addWidget(m_linePlot,1);
-    auto* lineInfo = new QHBoxLayout;
-    m_lineStats = new QLabel(tr("No line data")); m_lineStats->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_lineStatus = new QLabel; m_lineStatus->setStyleSheet("color: palette(placeholderText);");
-    lineInfo->addWidget(m_lineStats,1); lineInfo->addWidget(m_lineStatus);
-    lineLay->addLayout(lineInfo);
 
-    // --- Monitor plot canvas page ---
-    auto* monitorPage = new QWidget;
-    auto* monitorLay = new QVBoxLayout(monitorPage);
-    monitorLay->setContentsMargins(0,0,0,0);
-    monitorLay->setSpacing(4);
-    m_monitorPlot = new MonitorPlotWidget(monitorPage);
-    monitorLay->addWidget(m_monitorPlot,1);
-    auto* monitorInfo = new QHBoxLayout;
-    m_residualStats = new QLabel(tr("No monitor data")); m_residualStats->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_residualStatus = new QLabel; m_residualStatus->setStyleSheet("color: palette(placeholderText);");
-    monitorInfo->addWidget(m_residualStats,1); monitorInfo->addWidget(m_residualStatus);
-    monitorLay->addLayout(monitorInfo);
 
-    // --- Report monitor canvas page (separate from residuals) ---
-    auto* reportPage = new QWidget;
-    auto* reportLay = new QVBoxLayout(reportPage);
-    reportLay->setContentsMargins(0,0,0,0);
-    reportLay->setSpacing(4);
-    m_reportPlot = new MonitorPlotWidget(reportPage);
-    m_reportPlot->setLogScale(false); // forces and coefficients can be <= 0
-    reportLay->addWidget(m_reportPlot,1);
-    auto* reportInfo = new QHBoxLayout;
-    m_reportStats = new QLabel(tr("No report data")); m_reportStats->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    m_reportStatus = new QLabel; m_reportStatus->setStyleSheet("color: palette(placeholderText);");
-    reportInfo->addWidget(m_reportStats,1); reportInfo->addWidget(m_reportStatus);
-    reportLay->addLayout(reportInfo);
+    // --- Monitor canvases: residuals and reports are two instances of the
+    // same panel, each with its own data, controls and export. ---
+    m_monitors[0] = new MonitorPanel(tr("Residuals"), this);
+    m_monitors[1] = new MonitorPanel(tr("Reports"), this);
+    for (int i = 0; i < 2; ++i) {
+        const MonitorId id = static_cast<MonitorId>(i);
+        connect(m_monitors[i], &MonitorPanel::seriesChanged, this,
+                [this, id]() { emit monitorSeriesChanged(id); });
+        connect(m_monitors[i]->plot(), &MonitorPlotWidget::legendMoved, this, [this, id]() {
+            if (!m_settings) return;
+            const QPointF pos = monitorPanel(id)->plot()->legend().position();
+            updateMonitorDisplay(id, [pos](RenderSettings::PlotMonitorDisplay& d) {
+                d.legendX = pos.x(); d.legendY = pos.y();
+            });
+        });
+        connect(m_monitors[i], &MonitorPanel::seriesVisibilityChanged, this,
+                [this, id](const QString& name, bool visible) {
+                    emit monitorSeriesVisibilityChanged(id, name, visible);
+                });
+        // Persisted display prefs (Reports' log-off default lives in settings).
+        applyMonitorDisplay(id);
+    }
 
     m_stack = new QStackedWidget(this);
     m_stack->addWidget(histPage);
     m_stack->addWidget(linePage);
-    m_stack->addWidget(monitorPage);
-    m_stack->addWidget(reportPage);
+    m_stack->addWidget(m_monitors[0]->page());
+    m_stack->addWidget(m_monitors[1]->page());
+    // --- canvas toolbar: mode tabs (row 1) + display/export (row 2) ---
+    {
+        auto* toolbar = new QWidget(this);
+        auto* tbRoot = new QVBoxLayout(toolbar);
+        tbRoot->setContentsMargins(0, 0, 0, 0);
+        tbRoot->setSpacing(4);
+        auto* tbModes = new QHBoxLayout;
+        tbModes->setSpacing(4);
+        m_modeTabs = new QTabBar(toolbar);
+        m_modeTabs->setTabsClosable(false);
+        const QStringList modeNames = {tr("Histogram"), tr("Line Plot"), tr("Residual"), tr("Reports")};
+        for (const QString& name : modeNames) m_modeTabs->addTab(name);
+        tbModes->addWidget(m_modeTabs);
+        connect(m_modeTabs, &QTabBar::currentChanged, this,
+                [this](int i) { if (i >= 0) requestMode(i); });
+        tbModes->addStretch(1);
+        tbRoot->addLayout(tbModes);
+
+        auto* tb = new QHBoxLayout;
+        tb->setSpacing(4);
+        tbRoot->addLayout(tb);
+        m_resetBtn = new QPushButton(tr("Reset view"), toolbar);
+        m_resetBtn->setToolTip(tr("Reset zoom/pan (double-click canvas does the same)"));
+        connect(m_resetBtn, &QPushButton::clicked, this, [this]() {
+            if (m_mode >= 2) {
+                if (MonitorPanel* panel = monitorPanel(static_cast<MonitorId>(m_mode - 2)))
+                    panel->plot()->resetView();
+            } else if (m_mode == 1 && m_linePlot) {
+                m_linePlot->resetView();
+            } else if (m_mode == 0 && m_plot) {
+                m_plot->resetView();
+            }
+        });
+        tb->addWidget(m_resetBtn);
+        m_logBtn = new QToolButton(toolbar);
+        m_logBtn->setText(tr("Log Y"));
+        m_logBtn->setCheckable(true);
+        m_logBtn->setToolTip(tr("Logarithmic Y scale (only when all visible values are positive)"));
+        connect(m_logBtn, &QToolButton::toggled, this, [this](bool on) {
+            if (m_mode >= 2) setMonitorLogScale(static_cast<MonitorId>(m_mode - 2), on);
+            else if (m_mode == 1 && m_linePlot) m_linePlot->setLogY(on);
+        });
+        tb->addWidget(m_logBtn);
+        m_legendBtn = new QToolButton(toolbar);
+        m_legendBtn->setText(tr("Legend"));
+        m_legendBtn->setCheckable(true);
+        connect(m_legendBtn, &QToolButton::toggled, this, [this](bool on) {
+            if (m_mode >= 2) setMonitorLegendVisible(static_cast<MonitorId>(m_mode - 2), on);
+            else if (m_mode == 1 && m_linePlot) m_linePlot->setLegendVisible(on);
+        });
+        tb->addWidget(m_legendBtn);
+        m_gridBtn = new QToolButton(toolbar);
+        m_gridBtn->setText(tr("Grid"));
+        m_gridBtn->setCheckable(true);
+        connect(m_gridBtn, &QToolButton::toggled, this, [this](bool on) {
+            if (m_mode >= 2) setMonitorGridVisible(static_cast<MonitorId>(m_mode - 2), on);
+            else if (m_mode == 1 && m_linePlot) m_linePlot->setGridVisible(on);
+            else if (m_mode == 0 && m_plot) m_plot->setGridVisible(on);
+        });
+        tb->addWidget(m_gridBtn);
+        m_xAxisCombo = new QComboBox(toolbar);
+        m_xAxisCombo->addItems({tr("Iteration"), tr("Time")});
+        m_xAxisCombo->setToolTip(tr("Monitor X axis"));
+        connect(m_xAxisCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
+            if (m_mode >= 2) setMonitorXAxis(static_cast<MonitorId>(m_mode - 2), idx);
+        });
+        tb->addWidget(m_xAxisCombo);
+        tb->addStretch(1);
+        auto* exportBtn = new QToolButton(toolbar);
+        exportBtn->setText(tr("Export"));
+        exportBtn->setPopupMode(QToolButton::MenuButtonPopup);
+        auto* exportMenu = new QMenu(exportBtn);
+        exportMenu->addAction(tr("CSV\u2026"), this, [this]() { exportCsv(); });
+        exportMenu->addAction(tr("PNG\u2026"), this, [this]() { exportPng(); });
+        exportMenu->addAction(tr("SVG\u2026"), this, [this]() { exportSvg(); });
+        exportMenu->addAction(tr("Copy canvas"), this, [this]() { copyActiveCanvas(); });
+        exportBtn->setMenu(exportMenu);
+        tb->addWidget(exportBtn);
+        root->addWidget(toolbar);
+    }
+
     root->addWidget(m_stack, 1);
 
     m_recomputeTimer = new QTimer(this);
@@ -162,15 +201,32 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
 
     if (m_settings) {
         connect(m_settings, &RenderSettings::plotSettingsChanged, this, &PlotWindow::onPlotParamsChanged);
+        connect(m_settings, &RenderSettings::plotDisplayChanged, this, [this]() {
+            applyMonitorDisplay(MonitorId::Residuals);
+            applyMonitorDisplay(MonitorId::Reports);
+            refreshToolbar();
+        });
         connect(m_settings, &RenderSettings::meshDataUpdated, this, &PlotWindow::onSettingsMeshDataUpdated);
         connect(m_settings, &RenderSettings::meshLoadStateChanged, this, &PlotWindow::onSettingsMeshDataUpdated);
     }
 
     setMode(m_settings ? m_settings->getPlotMode() : 0);
+
+    // Keyboard: 1-4 switch canvases while the plot window has focus (the
+    // canvases take ClickFocus, so this never steals digits from text fields).
+    // Esc / arrows are handled by MonitorPlotWidget itself.
+    if (m_plot) m_plot->setFocusPolicy(Qt::ClickFocus);
+    if (m_linePlot) m_linePlot->setFocusPolicy(Qt::ClickFocus);
+    for (int i = 0; i < 4; ++i) {
+        auto* sc = new QShortcut(QKeySequence(Qt::Key_1 + i), this);
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(sc, &QShortcut::activated, this, [this, i]() { requestMode(i); });
+    }
 }
 
 void PlotWindow::exportMonitorCsv() {
-    if (m_monitorSeries.empty()) { QMessageBox::information(this, tr("Export CSV"), tr("No monitor data to export.")); return; }
+    const auto& series = m_monitors[0]->series();
+    if (series.empty()) { QMessageBox::information(this, tr("Export CSV"), tr("No monitor data to export.")); return; }
     QString path = QFileDialog::getSaveFileName(this, tr("Export Monitor CSV"), QString(), tr("CSV (*.csv)"));
     if (path.isEmpty()) return;
     QFile f(path);
@@ -178,13 +234,13 @@ void PlotWindow::exportMonitorCsv() {
     QTextStream out(&f);
     QStringList cols;
     cols << "iteration";
-    for (const auto& s : m_monitorSeries) cols << s.name;
+    for (const auto& s : series) cols << s.name;
     out << cols.join(",") << "\n";
-    const size_t n = m_monitorSeries.front().xs.size();
+    const size_t n = series.front().xs.size();
     for (size_t i = 0; i < n; ++i) {
         QStringList row;
-        row << QString::number(m_monitorSeries.front().xs[i], 'g', 10);
-        for (const auto& s : m_monitorSeries) {
+        row << QString::number(series.front().xs[i], 'g', 10);
+        for (const auto& s : series) {
             if (i < s.ys.size()) row << QString::number(s.ys[i], 'g', 10);
             else row << "";
         }
@@ -194,15 +250,16 @@ void PlotWindow::exportMonitorCsv() {
 }
 
 void PlotWindow::exportMonitorPng() {
-    if (!m_monitorPlot) return;
+    if (!m_monitors[0]) return;
     QString path = QFileDialog::getSaveFileName(this, tr("Export Monitor PNG"), QString(), tr("PNG (*.png)"));
     if (path.isEmpty()) return;
-    QPixmap pm = m_monitorPlot->grab();
+    QPixmap pm = m_monitors[0]->plot()->grab();
     if (!pm.save(path)) QMessageBox::warning(this, tr("Export PNG"), tr("Cannot save file."));
 }
 
 void PlotWindow::exportReportCsv() {
-    if (m_reportSeries.empty()) { QMessageBox::information(this, tr("Export CSV"), tr("No report data to export.")); return; }
+    const auto& series = m_monitors[1]->series();
+    if (series.empty()) { QMessageBox::information(this, tr("Export CSV"), tr("No report data to export.")); return; }
     QString path = QFileDialog::getSaveFileName(this, tr("Export Report CSV"), QString(), tr("CSV (*.csv)"));
     if (path.isEmpty()) return;
     QFile f(path);
@@ -211,7 +268,7 @@ void PlotWindow::exportReportCsv() {
     // Long format: report series are sparse (non-finite values are skipped),
     // so they do not share a common x row like the residual series do.
     out << "iteration,series,value\n";
-    for (const auto& s : m_reportSeries) {
+    for (const auto& s : series) {
         const QString name = QString(s.name).replace(',', ';');
         for (size_t i = 0; i < s.xs.size() && i < s.ys.size(); ++i)
             out << QString::number(s.xs[i], 'g', 10) << "," << name << ","
@@ -221,240 +278,242 @@ void PlotWindow::exportReportCsv() {
 }
 
 void PlotWindow::exportReportPng() {
-    if (!m_reportPlot) return;
+    if (!m_monitors[1]) return;
     QString path = QFileDialog::getSaveFileName(this, tr("Export Report PNG"), QString(), tr("PNG (*.png)"));
     if (path.isEmpty()) return;
-    QPixmap pm = m_reportPlot->grab();
+    QPixmap pm = m_monitors[1]->plot()->grab();
     if (!pm.save(path)) QMessageBox::warning(this, tr("Export PNG"), tr("Cannot save file."));
 }
 
-void PlotWindow::onPlotParamsChanged() { scheduleRecompute(); }
+void PlotWindow::onPlotParamsChanged() { scheduleRecompute(); refreshToolbar(); }
+
+void PlotWindow::requestMode(int mode) {
+    setMode(mode);
+    if (m_settings) m_settings->setPlotMode(mode);
+}
+
+QWidget* PlotWindow::activeCanvas() const {
+    switch (m_mode) {
+    case 0: return m_plot;
+    case 1: return m_linePlot;
+    case 2: return m_monitors[0] ? m_monitors[0]->plot() : nullptr;
+    case 3: return m_monitors[1] ? m_monitors[1]->plot() : nullptr;
+    default: break;
+    }
+    return nullptr;
+}
+
+void PlotWindow::copyActiveCanvas() {
+    QWidget* canvas = activeCanvas();
+    if (!canvas) return;
+    QApplication::clipboard()->setPixmap(canvas->grab());
+}
+
+void PlotWindow::exportSvg() {
+    QWidget* canvas = activeCanvas();
+    if (!canvas) return;
+    const QString path = QFileDialog::getSaveFileName(this, tr("Export SVG"), QString(), tr("SVG (*.svg)"));
+    if (path.isEmpty()) return;
+    QSvgGenerator gen;
+    gen.setFileName(path);
+    gen.setSize(canvas->size());
+    gen.setViewBox(QRect(QPoint(0, 0), canvas->size()));
+    gen.setTitle(tr("SciRender plot"));
+    gen.setDescription(tr("Exported from SciRender"));
+    QPainter painter;
+    if (!painter.begin(&gen)) {
+        QMessageBox::warning(this, tr("Export SVG"), tr("Cannot save file."));
+        return;
+    }
+    canvas->render(&painter);
+    painter.end();
+}
 
 void PlotWindow::setMode(int mode) {
     int m = (mode >= 0 && mode <= 3) ? mode : 0;
     if (m_mode == m && m_stack && m_stack->currentIndex() == m) return;
     m_mode = m;
     if (m_stack) m_stack->setCurrentIndex(m);
-    if (m == 2) updateResidualPlot();
-    if (m == 3) updateReportPlot();
+    if (m_monitors[0]) m_monitors[0]->setActive(m == 2);
+    if (m_monitors[1]) m_monitors[1]->setActive(m == 3);
+    refreshToolbar();
 }
 
 void PlotWindow::clearResiduals() {
-    m_monitorSeries.clear();
-    m_monitorAvailableSeries.clear();
-    emit monitorSeriesChanged();
-    if (m_monitorPlot) m_monitorPlot->clear();
-    if (m_residualStats) m_residualStats->setText(tr("No monitor data"));
-    if (m_residualStatus) m_residualStatus->setText(QString());
-    if (m_mode == 2) updateResidualPlot();
+    if (m_monitors[0]) m_monitors[0]->clear();
 }
 
-void PlotWindow::appendResidual(int iteration, int dim, double continuity,
+void PlotWindow::clearReports() {
+    if (m_monitors[1]) m_monitors[1]->clear();
+}
+
+void PlotWindow::appendResidual(int iteration, double time, int dim, double continuity,
                                double momU, double momV, double momW,
                                double k, double omega, double maxYPlus, bool hasTurb) {
-    m_residualDim = dim;
-    m_residualHasTurb = hasTurb;
-
+    if (!m_monitors[0]) return;
     const float x = static_cast<float>(iteration);
-
-    auto append = [this, x](const QString& name, QColor color, float y) {
-        for (auto& s : m_monitorSeries) {
-            if (s.name == name) {
-                s.xs.push_back(x);
-                s.ys.push_back(y);
-                return;
-            }
-        }
-        PlotSeries s;
-        s.name = name;
-        s.color = color;
-        s.visible = !m_hiddenMonitorSeries.contains(name);
-        s.xs.push_back(x);
-        s.ys.push_back(y);
-        m_monitorSeries.push_back(s);
+    auto append = [this, x, time](const QString& name, float y) {
+        m_monitors[0]->append(name, x, time, y);
     };
-
-    append(tr("Continuity"), QColor(0x4a, 0x90, 0xe2), static_cast<float>(continuity));
-    append(tr("Momentum X"), QColor(0xB0, 0x54, 0x3A), static_cast<float>(momU));
-    append(tr("Momentum Y"), QColor(0x3A, 0xA0, 0x54), static_cast<float>(momV));
-    if (dim >= 3) append(tr("Momentum Z"), QColor(0xD0, 0x90, 0x30), static_cast<float>(momW));
+    append(tr("Continuity"), static_cast<float>(continuity));
+    append(tr("Momentum X"), static_cast<float>(momU));
+    append(tr("Momentum Y"), static_cast<float>(momV));
+    if (dim >= 3) append(tr("Momentum Z"), static_cast<float>(momW));
     if (hasTurb) {
-        append(tr("k"), QColor(0x8A, 0x54, 0xB0), static_cast<float>(k));
-        append(tr("omega"), QColor(0x30, 0xA0, 0xA0), static_cast<float>(omega));
-        append(tr("y+"), QColor(0xE2, 0x4a, 0x3A), static_cast<float>(maxYPlus));
-    }
-
-    afterMonitorAppend();
-}
-
-void PlotWindow::afterMonitorAppend() {
-    rebuildMonitorAvailableSeries();
-    if (m_monitorHistoryWindow > 0) trimMonitorHistory();
-    if (m_mode == 2) updateResidualPlot();
-}
-
-void PlotWindow::rebuildMonitorAvailableSeries() {
-    QStringList avail;
-    avail.reserve(static_cast<int>(m_monitorSeries.size()));
-    for (const auto& s : m_monitorSeries) avail << s.name;
-    if (avail != m_monitorAvailableSeries) {
-        m_monitorAvailableSeries = avail;
-        emit monitorSeriesChanged();
+        append(tr("k"), static_cast<float>(k));
+        append(tr("omega"), static_cast<float>(omega));
+        append(tr("y+"), static_cast<float>(maxYPlus));
     }
 }
 
-void PlotWindow::appendReportPoint(const QString& name, float x, float y) {
-    if (name.isEmpty()) return;
-    for (auto& s : m_reportSeries) {
-        if (s.name != name) continue;
-        s.xs.push_back(x);
-        s.ys.push_back(y);
-        afterReportAppend();
-        return;
-    }
-    PlotSeries s;
-    s.name = name;
-    s.color = monitorSeriesColor(static_cast<int>(m_reportSeries.size()));
-    s.visible = !m_hiddenReportSeries.contains(name);
-    s.xs.push_back(x);
-    s.ys.push_back(y);
-    m_reportSeries.push_back(s);
-    afterReportAppend();
+void PlotWindow::appendReportPoint(const QString& name, float x, double time, float y) {
+    if (m_monitors[1]) m_monitors[1]->append(name, x, time, y);
 }
 
 void PlotWindow::removeReportSeries(const QString& name) {
-    const auto it = std::remove_if(m_reportSeries.begin(), m_reportSeries.end(),
-                                  [&name](const PlotSeries& s) { return s.name == name; });
-    if (it == m_reportSeries.end()) return;
-    m_reportSeries.erase(it, m_reportSeries.end());
-    m_hiddenReportSeries.remove(name);
-    rebuildReportAvailableSeries();
-    if (m_mode == 3) updateReportPlot();
+    if (m_monitors[1]) m_monitors[1]->removeSeries(name);
 }
 
-void PlotWindow::afterReportAppend() {
-    rebuildReportAvailableSeries();
-    if (m_reportHistoryWindow > 0) trimReportHistory();
-    if (m_mode == 3) updateReportPlot();
+MonitorPanel* PlotWindow::monitorPanel(MonitorId id) const {
+    const int i = static_cast<int>(id);
+    return (i >= 0 && i < 2) ? m_monitors[i] : nullptr;
 }
 
-void PlotWindow::rebuildReportAvailableSeries() {
-    QStringList avail;
-    avail.reserve(static_cast<int>(m_reportSeries.size()));
-    for (const auto& s : m_reportSeries) avail << s.name;
-    if (avail != m_reportAvailableSeries) {
-        m_reportAvailableSeries = avail;
-        emit reportSeriesChanged();
+void PlotWindow::applyMonitorDisplay(MonitorId id) {
+    MonitorPanel* panel = monitorPanel(id);
+    if (!panel || !m_settings) return;
+    const auto d = m_settings->getMonitorDisplay(static_cast<int>(id));
+    panel->setLogScale(d.logScale);
+    panel->setLegendVisible(d.legend);
+    panel->setGridVisible(d.grid);
+    panel->setMinorGridVisible(d.minorGrid);
+    panel->setGridOpacity(static_cast<float>(d.gridOpacity));
+    panel->setHistoryWindow(d.historyWindow);
+    panel->setYRange(d.autoY, d.yMin, d.yMax);
+    panel->setXRange(d.autoX, d.xMin, d.xMax);
+    panel->setXAxis(d.xAxis == 1 ? MonitorPanel::XAxis::Time
+                                 : MonitorPanel::XAxis::Iteration);
+    panel->plot()->legend().setPosition(QPointF(d.legendX, d.legendY));
+}
+
+void PlotWindow::updateMonitorDisplay(
+        MonitorId id, const std::function<void(RenderSettings::PlotMonitorDisplay&)>& fn) {
+    if (m_settings) {
+        auto d = m_settings->getMonitorDisplay(static_cast<int>(id));
+        fn(d);
+        m_settings->setMonitorDisplay(static_cast<int>(id), d);
     }
+    applyMonitorDisplay(id);
 }
 
-void PlotWindow::trimReportHistory() {
-    if (m_reportHistoryWindow <= 0) return;
-    for (auto& s : m_reportSeries) {
-        const size_t n = static_cast<size_t>(m_reportHistoryWindow);
-        if (s.xs.size() > n) s.xs.erase(s.xs.begin(), s.xs.end() - n);
-        if (s.ys.size() > n) s.ys.erase(s.ys.begin(), s.ys.end() - n);
-    }
+void PlotWindow::setMonitorLogScale(MonitorId id, bool on) {
+    updateMonitorDisplay(id, [on](RenderSettings::PlotMonitorDisplay& d) { d.logScale = on; });
 }
 
-void PlotWindow::updateReportPlot() {
-    if (!m_reportPlot) return;
-    if (m_reportSeries.empty()) {
-        m_reportPlot->clear();
-        if (m_reportStats) m_reportStats->setText(tr("No report data"));
+void PlotWindow::setMonitorLegendVisible(MonitorId id, bool on) {
+    updateMonitorDisplay(id, [on](RenderSettings::PlotMonitorDisplay& d) { d.legend = on; });
+}
+
+void PlotWindow::setMonitorGridVisible(MonitorId id, bool on) {
+    updateMonitorDisplay(id, [on](RenderSettings::PlotMonitorDisplay& d) { d.grid = on; });
+}
+
+void PlotWindow::setMonitorMinorGridVisible(MonitorId id, bool on) {
+    updateMonitorDisplay(id, [on](RenderSettings::PlotMonitorDisplay& d) { d.minorGrid = on; });
+}
+
+void PlotWindow::setMonitorGridOpacity(MonitorId id, double opacity) {
+    updateMonitorDisplay(id, [opacity](RenderSettings::PlotMonitorDisplay& d) { d.gridOpacity = opacity; });
+}
+
+void PlotWindow::setMonitorHistoryWindow(MonitorId id, int n) {
+    updateMonitorDisplay(id, [n](RenderSettings::PlotMonitorDisplay& d) { d.historyWindow = n; });
+}
+
+void PlotWindow::setMonitorYRange(MonitorId id, bool autoRange, float ymin, float ymax) {
+    updateMonitorDisplay(id, [autoRange, ymin, ymax](RenderSettings::PlotMonitorDisplay& d) {
+        d.autoY = autoRange; d.yMin = ymin; d.yMax = ymax;
+    });
+}
+
+void PlotWindow::setMonitorXRange(MonitorId id, bool autoRange, float xmin, float xmax) {
+    updateMonitorDisplay(id, [autoRange, xmin, xmax](RenderSettings::PlotMonitorDisplay& d) {
+        d.autoX = autoRange; d.xMin = xmin; d.xMax = xmax;
+    });
+}
+
+void PlotWindow::setLineXRange(bool autoRange, float xmin, float xmax) {
+    if (m_linePlot) m_linePlot->setManualXRange(autoRange, xmin, xmax);
+}
+
+void PlotWindow::setLineYRange(bool autoRange, float ymin, float ymax) {
+    if (m_linePlot) m_linePlot->setManualYRange(autoRange, ymin, ymax);
+}
+
+std::pair<double, double> PlotWindow::lineXDataRange() const {
+    if (m_lineDists.size() >= 2) return {m_lineDists.front(), m_lineDists.back()};
+    return {0.0, 1.0};
+}
+
+std::pair<double, double> PlotWindow::lineYDataRange() const {
+    return {m_lineMin, m_lineMax};
+}
+
+void PlotWindow::setMonitorSeriesVisible(MonitorId id, const QString& name, bool on) {
+    if (MonitorPanel* panel = monitorPanel(id)) panel->setSeriesVisible(name, on);
+}
+
+void PlotWindow::setMonitorXAxis(MonitorId id, int axis) {
+    updateMonitorDisplay(id, [axis](RenderSettings::PlotMonitorDisplay& d) { d.xAxis = (axis == 1) ? 1 : 0; });
+}
+
+bool PlotWindow::isMonitorSeriesVisible(MonitorId id, const QString& name) const {
+    const MonitorPanel* panel = monitorPanel(id);
+    return panel && panel->isSeriesVisible(name);
+}
+
+QStringList PlotWindow::monitorAvailableSeries(MonitorId id) const {
+    const MonitorPanel* panel = monitorPanel(id);
+    return panel ? panel->availableSeries() : QStringList();
+}
+
+void PlotWindow::refreshToolbar() {
+    if (!m_modeTabs) return;
+    m_modeTabs->blockSignals(true);
+    m_modeTabs->setCurrentIndex(m_mode);
+    m_modeTabs->blockSignals(false);
+    const bool isMon = (m_mode >= 2);
+    const bool isLine = (m_mode == 1);
+    const bool isHist = (m_mode == 0);
+    if (m_resetBtn) m_resetBtn->setEnabled(isMon || isLine || isHist);
+    if (m_logBtn) m_logBtn->setEnabled(isMon || isLine);
+    if (m_legendBtn) m_legendBtn->setEnabled(isMon || isLine);
+    if (m_gridBtn) m_gridBtn->setEnabled(isMon || isLine || isHist);
+    if (m_xAxisCombo) m_xAxisCombo->setEnabled(isMon);
+    auto syncBtn = [](QToolButton* btn, bool v) {
+        if (!btn) return;
+        btn->blockSignals(true); btn->setChecked(v); btn->blockSignals(false);
+    };
+    if (isLine && m_linePlot) {
+        syncBtn(m_logBtn, m_linePlot->logY());
+        syncBtn(m_legendBtn, m_linePlot->legendVisible());
+        syncBtn(m_gridBtn, m_linePlot->gridVisible());
         return;
     }
-    m_reportPlot->clear();
-    for (const auto& s : m_reportSeries) {
-        m_reportPlot->setSeries(s.name, s.xs, s.ys);
-        m_reportPlot->setSeriesVisible(s.name, s.visible);
-    }
-    if (m_reportStats)
-        m_reportStats->setText(tr("Report: %1 series, %2 points")
-                                   .arg(m_reportSeries.size())
-                                   .arg(m_reportSeries.front().xs.size()));
-    if (m_reportStatus) m_reportStatus->setText(QString());
-}
-
-void PlotWindow::setReportLogScale(bool on) {
-    if (m_reportPlot) m_reportPlot->setLogScale(on);
-}
-
-void PlotWindow::setReportLegendVisible(bool on) {
-    if (m_reportPlot) m_reportPlot->setLegendVisible(on);
-}
-
-void PlotWindow::setReportHistoryWindow(int n) {
-    m_reportHistoryWindow = n;
-    trimReportHistory();
-    if (m_mode == 3) updateReportPlot();
-}
-
-void PlotWindow::setReportYRange(bool autoRange, float ymin, float ymax) {
-    if (m_reportPlot) m_reportPlot->setManualYRange(autoRange, ymin, ymax);
-}
-
-void PlotWindow::setReportSeriesVisible(const QString& name, bool on) {
-    if (on) m_hiddenReportSeries.remove(name);
-    else    m_hiddenReportSeries.insert(name);
-    for (auto& s : m_reportSeries)
-        if (s.name == name) s.visible = on;
-    if (m_reportPlot) m_reportPlot->setSeriesVisible(name, on);
-}
-
-void PlotWindow::trimMonitorHistory() {
-    if (m_monitorHistoryWindow <= 0) return;
-    for (auto& s : m_monitorSeries) {
-        const size_t n = static_cast<size_t>(m_monitorHistoryWindow);
-        if (s.xs.size() > n) s.xs.erase(s.xs.begin(), s.xs.end() - n);
-        if (s.ys.size() > n) s.ys.erase(s.ys.begin(), s.ys.end() - n);
-    }
-}
-
-void PlotWindow::updateResidualPlot() {
-    if (!m_monitorPlot) return;
-    if (m_monitorSeries.empty()) {
-        m_monitorPlot->clear();
-        if (m_residualStats) m_residualStats->setText(tr("No monitor data"));
+    if (isHist && m_plot) {
+        syncBtn(m_gridBtn, m_plot->gridVisible());
         return;
     }
-    m_monitorPlot->clear();
-    for (const auto& s : m_monitorSeries) {
-        m_monitorPlot->setSeries(s.name, s.xs, s.ys);
-        // clear() above reset the canvas to all-visible; reapply the
-        // user's per-series choice from the side panel.
-        m_monitorPlot->setSeriesVisible(s.name, s.visible);
+    if (!isMon || !m_settings) return;
+    const auto d = m_settings->getMonitorDisplay(m_mode - 2);
+    syncBtn(m_logBtn, d.logScale);
+    syncBtn(m_legendBtn, d.legend);
+    syncBtn(m_gridBtn, d.grid);
+    if (m_xAxisCombo) {
+        m_xAxisCombo->blockSignals(true);
+        m_xAxisCombo->setCurrentIndex(d.xAxis == 1 ? 1 : 0);
+        m_xAxisCombo->blockSignals(false);
     }
-    if (m_residualStats) m_residualStats->setText(tr("Monitor: %1 points").arg(m_monitorSeries.front().xs.size()));
-    if (m_residualStatus) m_residualStatus->setText(QString());
-}
-
-void PlotWindow::setMonitorLogScale(bool on) {
-    if (m_monitorPlot) m_monitorPlot->setLogScale(on);
-}
-
-void PlotWindow::setMonitorLegendVisible(bool on) {
-    if (m_monitorPlot) m_monitorPlot->setLegendVisible(on);
-}
-
-void PlotWindow::setMonitorHistoryWindow(int n) {
-    m_monitorHistoryWindow = n;
-    // Apply the window immediately; previously it only took effect when the
-    // next sample arrived, so changing it after a run did nothing.
-    trimMonitorHistory();
-    if (m_mode == 2) updateResidualPlot();
-}
-
-void PlotWindow::setMonitorYRange(bool autoRange, float ymin, float ymax) {
-    if (m_monitorPlot) m_monitorPlot->setManualYRange(autoRange, ymin, ymax);
-}
-
-void PlotWindow::setMonitorSeriesVisible(const QString& name, bool on) {
-    if (on) m_hiddenMonitorSeries.remove(name);
-    else    m_hiddenMonitorSeries.insert(name);
-    for (auto& s : m_monitorSeries)
-        if (s.name == name) s.visible = on;
-    if (m_monitorPlot) m_monitorPlot->setSeriesVisible(name, on);
 }
 
 void PlotWindow::onSettingsMeshDataUpdated() {
@@ -463,8 +522,6 @@ void PlotWindow::onSettingsMeshDataUpdated() {
     if (m_settings && m_settings->getAvailableScalars().isEmpty()) {
         m_plot->clear();
         m_linePlot->clear();
-        m_statsLabel->setText(tr("No data"));
-        m_lineStats->setText(tr("No line data"));
         return;
     }
     refreshData();
@@ -481,21 +538,9 @@ void PlotWindow::refreshData() {
     recomputeLine();
 }
 
-void PlotWindow::updateStatsLabel() {
-    if (!m_settings) return;
-    Renderer* r = m_settings->backend();
-    if (!r || !r->plotKernel().hasResult()) { m_statsLabel->setText(tr("No data")); return; }
-    auto bins = r->plotKernel().bins();
-    float mn = r->plotKernel().dataMin();
-    float mx = r->plotKernel().dataMax();
-    size_t n = r->plotKernel().numValues();
-    uint32_t maxB = bins.empty() ? 0 : *std::max_element(bins.begin(), bins.end());
-    QString placement = (m_settings->getHistPlacement() == 1) ? tr("Cell") : tr("Vertex");
-    m_statsLabel->setText(tr("Field: %1 [%2]  Range [%3 .. %4]  n=%5  bins=%6  peak=%7")
-                          .arg(m_settings->getHistField()).arg(placement)
-                          .arg(mn, 0, 'g', 6).arg(mx, 0, 'g', 6)
-                          .arg(n).arg(bins.size()).arg(maxB));
-}
+
+
+
 
 void PlotWindow::recomputeHistogram() {
     if (!m_settings) return;
@@ -507,7 +552,6 @@ void PlotWindow::recomputeHistogram() {
 
     auto* rm = renderer->lastUploadedMeshForPlot();
     if (!rm) {
-        m_statusLabel->setText(tr("No mesh uploaded"));
         return;
     }
 
@@ -559,7 +603,6 @@ void PlotWindow::recomputeHistogram() {
             src = FieldStore::scalarData(*rm, fname, dataMin, dataMax, p, snap);
         }
         if (!src || src->empty()) {
-            m_statusLabel->setText(tr("Field not found"));
             return;
         }
         // Dedup scalars for vertex placement using vertexSourceIndex.
@@ -610,14 +653,9 @@ void PlotWindow::recomputeHistogram() {
         float rMax = renderer->plotKernel().dataMax();
         size_t nVals = renderer->plotKernel().numValues();
         m_plot->setHistogram(resultBins, rMin, rMax, titleField, nVals);
-        updateStatsLabel();
         QString err = QString::fromStdString(renderer->plotKernel().lastError());
         QString placementTag = useCell ? tr("Cell") : tr("Vertex");
-        if (err.isEmpty()) {
-            uint32_t peak = resultBins.empty() ? 0 : *std::max_element(resultBins.begin(), resultBins.end());
-            m_statusLabel->setText(tr("%1 bins: %2  max=%3  n=%4").arg(placementTag).arg(bins).arg(peak).arg(nVals));
-        } else {
-            m_statusLabel->setText(err);
+        if (!err.isEmpty()) {
             qWarning() << err;
         }
     }
@@ -654,7 +692,6 @@ void PlotWindow::exportHistogramCsv() {
         float hi = mn + (mx - mn) * ((i + 1) / float(bins.size()));
         s << i << "," << lo << "," << hi << "," << bins[i] << "\n";
     }
-    m_statusLabel->setText(tr("CSV saved: %1").arg(path));
 }
 
 void PlotWindow::exportHistogramPng() {
@@ -662,7 +699,6 @@ void PlotWindow::exportHistogramPng() {
     QString path = QFileDialog::getSaveFileName(this, tr("Export Plot PNG"), QString(), tr("PNG (*.png)"));
     if (path.isEmpty()) return;
     if (!pm.save(path, "PNG")) QMessageBox::warning(this, tr("Export PNG"), tr("Failed to save PNG."));
-    else m_statusLabel->setText(tr("PNG saved: %1").arg(path));
 }
 
 void PlotWindow::exportLineCsv() {
@@ -688,8 +724,6 @@ void PlotWindow::exportLineCsv() {
         for (size_t i = 0; i < ps.dists.size() && i < ps.vals.size(); ++i)
             writeRow(ps.tipLabel.isEmpty() ? ps.label : ps.tipLabel, ps.dists[i], ps.vals[i]);
     }
-    m_lineStatus->setText(tr("CSV saved: %1 lines").arg(m_lastPinned.size()+1));
-    m_lineStatus->setText(tr("CSV saved: %1").arg(path));
 }
 
 void PlotWindow::exportLinePng() {
@@ -697,7 +731,6 @@ void PlotWindow::exportLinePng() {
     QString path=QFileDialog::getSaveFileName(this,tr("Export Line PNG"),QString(),tr("PNG (*.png)"));
     if(path.isEmpty()) return;
     if(!pm.save(path,"PNG")) QMessageBox::warning(this,tr("Export PNG"),tr("Failed to save PNG."));
-    else m_lineStatus->setText(tr("PNG saved: %1").arg(path));
 }
 
 bool PlotWindow::sampleLine(const glm::vec3& p0, const glm::vec3& p1, const QString& fieldQ,
@@ -738,12 +771,10 @@ void PlotWindow::pinCurrentLine(){
     if(!m_settings){ return; }
     QString field=m_settings->getLineField();
     if(field.isEmpty() || !m_settings->backend() || !m_settings->backend()->lastUploadedMeshForPlot()){
-        m_lineStatus->setText(tr("Nothing to pin"));
         return;
     }
     int replaceIdx = (m_editingPin >= 0 && m_editingPin < int(m_pinned.size())) ? m_editingPin : -1;
     if (m_pinned.size() >= 8 && replaceIdx < 0) {
-        m_lineStatus->setText(tr("Pin limit reached (%1) — clear first").arg(m_pinned.size()));
         return;
     }
     PinnedLineDef def;    def.p0 = glm::vec3(float(m_settings->getLineP0x()), float(m_settings->getLineP0y()), float(m_settings->getLineP0z()));
@@ -760,7 +791,6 @@ void PlotWindow::pinCurrentLine(){
         if (ex.field == def.field && ex.placement == def.placement && ex.samples == def.samples &&
             glm::all(glm::lessThan(glm::abs(ex.p0 - def.p0), glm::vec3(1e-6f))) &&
             glm::all(glm::lessThan(glm::abs(ex.p1 - def.p1), glm::vec3(1e-6f)))) {
-            m_lineStatus->setText(tr("Identical to %1 — move P0/P1 to pin a new line").arg(ex.label));
             return;
         }
     }
@@ -845,7 +875,7 @@ void PlotWindow::recomputeLine(){
     QString field=m_settings->getLineField();
     if(field.isEmpty()) return;
     Renderer* r=m_settings->backend(); if(!r) return;
-    auto* rm=r->lastUploadedMeshForPlot(); if(!rm){ m_lineStatus->setText(tr("No mesh")); return; }
+    auto* rm=r->lastUploadedMeshForPlot(); if(!rm){ return; }
     std::string fname=field.toStdString();
     bool useCell=m_settings->getLinePlacement()==1;
     float p0x=m_settings->getLineP0x(),p0y=m_settings->getLineP0y(),p0z=m_settings->getLineP0z();
@@ -862,13 +892,12 @@ void PlotWindow::recomputeLine(){
         auto sf = useCell ? ctx.scalarForVolume({fname, FieldStore::Placement::CellCenter})
                           : ctx.scalar(fname, FieldStore::Placement::Vertex);
         if (!sf.data) sf = ctx.scalar(fname, useCell ? FieldStore::Placement::CellCenter : FieldStore::Placement::Vertex);
-        if (!sf.data) { m_lineStatus->setText(tr("Field not found")); return; }
+        if (!sf.data) { return; }
     }
     // Active line
     std::vector<float> dists; std::vector<float> vals;
     QString err;
     if (!sampleLine(p0, p1, field, useCell?1:0, N, ctx, dists, vals, &err)) {
-        m_lineStatus->setText(err);
         return;
     }
     // Compare mode: sample the same field along the SAME param points at the
@@ -914,15 +943,6 @@ void PlotWindow::recomputeLine(){
     m_linePlot->setData(dists, vals, sMin, sMax, field, m_linePlacement);
     m_linePlot->setCompareSeries(m_lineVals2, label2);
     m_linePlot->setPinnedLines(std::move(pinnedSeries));
-    m_lineStats->setText(tr("Field %1 [%2]  %3 samples  range [%4 .. %5]").arg(field).arg(useCell?"Cell":"Vertex").arg(N).arg(sMin,0,'g',4).arg(sMax,0,'g',4));
-    QString editHint;
-    if (m_editingPin >= 0 && m_editingPin < int(m_pinned.size()))
-        editHint = tr(" — editing %1: Pin replaces it").arg(m_pinned[m_editingPin].label);
-    m_lineStatus->setText(
-        (m_lastPinned.empty()
-            ? (m_lineVals2.empty() ? tr("Sampled %1 points along line").arg(N)
-                                   : tr("Sampled %1 points along line (dual: %2 vs %3)").arg(N).arg(useCell?"Cell":"Vertex").arg(m_lineLabel2))
-            : tr("%1 pinned line(s) on canvas").arg(m_lastPinned.size()))
-        + editHint);
+
 }
 

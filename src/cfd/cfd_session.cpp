@@ -235,10 +235,11 @@ public:
         auto solver = std::make_shared<Solver>(*m_mesh, settings.rho, settings.nu, sc);
         // Carry the in-memory state into the new solver: transient clock/BDF2
         // history and steady iteration counter/residuals.
-        if (steadyIteration > 0 || restart.hasFields() || restart.transientValid) {
-            queueRestartState(*solver, restart, settings, m_mesh->nCells(),
-                              steadyIteration, steadyCont, steadyMom);
-        }
+        // Single restart queue carrying both the fields and the steady
+        // iteration offset. (A second call without the offset used to
+        // overwrite this state and restart numbering at 1 on Continue.)
+        queueRestartState(*solver, restart, settings, m_mesh->nCells(),
+                          steadyIteration, steadyCont, steadyMom);
         if (settings.turbulence) {
             solver->enableTurbulence(m_freestreamK, m_freestreamOmega,
                                  settings.alphaK, settings.alphaOmega,
@@ -248,8 +249,6 @@ public:
         solver->bindPressure(*m_pressure);
 
         configureBoundaryConditions(*solver, bcs);
-
-        queueRestartState(*solver, restart, settings, m_mesh->nCells());
 
         *turbSlot = solver->turbulence();
         m_solver = std::move(solver);
@@ -371,6 +370,30 @@ public:
             if (const auto* turb = m_solver->turbulence()) {
                 cfd::field_utils::fillTurbulence<Dim>(*turb, state.turbulence, state.cells);
             }
+            // Residual normalization state + last scaled values, so a
+            // continued run keeps the same scaling after restore.
+            state.hasResidRefs = (m_solver->contRefSamples() + m_solver->momRefSamples()) > 0;
+            if (state.hasResidRefs) {
+                state.contResidRef = m_solver->contResidRef();
+                const auto& mref = m_solver->momResidRef();
+                for (std::size_t d = 0; d < std::min<std::size_t>(Dim, 3); ++d)
+                    state.momResidRef[d] = mref[d];
+                state.kResidRef = m_solver->kResidRef();
+                state.omegaResidRef = m_solver->omegaResidRef();
+                state.contRefSamples = m_solver->contRefSamples();
+                state.momRefSamples = m_solver->momRefSamples();
+                state.turbRefSamples = m_solver->turbRefSamples();
+            }
+            state.hasLastResid = true;
+            state.lastCont = m_solver->lastContResidScaled();
+            {
+                const auto moms = m_solver->finalMomentumResiduals();
+                if constexpr (Dim >= 1) state.lastMomU = moms[0];
+                if constexpr (Dim >= 2) state.lastMomV = moms[1];
+                if constexpr (Dim >= 3) state.lastMomW = moms[2];
+            }
+            state.lastK = m_solver->lastKResidScaled();
+            state.lastOmega = m_solver->lastOmegaResidScaled();
             if (m_transientRun) {
                 state.transientValid = m_solver->hasTransientState();
                 state.time = m_solver->currentTime();
@@ -556,6 +579,7 @@ private:
                            double steadyMom = 0.0) {
         if (!(restart.hasFields() || restart.hasTurbulence() ||
               (settings.transient.enabled && restart.transientValid) ||
+              restart.hasResidRefs || restart.hasLastResid ||
               steadyIteration > 0)) return;
         typename Solver::RestartState rs;
         if (steadyIteration > 0) {
@@ -597,6 +621,25 @@ private:
                 rs.kNM1 = restart.turbulence.kNM1;
                 rs.omegaNM1 = restart.turbulence.omegaNM1;
             }
+        }
+        if (restart.hasResidRefs) {
+            rs.hasResidRefs = true;
+            rs.contResidRef = restart.contResidRef;
+            rs.momResidRef = restart.momResidRef;
+            rs.kResidRef = restart.kResidRef;
+            rs.omegaResidRef = restart.omegaResidRef;
+            rs.contRefSamples = restart.contRefSamples;
+            rs.momRefSamples = restart.momRefSamples;
+            rs.turbRefSamples = restart.turbRefSamples;
+        }
+        if (restart.hasLastResid) {
+            rs.hasLastResid = true;
+            rs.lastCont = restart.lastCont;
+            rs.lastMomU = restart.lastMomU;
+            rs.lastMomV = restart.lastMomV;
+            rs.lastMomW = restart.lastMomW;
+            rs.lastK = restart.lastK;
+            rs.lastOmega = restart.lastOmega;
         }
         solver.setRestartState(std::move(rs));
     }

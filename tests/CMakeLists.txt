@@ -70,6 +70,7 @@ set(scirender_core_sources
     core/plane_manipulator_math_test.cpp
     core/plane_manipulator_model_test.cpp
     core/plane_geometry_test.cpp
+    core/plot_axes_math_test.cpp
 )
 set(scirender_core_libs CoreLib)
 # renderer.h pulls in Qt (+glad) headers, only available when the app is built;
@@ -134,6 +135,7 @@ scirender_add_test_suite(scirender_cfd_tests
         cfd/momentum_convection_test.cpp
         cfd/pressure_correction_test.cpp
         cfd/velocity_correction_test.cpp
+        cfd/session_continue_test.cpp
         cfd/boundary_conditions_test.cpp
         cfd/convergence_policy_test.cpp
         cfd/case_codec_transient_test.cpp

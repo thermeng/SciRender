@@ -85,6 +85,8 @@ private:
     void syncTopToolbar();
     void recreateViewport();
     void updatePlaneManipulatorTarget();
+    // Show the plot dock on the given monitor canvas (2 residuals, 3 reports).
+    void showMonitor(int mode);
     void applyThemeAwareStylesheets();
 
     ::RenderSettings* m_settings = nullptr;

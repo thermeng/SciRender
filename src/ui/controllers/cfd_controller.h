@@ -50,6 +50,16 @@ struct MonitorPoint {
     int dim = 0;
 };
 
+// One boundary-report value. Report series are sparse (non-finite values are
+// skipped), so each value carries its own iteration/time instead of sharing a
+// row like MonitorPoint does. Persisted with the case.
+struct ReportHistoryPoint {
+    QString series;
+    int iteration = 0;
+    double time = 0.0;
+    double value = 0.0;
+};
+
 class CfdController : public QObject {
     Q_OBJECT
 public:
@@ -125,6 +135,39 @@ public:
         std::lock_guard<std::mutex> lock(m_monitorMutex);
         m_monitorHistory.clear();
     }
+    // Boundary-report history, kept for the case file and replayed into the
+    // report monitor on load.
+    std::vector<ReportHistoryPoint> reportHistorySnapshot() const {
+        std::lock_guard<std::mutex> lock(m_monitorMutex);
+        return m_reportHistory;
+    }
+    void appendReportHistory(const ReportHistoryPoint& pt) {
+        std::lock_guard<std::mutex> lock(m_monitorMutex);
+        m_reportHistory.push_back(pt);
+    }
+    void clearReportHistory() {
+        {
+            std::lock_guard<std::mutex> lock(m_monitorMutex);
+            m_reportHistory.clear();
+        }
+        m_lastReportStep = -1;
+        emit reportHistoryCleared();
+    }
+    // Live report recording, owned here (not by the lazy Reports page) so
+    // sampling runs whether or not that page has been built yet.
+    void setReportRecording(bool on);
+    bool reportRecording() const { return m_recordReports; }
+    void recordReportSamples(const std::vector<cfd::ReportSample>& samples);
+    // Report definitions, saved with the case so a reloaded report can keep
+    // recording the same series.
+    std::vector<cfd::ReportSpec> reportSpecs() const {
+        std::lock_guard<std::mutex> lock(m_monitorMutex);
+        return m_reportSpecs;
+    }
+    void setReportSpecs(const std::vector<cfd::ReportSpec>& specs) {
+        std::lock_guard<std::mutex> lock(m_monitorMutex);
+        m_reportSpecs = specs;
+    }
     bool isPaused() const;
     // True when the solver is parked at an iteration/time-step boundary, i.e.
     // the in-memory state is a consistent restart point.
@@ -177,13 +220,19 @@ signals:
     void meshLoaded();
     void caseLoaded();
     void progress(int iteration, double continuity, double momentum);
-    void residualsUpdated(int iteration, int dim, double continuity,
+    void reportSamplesRecorded(const std::vector<cfd::ReportSample>& samples);
+    void reportRecordingChanged(bool on);
+    void reportHistoryCleared();
+    void residualsUpdated(int iteration, double time, int dim, double continuity,
                          double momU, double momV, double momW,
                          double k, double omega, double maxYPlus, bool hasTurbulence);
     void monitorHistoryLoaded(const std::vector<MonitorPoint>& history);
     void pauseRequested();
     void resumed();
     void stepRequested();
+    // The solution was re-initialized: histories that describe the old
+    // solution are gone and every monitor should clear.
+    void solutionInitialized();
     // Frames are NOT emitted from the worker: it publishes into latestFrameSlot()
     // and the page polls it on a timer. That keeps the whole GUI-side field
     // pipeline (RenderSettings + renderer) on the GUI thread.
@@ -228,5 +277,10 @@ private:
     std::atomic<bool> m_diskWriterRunning{false};
     std::thread m_diskWriterThread;
     std::vector<MonitorPoint> m_monitorHistory;
+    std::vector<ReportHistoryPoint> m_reportHistory;
+    std::vector<cfd::ReportSpec> m_reportSpecs;
+    bool m_recordReports = false;
+    int m_lastReportStep = -1;
+    void sampleReportsLive();
     mutable std::mutex m_monitorMutex;
 };

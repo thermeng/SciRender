@@ -135,7 +135,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_plotDock->setWidget(m_histContainer);
     m_plotDock->setAllowedAreas(Qt::AllDockWidgetAreas);
     // No Floatable Ã¢â‚¬â€ plot must stay docked inside central host (original viewport location)
-    m_plotDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
+    m_plotDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetFloatable);
     m_centralHost->addDockWidget(Qt::RightDockWidgetArea, m_plotDock); // default: horizontally beside scene
     m_plotDock->hide();
     connect(m_plotDock, &QDockWidget::visibilityChanged, this, [this](bool v) {
@@ -204,7 +204,10 @@ MainWindow::MainWindow(QWidget* parent)
     setupMenus();
     setupTopToolbar();
     if (m_topToolbar) {
-        vbox->insertWidget(0, m_topToolbar);
+        // A real toolbar of the inner host, not a widget inside the viewport
+        // container: QMainWindow lays toolbars out above the dock areas, so the
+        // Plots dock starts below the toolbar instead of beside it.
+        m_centralHost->addToolBar(Qt::TopToolBarArea, m_topToolbar);
     }
     setupSidebar();
     setupTimers();
@@ -594,8 +597,10 @@ void MainWindow::setupSidebar() {
     registerSectionFactory(15, [this]() -> sidebar::SidebarPage* {
         // Reports read the CFD controller's mesh and solution state and feed
         // the shared Monitor Plot (no private chart in the page).
-        return new sidebar::ReportsPage(m_settings, ensureCfdPage()->controller(),
-                                        ensurePlotWindow());
+        auto* page = new sidebar::ReportsPage(m_settings, ensureCfdPage()->controller(),
+                                              ensurePlotWindow());
+        connect(page, &sidebar::ReportsPage::monitorRequested, this, &MainWindow::showMonitor);
+        return page;
     });
 
     rightLayout->addWidget(m_sectionStack, 1);
@@ -741,8 +746,6 @@ PlotWindow* MainWindow::ensurePlotWindow() {
     m_plotWindow = new PlotWindow(m_settings, m_histContainer);
     if (auto* lay = qobject_cast<QVBoxLayout*>(m_histContainer->layout()))
         lay->addWidget(m_plotWindow, 1);
-    connect(m_plotWindow, &PlotWindow::requestCloseHistogram, this, [this](){ setHistogramVisible(false); });
-    connect(m_plotWindow, &PlotWindow::requestOpenControls, this, [this](){ setSidebarSection(13); });
     // The CFD page may already exist (opened from the File menu or before the
     // Plots page was ever visited); wire it now and replay any live samples.
     wireCfdMonitor();
@@ -753,15 +756,36 @@ void MainWindow::syncMonitorHistoryToPlot() {
     if (!m_plotWindow || !m_cfdPage || !m_cfdPage->controller()) return;
     m_plotWindow->clearResiduals();
     for (const auto& pt : m_cfdPage->controller()->monitorHistorySnapshot()) {
-        m_plotWindow->appendResidual(pt.iteration, pt.dim, pt.continuity,
+        m_plotWindow->appendResidual(pt.iteration, pt.time, pt.dim, pt.continuity,
                                      pt.momU, pt.momV, pt.momW, pt.k, pt.omega,
                                      pt.maxYPlus, pt.hasTurbulence);
+    }
+    // Reports likewise: replay here (not only from ReportsPage, which is
+    // built lazily and may not exist yet when a case is restored).
+    m_plotWindow->clearReports();
+    for (const auto& pt : m_cfdPage->controller()->reportHistorySnapshot()) {
+        m_plotWindow->appendReportPoint(pt.series, static_cast<float>(pt.iteration),
+                                        pt.time, static_cast<float>(pt.value));
     }
 }
 
 void MainWindow::wireCfdMonitor() {
     if (m_monitorWired || !m_cfdPage || !m_plotWindow) return;
     m_monitorWired = true;
+    connect(m_cfdPage->controller(), &CfdController::reportSamplesRecorded, this,
+            [this](const std::vector<cfd::ReportSample>& samples) {
+                if (!m_plotWindow) return;
+                for (const auto& sample : samples)
+                    for (const auto& value : sample.values)
+                        if (std::isfinite(value.value))
+                            m_plotWindow->appendReportPoint(
+                                QString::fromStdString(sample.specName) + ": "
+                                    + QString::fromStdString(value.label),
+                                static_cast<float>(sample.iteration), sample.time,
+                                static_cast<float>(value.value));
+            });
+    connect(m_cfdPage->controller(), &CfdController::reportHistoryCleared, this,
+            [this]() { if (m_plotWindow) m_plotWindow->clearReports(); });
     connect(m_cfdPage, &sidebar::CfdCasePage::residualSeriesUpdated, m_plotWindow,
             &PlotWindow::appendResidual);
     connect(m_cfdPage, &sidebar::CfdCasePage::residualsCleared, m_plotWindow,
@@ -787,7 +811,12 @@ sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
         // The update-policy button mirrors the solver's run state: editable only
         // while idle.
         connect(m_cfdPage, &sidebar::CfdCasePage::runningChanged,
-                this, [this](bool running) { m_tbUpdatePolicy->setEnabled(!running); });
+                this, [this](bool running) {
+                    m_tbUpdatePolicy->setEnabled(!running);
+                    // A run without visible residuals is blind: bring the
+                    // Monitor canvas up when the solve starts.
+                    if (running) showMonitor(2);
+                });
         connect(m_cfdPage, &sidebar::CfdCasePage::settingsChanged,
                 this, [this]() { updateUpdatePolicyLabel(); });
         updateUpdatePolicyLabel();
@@ -1636,6 +1665,15 @@ void MainWindow::setHistogramVisible(bool visible) {
         }
     }
     if (visible && m_plotWindow) m_plotWindow->refreshData();
+}
+
+void MainWindow::showMonitor(int mode) {
+    if (!m_plotWindow) ensurePlotWindow();
+    if (m_settings && m_settings->getPlotMode() != mode) m_settings->setPlotMode(mode);
+    // setPlotMode only reaches PlotWindow through the Plots page (which may not
+    // exist yet), so switch the canvas directly too.
+    if (m_plotWindow) m_plotWindow->setMode(mode);
+    setHistogramVisible(true);
 }
 
 

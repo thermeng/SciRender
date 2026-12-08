@@ -150,6 +150,66 @@ TEST_CASE("render.settings.plane_sections.migrate_legacy_xyz_keys") {
     CHECK(settings.planeSectionAt(2).preset == 2);
 }
 
+TEST_CASE("render.settings.plot_monitor_display_prefs_persist") {
+    tempSettingsLocation("plot_monitor_display");
+    RenderSettings fresh;
+    CHECK(fresh.getMonitorDisplay(0).logScale);        // Residuals default: log on
+    CHECK_FALSE(fresh.getMonitorDisplay(1).logScale);  // Reports default: log off
+    CHECK(fresh.getMonitorDisplay(0).yMin == doctest::Approx(1e-6f));
+
+    {
+        RenderSettings a;
+        auto d = a.getMonitorDisplay(1);
+        d.logScale = true; d.historyWindow = 500; d.xAxis = 1;
+        d.autoY = false; d.yMin = -2.5f; d.yMax = 7.5f; d.gridOpacity = 0.25;
+        d.legendX = 0.35; d.legendY = 0.8;
+        d.autoX = false; d.xMin = -5.0f; d.xMax = 42.0f;
+        a.setMonitorDisplay(1, d);
+        a.saveStateToSettings();
+    }
+    RenderSettings b;
+    b.restoreStateFromSettings();
+    const auto r = b.getMonitorDisplay(1);
+    CHECK(r.logScale);
+    CHECK(r.historyWindow == 500);
+    CHECK(r.xAxis == 1);
+    CHECK_FALSE(r.autoY);
+    CHECK(r.yMin == doctest::Approx(-2.5f));
+    CHECK(r.yMax == doctest::Approx(7.5f));
+    CHECK(r.gridOpacity == doctest::Approx(0.25));
+    CHECK(r.legendX == doctest::Approx(0.35));
+    CHECK(r.legendY == doctest::Approx(0.8));
+    CHECK_FALSE(r.autoX);
+    CHECK(r.xMin == doctest::Approx(-5.0f));
+    CHECK(r.xMax == doctest::Approx(42.0f));
+    CHECK(b.getMonitorDisplay(0).logScale); // other monitor untouched
+}
+
+TEST_CASE("render.settings.plot_monitor_display_signal_and_roundtrip0") {
+    tempSettingsLocation("plot_monitor_display_signal");
+    RenderSettings s;
+    int displayEmits = 0, plotEmits = 0;
+    QObject::connect(&s, &RenderSettings::plotDisplayChanged, [&] { ++displayEmits; });
+    QObject::connect(&s, &RenderSettings::plotSettingsChanged, [&] { ++plotEmits; });
+
+    auto d = s.getMonitorDisplay(0);
+    s.setMonitorDisplay(0, d); // unchanged: no emission
+    CHECK(displayEmits == 0);
+    CHECK(plotEmits == 0);
+
+    d.logScale = false;
+    d.historyWindow = 250;
+    s.setMonitorDisplay(0, d); // changed: display signal only, no recompute trigger
+    CHECK(displayEmits == 1);
+    CHECK(plotEmits == 0);
+
+    s.saveStateToSettings();
+    RenderSettings t;
+    t.restoreStateFromSettings();
+    CHECK_FALSE(t.getMonitorDisplay(0).logScale);
+    CHECK(t.getMonitorDisplay(0).historyWindow == 250);
+}
+
 TEST_CASE("render.settings.plane_sections.update_preserves_fields") {
     tempSettingsLocation("update_preserves_fields");
     RenderSettings settings;

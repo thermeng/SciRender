@@ -6,6 +6,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QAbstractItemView>
@@ -69,6 +70,8 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
     lay->addWidget(patchLabel);
     m_patchList = new QListWidget;
     m_patchList->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_patchList->setTextElideMode(Qt::ElideRight);
+    m_patchList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_patchList->setMinimumHeight(72);
     lay->addWidget(m_patchList);
 
@@ -109,21 +112,30 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
 
     m_table = new QTableWidget(0, 3);
     m_table->setHorizontalHeaderLabels({tr("Report"), tr("Quantity"), tr("Value")});
-    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::ResizeToContents);
-    m_table->horizontalHeader()->setStretchLastSection(true);
+    // Stretch, not content-sized: long report names must elide inside the
+    // sidebar instead of widening the page past it.
+    m_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    m_table->horizontalHeader()->setStretchLastSection(false);
+    m_table->setTextElideMode(Qt::ElideRight);
+    m_table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_table->verticalHeader()->setVisible(false);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setMinimumHeight(110);
     lay->addWidget(m_table);
 
-    auto* actions = new QHBoxLayout;
+    // 2x2: four controls in one row overflow the 240px sidebar.
+    auto* actions = new QGridLayout;
     m_evalBtn = new QPushButton(tr("Evaluate"));
     m_recordCb = new QCheckBox(tr("Record"));
     m_recordCb->setToolTip(tr("Sample every published solver frame and plot the history"));
+    if (controller) m_recordCb->setChecked(controller->reportRecording());
+    m_exportBtn = new QPushButton(tr("Export"));
+    m_exportBtn->setToolTip(tr("Write the recorded report history to CSV"));
     m_clearBtn = new QPushButton(tr("Clear"));
-    actions->addWidget(m_evalBtn);
-    actions->addWidget(m_recordCb);
-    actions->addWidget(m_clearBtn);
+    actions->addWidget(m_evalBtn, 0, 0);
+    actions->addWidget(m_recordCb, 0, 1);
+    actions->addWidget(m_exportBtn, 1, 0);
+    actions->addWidget(m_clearBtn, 1, 1);
     lay->addLayout(actions);
 
     m_statusLabel = new QLabel;
@@ -139,12 +151,15 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
             this, [this]() { updateControlGating(); });
     connect(m_addBtn, &QPushButton::clicked, this, &ReportsPage::addReport);
     connect(m_evalBtn, &QPushButton::clicked, this, &ReportsPage::evaluateNow);
+    connect(m_exportBtn, &QPushButton::clicked, this, [this]() {
+        if (m_plotWindow) m_plotWindow->exportReportCsv();
+    });
     connect(m_clearBtn, &QPushButton::clicked, this, &ReportsPage::clearReports);
     connect(m_recordCb, &QCheckBox::toggled, this, [this](bool on) {
-        m_lastSampledStep = -1;
+        if (m_ctrl) m_ctrl->setReportRecording(on);
         // Recording is an explicit request to watch the history: bring the
         // shared Monitor Plot to the front instead of a private chart.
-        if (on && m_plotWindow) m_plotWindow->setMode(3);
+        if (on) emit monitorRequested(3);
         if (on) evaluateNow();
     });
 
@@ -152,10 +167,12 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
         connect(m_ctrl, &CfdController::meshLoaded, this, [this]() {
             m_specs.clear();
             m_latest.clear();
-            m_lastSampledStep = -1;
             if (m_plotWindow)
                 for (const QString& name : m_reportSeries) m_plotWindow->removeReportSeries(name);
             m_reportSeries.clear();
+            m_ctrl->clearReportHistory(); // a new mesh invalidates the old reports
+            m_ctrl->setReportSpecs({});
+            m_ctrl->setReportRecording(false);
             m_table->setRowCount(0);
             m_rhoSpin->setValue(m_ctrl->settings().rho);
             refreshPatches();
@@ -163,16 +180,44 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
         connect(m_ctrl, &CfdController::caseLoaded, this, [this]() {
             m_rhoSpin->setValue(m_ctrl->settings().rho);
             refreshPatches();
+            replayControllerHistory();
         });
-        connect(m_ctrl, &CfdController::residualsUpdated, this,
-                [this](int, int, double, double, double, double, double, double, double, bool) {
-                    sampleLive();
+        connect(m_ctrl, &CfdController::solutionInitialized, this, [this]() {
+            // Fresh solution: drop the monitor samples, keep the definitions.
+            if (m_plotWindow)
+                for (const QString& name : m_reportSeries) m_plotWindow->removeReportSeries(name);
+            m_reportSeries.clear();
+            m_latest.clear();
+            m_table->setRowCount(0);
+            m_statusLabel->setText(tr("Report monitor cleared (solution initialized)."));
+        });
+        // Recording itself lives in the controller (runs even before this
+        // page is built); here we only mirror its samples into the table.
+        connect(m_ctrl, &CfdController::reportSamplesRecorded, this,
+                [this](const std::vector<cfd::ReportSample>& samples) {
+                    m_latest = samples;
+                    rebuildTable();
+                    if (!samples.empty())
+                        m_statusLabel->setText(tr("%1 report(s) at iteration %2")
+                                                   .arg(samples.size()).arg(samples.front().iteration));
+                    for (const auto& sample : samples)
+                        for (const auto& value : sample.values)
+                            if (std::isfinite(value.value))
+                                m_reportSeries.insert(QString::fromStdString(sample.specName) + ": "
+                                                      + QString::fromStdString(value.label));
                 });
+        connect(m_ctrl, &CfdController::reportRecordingChanged, this, [this](bool on) {
+            m_recordCb->blockSignals(true);
+            m_recordCb->setChecked(on);
+            m_recordCb->blockSignals(false);
+        });
         connect(m_ctrl, &CfdController::finished, this, [this](const QString&) { evaluateNow(); });
     }
 
     refreshPatches();
     updateControlGating();
+    // A case may have been loaded before this page was ever built.
+    replayControllerHistory();
     setContent(content);
 }
 
@@ -236,14 +281,16 @@ void ReportsPage::addReport() {
                     .toStdString();
 
     m_specs.push_back(std::move(spec));
+    if (m_ctrl) m_ctrl->setReportSpecs(m_specs);
     evaluateNow();
     updateControlGating();
 }
 
 void ReportsPage::clearReports() {
     m_specs.clear();
+    if (m_ctrl) m_ctrl->setReportSpecs(m_specs);
+    if (m_ctrl) m_ctrl->setReportRecording(false);
     m_latest.clear();
-    m_lastSampledStep = -1;
     m_table->setRowCount(0);
     if (m_plotWindow) {
         // Only the series this page owns; residual and other monitor series stay.
@@ -264,36 +311,69 @@ void ReportsPage::evaluateNow() {
     rebuildTable();
     int iteration = m_latest.front().iteration;
     m_statusLabel->setText(tr("%1 report(s) at iteration %2").arg(m_latest.size()).arg(iteration));
-    if (m_recordCb->isChecked()) appendHistory(m_latest);
+    if (m_recordCb->isChecked() && m_ctrl) m_ctrl->recordReportSamples(m_latest);
 }
 
-void ReportsPage::sampleLive() {
-    if (!m_ctrl || !m_recordCb->isChecked() || m_specs.empty()) return;
-    // One sample per published solver frame: the frame bus already honours the
-    // toolbar's update cadence, so a long run cannot flood the history.
-    const auto slot = m_ctrl->latestFrameSlot();
-    const int step = slot ? slot->step : m_ctrl->latestStep();
-    if (step == m_lastSampledStep) return;
-    m_lastSampledStep = step;
-    m_latest = m_ctrl->evaluateReports(m_specs);
-    if (m_latest.empty()) return;
-    rebuildTable();
-    appendHistory(m_latest);
-    m_statusLabel->setText(tr("%1 report(s) at iteration %2").arg(m_latest.size()).arg(step));
-}
-
-void ReportsPage::appendHistory(const std::vector<cfd::ReportSample>& samples) {
-    if (!m_plotWindow) return;
-    for (const auto& sample : samples) {
-        for (const auto& value : sample.values) {
-            if (!std::isfinite(value.value)) continue;
-            const QString series = QString::fromStdString(sample.specName) + ": "
-                                 + QString::fromStdString(value.label);
-            m_plotWindow->appendReportPoint(series, static_cast<float>(sample.iteration),
-                                            static_cast<float>(value.value));
-            m_reportSeries.insert(series);
+void ReportsPage::replayControllerHistory() {
+    if (!m_ctrl) return;
+    // Definitions first: they are what makes the replayed history continue-able.
+    m_specs = m_ctrl->reportSpecs();
+    const auto& hist = m_ctrl->reportHistorySnapshot();
+    // The plot replay itself is owned by MainWindow::syncMonitorHistoryToPlot
+    // (runs on case load and when the plot surface is first built, whether or
+    // not this page exists yet). Here we only adopt ownership of the restored
+    // series names so Clear can remove them later.
+    m_reportSeries.clear();
+    for (const auto& pt : hist) m_reportSeries.insert(pt.series);
+    // Rebuild the table's latest values from the last recorded iteration
+    // (series names are "specName: label"), ordered by the restored specs.
+    // Without this the page stays empty even though the plot replays fine.
+    m_latest.clear();
+    if (!hist.empty()) {
+        const int lastIter = hist.back().iteration;
+        std::vector<cfd::ReportSample> grouped;
+        for (const auto& pt : hist) {
+            if (pt.iteration != lastIter) continue;
+            const int sep = pt.series.lastIndexOf(": ");
+            if (sep < 0) continue;
+            const std::string specName = pt.series.left(sep).toStdString();
+            cfd::ReportSample* sample = nullptr;
+            for (auto& g : grouped)
+                if (g.specName == specName) { sample = &g; break; }
+            if (!sample) {
+                grouped.push_back({specName, pt.iteration, pt.time, {}});
+                sample = &grouped.back();
+            }
+            sample->values.push_back({pt.series.mid(sep + 2).toStdString(), pt.value});
         }
+        std::vector<bool> placed(grouped.size(), false);
+        for (const auto& spec : m_specs) {
+            for (size_t gi = 0; gi < grouped.size(); ++gi) {
+                if (!placed[gi] && grouped[gi].specName == spec.name) {
+                    m_latest.push_back(std::move(grouped[gi]));
+                    placed[gi] = true;
+                }
+            }
+        }
+        for (size_t gi = 0; gi < grouped.size(); ++gi)
+            if (!placed[gi]) m_latest.push_back(std::move(grouped[gi]));
     }
+    if (m_latest.empty() && !m_specs.empty()) {
+        evaluateNow(); // no recorded history: fall back to the current solution
+    } else {
+        rebuildTable();
+        if (!m_latest.empty())
+            m_statusLabel->setText(tr("%1 report(s) at iteration %2")
+                                       .arg(m_latest.size()).arg(m_latest.front().iteration));
+    }
+    // Recording state is controller-owned (re-armed on case load when a
+    // recorded history came back); just mirror it into the checkbox.
+    if (m_recordCb) {
+        m_recordCb->blockSignals(true);
+        m_recordCb->setChecked(m_ctrl->reportRecording());
+        m_recordCb->blockSignals(false);
+    }
+    updateControlGating();
 }
 
 void ReportsPage::rebuildTable() {

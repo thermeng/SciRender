@@ -30,15 +30,21 @@ public:
     ReportsPage(RenderSettings* settings, CfdController* controller, PlotWindow* plotWindow,
                 QWidget* parent = nullptr);
 
+signals:
+    // The page wants the shared plot dock shown on a monitor canvas
+    // (3 = reports). MainWindow owns the dock, so it decides to show it.
+    void monitorRequested(int mode);
+
 private:
     void refreshPatches();
     void updateControlGating();
     void addReport();
     void clearReports();
     void evaluateNow();
-    void sampleLive();
     void rebuildTable();
-    void appendHistory(const std::vector<cfd::ReportSample>& samples);
+    // Rebuild the report monitor from the controller's durable history (the
+    // same data the case file stores).
+    void replayControllerHistory();
     std::vector<std::string> selectedPatches() const;
 
     CfdController* m_ctrl = nullptr;
@@ -54,6 +60,7 @@ private:
     QDoubleSpinBox* m_lRefSpin = nullptr;
     QPushButton* m_addBtn = nullptr;
     QPushButton* m_evalBtn = nullptr;
+    QPushButton* m_exportBtn = nullptr;
     QPushButton* m_clearBtn = nullptr;
     QCheckBox* m_recordCb = nullptr;
     QLabel* m_statusLabel = nullptr;
@@ -62,7 +69,6 @@ private:
     std::vector<cfd::ReportSpec> m_specs;
     std::vector<cfd::ReportSample> m_latest;
     QSet<QString> m_reportSeries; // monitor series this page created
-    int m_lastSampledStep = -1;
 };
 
 } // namespace sidebar

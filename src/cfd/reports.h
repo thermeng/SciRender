@@ -54,9 +54,11 @@ struct ReportSpec {
     double uRef = 1.0;
     double aRef = 0.0;
     double lRef = 0.0;
+    // Frame: x downstream (drag), y cross-flow (lift — in-plane for 2D XY
+    // meshes), z spanwise (side; moment axis for Cm).
     glm::dvec3 dragDir{1.0, 0.0, 0.0};
-    glm::dvec3 liftDir{0.0, 0.0, 1.0};
-    glm::dvec3 sideDir{0.0, 1.0, 0.0};
+    glm::dvec3 liftDir{0.0, 1.0, 0.0};
+    glm::dvec3 sideDir{0.0, 0.0, 1.0};
     glm::dvec3 momentCenter{0.0};
 };
 

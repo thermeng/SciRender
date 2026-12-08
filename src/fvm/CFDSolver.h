@@ -124,6 +124,18 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         return r;
     }
 
+    // Residual normalization state, for snapshot capture across restarts.
+    double contResidRef() const { return contResidRef_; }
+    const std::array<double, Dim>& momResidRef() const { return momResidRef_; }
+    double kResidRef() const { return kResidRef_; }
+    double omegaResidRef() const { return omegaResidRef_; }
+    std::size_t contRefSamples() const { return contResidRefSamples_; }
+    std::size_t momRefSamples() const { return momResidRefSamples_; }
+    std::size_t turbRefSamples() const { return turbResidRefSamples_; }
+    double lastContResidScaled() const { return lastContResid_; }
+    double lastKResidScaled() const { return lastKResid_; }
+    double lastOmegaResidScaled() const { return lastOmegaResid_; }
+
     std::size_t momentumAmgSolves() const { return linearSolverDispatcher_.amgSolves(); }
     std::size_t momentumAmgStandaloneSolves() const {
         return linearSolverDispatcher_.amgStandaloneSolves();
@@ -161,6 +173,16 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         bool hasTurbulenceHistory = false;
         std::vector<double> kNM1;
         std::vector<double> omegaNM1;
+        // Residual normalization state (see SolutionSnapshot). When refs are
+        // absent, last* scaled values seed them on the first updateResiduals_.
+        bool hasResidRefs = false;
+        double contResidRef = 0.0;
+        std::array<double, 3> momResidRef{0.0, 0.0, 0.0};
+        double kResidRef = 0.0, omegaResidRef = 0.0;
+        std::size_t contRefSamples = 0, momRefSamples = 0, turbRefSamples = 0;
+        bool hasLastResid = false;
+        double lastCont = 0.0, lastMomU = 0.0, lastMomV = 0.0, lastMomW = 0.0;
+        double lastK = 0.0, lastOmega = 0.0;
     };
     void setRestartState(RestartState state) { restartState_ = std::move(state); }
     bool hasRestartState() const { return restartState_.has_value(); }
@@ -280,6 +302,12 @@ private:
     double omegaResidRef_ = 0.0;
     double lastOmegaResid_ = 0.0;
     std::size_t turbResidRefSamples_ = 0;
+    // One-shot seeding targets (scaled residuals to reproduce) consumed by
+    // the first updateResiduals_() after a restart without carried refs.
+    bool hasPendingResidScale_ = false;
+    double pendingCont_ = 0.0;
+    std::array<double, Dim> pendingMom_{};
+    double pendingK_ = 0.0, pendingOmega_ = 0.0;
     double lastMomChange_ = 0.0;
     double lastMomChangeU_ = 0.0;
     double lastMomChangeV_ = 0.0;

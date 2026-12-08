@@ -350,6 +350,10 @@ if(SCIRENDER_BUILD_APP)
          src/ui/widgets/line_plot_widget.h
          src/ui/widgets/monitor_plot_widget.cpp
          src/ui/widgets/monitor_plot_widget.h
+         src/ui/widgets/monitor_panel.cpp
+         src/ui/widgets/monitor_panel.h
+        src/ui/widgets/plot_legend.cpp
+        src/ui/widgets/plot_legend.h
         src/ui/widgets/plot_window.cpp
         src/ui/widgets/plot_window.h
         src/ui/widgets/transfer_function_widget.cpp

@@ -75,11 +75,11 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
 
 
     connect(m_ctrl, &CfdController::progress, this, &CfdCasePage::onProgress);
-    connect(m_ctrl, &CfdController::residualsUpdated, this, [this](int iter, int dim, double cont,
+    connect(m_ctrl, &CfdController::residualsUpdated, this, [this](int iter, double time, int dim, double cont,
                                                                    double momU, double momV, double momW,
                                                                    double k, double omega, double maxYPlus,
                                                                    bool hasTurb) {
-        emit residualSeriesUpdated(iter, dim, cont, momU, momV, momW, k, omega, maxYPlus, hasTurb);
+        emit residualSeriesUpdated(iter, time, dim, cont, momU, momV, momW, k, omega, maxYPlus, hasTurb);
         if (hasTurb && maxYPlus > 50.0) {
             log(QString("WARNING: max y+ = %1 — wall-adjacent cells are inside the log layer.\n"
                         "Refine the mesh near walls or enable wall functions for reliable turbulence results.")
@@ -883,8 +883,11 @@ void CfdCasePage::loadCaseFromPath(const QString& path) {
 void CfdCasePage::onCaseLoaded() {
     if (!S() || !m_ctrl) return;
     m_canStep = true;
-    m_canContinue = false;
-    if (m_runBtn) m_runBtn->setText("Run");
+    // A restored case with solution fields continues from them: Step/Run
+    // must not take the fresh-run path, which clears the monitor history
+    // (controller + plot) that was just restored from the file.
+    m_canContinue = m_ctrl->currentSolution().hasFields();
+    if (m_runBtn) m_runBtn->setText(m_canContinue ? "Continue" : "Run");
     m_meshName = m_ctrl->meshName();
     m_patchBCs = m_ctrl->patchBCs();
     applySettings(m_ctrl->settings());
@@ -909,9 +912,20 @@ void CfdCasePage::onCaseLoaded() {
             log("Loaded case (fresh transient start at t = 0).");
         }
     } else {
-        m_iterValue->setText("0");
-        m_contValue->setText("--");
-        m_momValue->setText("--");
+        // Steady restore: show where the saved run stopped, from its
+        // restored monitor history (the fresh session itself is at 0).
+        const auto hist = m_ctrl->monitorHistorySnapshot();
+        if (!hist.empty()) {
+            const auto& last = hist.back();
+            m_iterValue->setText(QString::number(last.iteration));
+            m_contValue->setText(QString::number(last.continuity, 'e', 3));
+            m_momValue->setText(QString::number(
+                std::max({last.momU, last.momV, last.momW})));
+        } else {
+            m_iterValue->setText("0");
+            m_contValue->setText("--");
+            m_momValue->setText("--");
+        }
         log(QString("Loaded case: %1").arg(m_meshName));
     }
     emit monitorHistoryRestored();

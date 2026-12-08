@@ -88,6 +88,20 @@ TEST_CASE("cfd.reports.force_coefficients_scale") {
     CHECK(valueOf(out[0], "Cd") == doctest::Approx(4.0)); // 2 / 0.5
     CHECK(valueOf(out[0], "Cl") == doctest::Approx(0.0));
 
+    // Top patch: pressure force along +y is lift in the XY plane (2D),
+    // not side force. Moment about the origin: sum(x_i * 0.5) = 1.
+    cfd::ReportSpec top = spec(cfd::ReportType::ForceCoefficients, {"top"});
+    top.rhoRef = 1.0;
+    top.uRef = 1.0;
+    top.aRef = 1.0;
+    top.lRef = 1.0;
+    const auto topOut = cfd::evaluateReports(mesh, state, settings, {top});
+    REQUIRE(topOut.size() == 1);
+    CHECK(valueOf(topOut[0], "Cd") == doctest::Approx(0.0));
+    CHECK(valueOf(topOut[0], "Cl") == doctest::Approx(4.0));
+    CHECK(valueOf(topOut[0], "Cs") == doctest::Approx(0.0));
+    CHECK(valueOf(topOut[0], "Cm") == doctest::Approx(2.0));
+
     // Reference area defaults to the patch area (1.0 here): same coefficient.
     s.aRef = 0.0;
     const auto autoOut = cfd::evaluateReports(mesh, state, settings, {s});

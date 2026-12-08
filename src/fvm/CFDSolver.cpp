@@ -202,6 +202,9 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             restarting_ = true;
             lastContResid_ = std::numeric_limits<double>::max();
             lastMomResid_ = std::numeric_limits<double>::max();
+            hasPendingResidScale_ = true;
+            pendingCont_ = savedCont;
+            pendingMom_.fill(savedMom);
             if (turbulence_) turbulence_->clampFields();
             std::cout << "  [checkpoint] loaded from " << config_.checkpoint.restartFrom
                       << " at iteration " << savedIter << "\n";
@@ -221,6 +224,29 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             startIteration_ = static_cast<std::size_t>(std::max(0, rs.steadyIteration));
             lastContResid_ = rs.steadyCont;
             lastMomResid_ = rs.steadyMom;
+        }
+        if (rs.hasResidRefs) {
+            contResidRef_ = rs.contResidRef;
+            for (std::size_t d = 0; d < std::min<std::size_t>(Dim, 3); ++d)
+                momResidRef_[d] = rs.momResidRef[d];
+            kResidRef_ = rs.kResidRef;
+            omegaResidRef_ = rs.omegaResidRef;
+            contResidRefSamples_ = rs.contRefSamples;
+            momResidRefSamples_ = rs.momRefSamples;
+            turbResidRefSamples_ = rs.turbRefSamples;
+        } else if (rs.hasLastResid) {
+            hasPendingResidScale_ = true;
+            pendingCont_ = rs.lastCont;
+            if constexpr (Dim >= 1) pendingMom_[0] = rs.lastMomU;
+            if constexpr (Dim >= 2) pendingMom_[1] = rs.lastMomV;
+            if constexpr (Dim >= 3) pendingMom_[2] = rs.lastMomW;
+            pendingK_ = rs.lastK;
+            pendingOmega_ = rs.lastOmega;
+        } else if (rs.hasSteady && rs.steadyCont > 0.0) {
+            // Fallback: only the max-momentum scaled value was carried.
+            hasPendingResidScale_ = true;
+            pendingCont_ = rs.steadyCont;
+            pendingMom_.fill(rs.steadyMom);
         }
         if (rs.hasVelocity) {
             for (std::size_t d = 0; d < Dim; ++d) {
@@ -420,6 +446,19 @@ void CFDSolver<Dim>::updateResiduals_() {
     
     const std::size_t window =
         std::max<std::size_t>(1, config_.residualNormalizationIterations);
+    if (hasPendingResidScale_) {
+        // Derive refs that reproduce the pre-restart scaled residuals, and
+        // freeze sampling: ref = raw / targetScaled at this first sample.
+        auto seedRef = [](double raw, double scaledTarget) {
+            return (scaledTarget > 0.0 && std::isfinite(scaledTarget) && raw > 0.0)
+                       ? raw / scaledTarget : 0.0;
+        };
+        if (contResidRef_ == 0.0) contResidRef_ = seedRef(lastContResidRaw_, pendingCont_);
+        for (std::size_t d = 0; d < Dim; ++d)
+            if (momResidRef_[d] == 0.0) momResidRef_[d] = seedRef(momResidRaw_[d], pendingMom_[d]);
+        contResidRefSamples_ = std::max(contResidRefSamples_, window);
+        momResidRefSamples_ = std::max(momResidRefSamples_, window);
+    }
     ++contResidRefSamples_;
     if (contResidRefSamples_ <= window) {
         contResidRef_ = std::max(contResidRef_, lastContResidRaw_);
@@ -468,6 +507,15 @@ void CFDSolver<Dim>::updateResiduals_() {
         if (!std::isfinite(rawK) || !std::isfinite(rawO)) {
             fail_(Failure::NonFiniteTurbulence);
         }
+        if (hasPendingResidScale_) {
+            auto seedRef = [](double raw, double scaledTarget) {
+                return (scaledTarget > 0.0 && std::isfinite(scaledTarget) && raw > 0.0)
+                           ? raw / scaledTarget : 0.0;
+            };
+            if (kResidRef_ == 0.0) kResidRef_ = seedRef(rawK, pendingK_);
+            if (omegaResidRef_ == 0.0) omegaResidRef_ = seedRef(rawO, pendingOmega_);
+            turbResidRefSamples_ = std::max(turbResidRefSamples_, window);
+        }
         ++turbResidRefSamples_;
         if (turbResidRefSamples_ <= window) {
             kResidRef_ = std::max(kResidRef_, rawK);
@@ -482,6 +530,7 @@ void CFDSolver<Dim>::updateResiduals_() {
         }
     }
 
+    hasPendingResidScale_ = false;
     residualHistory_.push_back(lastContResid_);
     if (residualHistory_.size() > config_.residualHistoryWindow) {
         bool diverging = true;

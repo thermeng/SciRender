@@ -26,7 +26,7 @@ class CfdCasePage : public SidebarPage {
     Q_OBJECT
 signals:
     void residualPoint(int iteration, double continuity, double momentum);
-    void residualSeriesUpdated(int iteration, int dim, double continuity,
+    void residualSeriesUpdated(int iteration, double time, int dim, double continuity,
                                double momU, double momV, double momW,
                                double k, double omega, double maxYPlus, bool hasTurbulence);
     void residualsCleared();

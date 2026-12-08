@@ -35,8 +35,11 @@ namespace {
 
 constexpr qint64 kMaxMeshBytes = 1024LL * 1024 * 1024; // 1 GiB
 constexpr qint64 kMaxSettingsBytes = 16LL * 1024 * 1024;
-constexpr qint32 kScfdVersion = 7;
+constexpr qint32 kScfdVersion = 10;
 constexpr qint32 kScfdVersionReadMin = 5; // v5 files are read through a shim
+// Sanity cap for the report-history block: a corrupt count must not reserve
+// gigabytes before the stream runs out.
+constexpr qint64 kMaxReportHistoryPoints = 20'000'000;
 
 struct PvdEntry {
     std::string time;
@@ -105,7 +108,12 @@ void writePvd(const std::string& path, const std::vector<PvdEntry>& entries) {
 
 } // namespace
 
-CfdController::CfdController(QObject* parent) : QObject(parent) {}
+CfdController::CfdController(QObject* parent) : QObject(parent) {
+    connect(this, &CfdController::residualsUpdated, this,
+            [this](int, double, int, double, double, double, double, double, double, double, bool) {
+                sampleReportsLive();
+            });
+}
 
 CfdController::~CfdController() {
     m_cancel.store(true);
@@ -275,6 +283,23 @@ bool CfdController::run(bool continueFromState, bool stepOnce) {
     stopWorkers();
     captureLiveState();
 
+    // Pre-v10 case files carry no residual normalization state: synthesize
+    // the last scaled values from the restored monitor history so the
+    // continued run keeps the same residual scaling instead of snapping
+    // to 1.0. (k/omega history points are raw residuals, not scaled —
+    // leave those targets unset.)
+    if (continueFromState && !m_state.hasLastResid) {
+        std::lock_guard<std::mutex> lock(m_monitorMutex);
+        if (!m_monitorHistory.empty()) {
+            const MonitorPoint& last = m_monitorHistory.back();
+            m_state.hasLastResid = true;
+            m_state.lastCont = last.continuity;
+            m_state.lastMomU = last.momU;
+            m_state.lastMomV = last.momV;
+            m_state.lastMomW = last.momW;
+        }
+    }
+
     m_cancel.store(false);
     m_latestStep.store(nullptr);
     m_latestFrameSlot.store(nullptr);
@@ -341,7 +366,7 @@ bool CfdController::run(bool continueFromState, bool stepOnce) {
                 pt.dim = dim;
                 m_monitorHistory.push_back(pt);
             }
-            emit residualsUpdated(iter, dim, cont,
+            emit residualsUpdated(iter, currentTime(), dim, cont,
                                   moms[0], moms[1], moms[2],
                                   k, omega, yPlus, hasTurb);
         }
@@ -600,6 +625,10 @@ std::shared_ptr<const RenderMesh> CfdController::initialize(const cfd::InitCondi
 
     resetSolutionState();
     m_state = m_session->initialize(ic, m_settings);
+    // The old report samples described the previous solution; the report
+    // definitions stay so recording can continue on the new one.
+    clearReportHistory();
+    emit solutionInitialized();
     return m_session->buildResult(m_mesh.renderMesh, m_state, m_settings, m_patchBCs);
 }
 
@@ -764,6 +793,28 @@ bool CfdController::saveCase(const QString& path) {
         }
     }
 
+    // Residual normalization state (v10+): refs + last scaled values, so a
+    // continued run after restore keeps the same residual scaling.
+    {
+        const bool hasResidState = hasResult && (m_state.hasResidRefs || m_state.hasLastResid);
+        ds << hasResidState;
+        if (hasResidState) {
+            ds << m_state.hasResidRefs;
+            if (m_state.hasResidRefs) {
+                ds << m_state.contResidRef;
+                ds << m_state.momResidRef[0] << m_state.momResidRef[1] << m_state.momResidRef[2];
+                ds << m_state.kResidRef << m_state.omegaResidRef;
+                ds << (qint64)m_state.contRefSamples << (qint64)m_state.momRefSamples
+                   << (qint64)m_state.turbRefSamples;
+            }
+            ds << m_state.hasLastResid;
+            if (m_state.hasLastResid) {
+                ds << m_state.lastCont << m_state.lastMomU << m_state.lastMomV << m_state.lastMomW;
+                ds << m_state.lastK << m_state.lastOmega;
+            }
+        }
+    }
+
     // Monitor/residual history.
     {
         std::lock_guard<std::mutex> lock(m_monitorMutex);
@@ -780,6 +831,32 @@ bool CfdController::saveCase(const QString& path) {
                 ds << pt.k; ds << pt.omega;
                 ds << pt.hasTurbulence;
             }
+        }
+        // Report monitor history (v8+): sparse named values.
+        const bool hasReports = !m_reportHistory.empty();
+        ds << hasReports;
+        if (hasReports) {
+            ds << (qint64)m_reportHistory.size();
+            for (const auto& pt : m_reportHistory) {
+                ds << pt.series;
+                ds << (qint32)pt.iteration;
+                ds << pt.time;
+                ds << pt.value;
+            }
+        }
+        // Report definitions (v9+): the history alone cannot be continued.
+        ds << (qint64)m_reportSpecs.size();
+        for (const auto& spec : m_reportSpecs) {
+            ds << QString::fromStdString(spec.name);
+            ds << (qint32)spec.type;
+            ds << (qint32)spec.field;
+            ds << (qint32)spec.patches.size();
+            for (const auto& patch : spec.patches) ds << QString::fromStdString(patch);
+            ds << spec.rhoRef << spec.uRef << spec.aRef << spec.lRef;
+            ds << spec.dragDir.x << spec.dragDir.y << spec.dragDir.z;
+            ds << spec.liftDir.x << spec.liftDir.y << spec.liftDir.z;
+            ds << spec.sideDir.x << spec.sideDir.y << spec.sideDir.z;
+            ds << spec.momentCenter.x << spec.momentCenter.y << spec.momentCenter.z;
         }
     }
 
@@ -995,7 +1072,45 @@ bool CfdController::loadCase(const QString& path) {
         state.dtPrev = dtPrev;
         state.step = step;
     }
+    // Residual normalization state (v10+; absent in older files, where the
+    // solver seeds refs from the monitor history's last scaled values).
+    if (version >= 10) {
+        bool hasResidState = false;
+        ds >> hasResidState;
+        if (ds.status() != QDataStream::Ok) {
+            setError("Corrupt case file (missing residual-state block).");
+            return false;
+        }
+        if (hasResidState) {
+            bool hasRefs = false;
+            ds >> hasRefs;
+            state.hasResidRefs = hasRefs;
+            if (hasRefs) {
+                qint64 cSamples = 0, mSamples = 0, tSamples = 0;
+                ds >> state.contResidRef;
+                ds >> state.momResidRef[0] >> state.momResidRef[1] >> state.momResidRef[2];
+                ds >> state.kResidRef >> state.omegaResidRef;
+                ds >> cSamples >> mSamples >> tSamples;
+                state.contRefSamples = (std::size_t)std::max<qint64>(0, cSamples);
+                state.momRefSamples = (std::size_t)std::max<qint64>(0, mSamples);
+                state.turbRefSamples = (std::size_t)std::max<qint64>(0, tSamples);
+            }
+            bool hasLast = false;
+            ds >> hasLast;
+            state.hasLastResid = hasLast;
+            if (hasLast) {
+                ds >> state.lastCont >> state.lastMomU >> state.lastMomV >> state.lastMomW;
+                ds >> state.lastK >> state.lastOmega;
+            }
+            if (ds.status() != QDataStream::Ok) {
+                setError("Corrupt case file (truncated residual-state block).");
+                return false;
+            }
+        }
+    }
     std::vector<MonitorPoint> loadedMonitorHistory;
+    std::vector<ReportHistoryPoint> loadedReportHistory;
+    std::vector<cfd::ReportSpec> loadedReportSpecs;
     if (version >= 7) {
         bool hasMonitorHistory = false;
         ds >> hasMonitorHistory;
@@ -1023,6 +1138,80 @@ bool CfdController::loadCase(const QString& path) {
                     return false;
                 }
             }
+        }
+    }
+    if (version >= 8) {
+        bool hasReports = false;
+        ds >> hasReports;
+        if (hasReports) {
+            qint64 nrep = 0;
+            ds >> nrep;
+            if (ds.status() != QDataStream::Ok || nrep < 0 || nrep > kMaxReportHistoryPoints) {
+                setError("Corrupt case file (invalid report history).");
+                return false;
+            }
+            loadedReportHistory.reserve((std::size_t)nrep);
+            for (qint64 i = 0; i < nrep; ++i) {
+                ReportHistoryPoint pt;
+                qint32 iter = 0;
+                ds >> pt.series >> iter >> pt.time >> pt.value;
+                pt.iteration = iter;
+                if (ds.status() != QDataStream::Ok) {
+                    setError("Corrupt case file (truncated report history).");
+                    return false;
+                }
+                loadedReportHistory.push_back(std::move(pt));
+            }
+        }
+    }
+    if (version >= 9) {
+        qint64 nspec = 0;
+        ds >> nspec;
+        if (ds.status() != QDataStream::Ok || nspec < 0 || nspec > 10000) {
+            setError("Corrupt case file (invalid report definitions).");
+            return false;
+        }
+        loadedReportSpecs.reserve((std::size_t)nspec);
+        for (qint64 i = 0; i < nspec; ++i) {
+            cfd::ReportSpec spec;
+            QString name;
+            qint32 type = 0, field = 0, nPatches = 0;
+            ds >> name >> type >> field >> nPatches;
+            if (ds.status() != QDataStream::Ok || nPatches < 0 || nPatches > 100000) {
+                setError("Corrupt case file (truncated report definitions).");
+                return false;
+            }
+            spec.name = name.toStdString();
+            // Clamp corrupt enum values into the valid ranges.
+            spec.type = static_cast<cfd::ReportType>(
+                std::clamp(type, 0, static_cast<qint32>(cfd::ReportType::VolumeFlow)));
+            spec.field = static_cast<cfd::ReportField>(
+                std::clamp(field, 0, static_cast<qint32>(cfd::ReportField::Nut)));
+            spec.patches.reserve((std::size_t)nPatches);
+            for (qint32 j = 0; j < nPatches; ++j) {
+                QString patch;
+                ds >> patch;
+                spec.patches.push_back(patch.toStdString());
+            }
+            ds >> spec.rhoRef >> spec.uRef >> spec.aRef >> spec.lRef;
+            double x = 0.0, y = 0.0, z = 0.0;
+            ds >> x >> y >> z; spec.dragDir = {x, y, z};
+            ds >> x >> y >> z; spec.liftDir = {x, y, z};
+            ds >> x >> y >> z; spec.sideDir = {x, y, z};
+            ds >> x >> y >> z; spec.momentCenter = {x, y, z};
+            // Migrate the pre-fix swapped defaults (lift=z, side=y): specs
+            // saved with exactly those directions get the corrected frame.
+            if (spec.dragDir == glm::dvec3(1.0, 0.0, 0.0)
+                && spec.liftDir == glm::dvec3(0.0, 0.0, 1.0)
+                && spec.sideDir == glm::dvec3(0.0, 1.0, 0.0)) {
+                spec.liftDir = {0.0, 1.0, 0.0};
+                spec.sideDir = {0.0, 0.0, 1.0};
+            }
+            if (ds.status() != QDataStream::Ok) {
+                setError("Corrupt case file (truncated report definitions).");
+                return false;
+            }
+            loadedReportSpecs.push_back(std::move(spec));
         }
     }
 
@@ -1071,6 +1260,10 @@ bool CfdController::loadCase(const QString& path) {
     m_running.store(false);
 
     m_monitorHistory = std::move(loadedMonitorHistory);
+    m_reportHistory = std::move(loadedReportHistory);
+    m_reportSpecs = std::move(loadedReportSpecs);
+    m_recordReports = !m_reportSpecs.empty() && !m_reportHistory.empty();
+    m_lastReportStep = -1;
 
     emit caseLoaded();
     return true;
@@ -1087,6 +1280,40 @@ cfd::SolutionSnapshot CfdController::currentSolution() const {
     const auto step = m_latestStep.load();
     if (step && step->state && step->state->hasFields()) return *step->state;
     return m_state;
+}
+
+void CfdController::setReportRecording(bool on) {
+    if (m_recordReports == on) return;
+    m_recordReports = on;
+    m_lastReportStep = -1;
+    emit reportRecordingChanged(on);
+}
+
+void CfdController::recordReportSamples(const std::vector<cfd::ReportSample>& samples) {
+    for (const auto& sample : samples) {
+        for (const auto& value : sample.values) {
+            if (!std::isfinite(value.value)) continue;
+            appendReportHistory({QString::fromStdString(sample.specName) + ": "
+                                     + QString::fromStdString(value.label),
+                                 sample.iteration, sample.time, value.value});
+        }
+    }
+    emit reportSamplesRecorded(samples);
+}
+
+void CfdController::sampleReportsLive() {
+    if (!m_recordReports) return;
+    const auto specs = reportSpecs();
+    if (specs.empty()) return;
+    // One sample per published frame step: the frame bus already honours
+    // the toolbar's update cadence, so a long run cannot flood the history.
+    const auto slot = latestFrameSlot();
+    const int step = slot ? slot->step : latestStep();
+    if (step == m_lastReportStep) return;
+    m_lastReportStep = step;
+    auto samples = evaluateReports(specs);
+    if (samples.empty()) return;
+    recordReportSamples(samples);
 }
 
 std::vector<cfd::ReportSample> CfdController::evaluateReports(

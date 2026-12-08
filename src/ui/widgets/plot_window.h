@@ -3,15 +3,21 @@
 #include <QLabel>
 #include <QTimer>
 #include <QSet>
+#include <functional>
+#include <utility>
 #include <vector>
 #include <QStringList>
 #include <glm/glm.hpp>
 #include "plot_widget.h"
 #include "line_plot_widget.h"
 #include "monitor_plot_widget.h"
-
-class RenderSettings;
+#include "monitor_panel.h"
+#include "render/settings/render_settings.h" // complete type: updateMonitorDisplay names PlotMonitorDisplay
+class QComboBox;
+class QPushButton;
 class QStackedWidget;
+class QTabBar;
+class QToolButton;
 namespace FieldStore { struct Context; }
 
 // Availability of the two placement options for a plot field, resolved against
@@ -23,14 +29,8 @@ PlotPlacementAvail plotPlacementAvailability(RenderSettings* settings, const QSt
 // Canvas-only plots surface. All parameters (mode, field, placement, bins,
 // samples, P0/P1) live in RenderSettings and are edited from the sidebar
 // Plots page; PlotWindow just renders the active canvas and a status strip.
-// Unified series container shared by the monitor plot.
-struct PlotSeries {
-    QString name;
-    QColor color;
-    std::vector<float> xs;
-    std::vector<float> ys;
-    bool visible = true;
-};
+// The two monitor canvases (residuals, reports) are MonitorPanel instances:
+// same machinery, separate data and controls.
 class PlotWindow : public QWidget {
     Q_OBJECT
 public:
@@ -38,37 +38,49 @@ public:
     ~PlotWindow() override = default;
 
     int mode() const { return m_mode; }
-    void setMode(int mode);            // 0 = histogram, 1 = line plot, 2 = residuals
+    void setMode(int mode);            // 0 histogram, 1 line, 2 residuals, 3 reports
 
     void refreshData();                // recompute both canvases from settings
     void clearResiduals();
-    void appendResidual(int iteration, int dim, double continuity,
+    void clearReports();
+    void appendResidual(int iteration, double time, int dim, double continuity,
                        double momU, double momV, double momW,
                        double k, double omega, double maxYPlus, bool hasTurb);
     // Append one point to the report monitor (boundary reports). Kept apart
     // from the residual monitor: different scales, lifetimes and controls.
-    void appendReportPoint(const QString& name, float x, float y);
+    void appendReportPoint(const QString& name, float x, double time, float y);
     void removeReportSeries(const QString& name);
-    void setReportLogScale(bool on);
-    void setReportLegendVisible(bool on);
-    void setReportHistoryWindow(int n);
-    void setReportYRange(bool autoRange, float ymin, float ymax);
-    void setReportSeriesVisible(const QString& name, bool on);
-    bool isReportSeriesVisible(const QString& name) const { return !m_hiddenReportSeries.contains(name); }
-    QStringList reportAvailableSeries() const { return m_reportAvailableSeries; }
-    void setMonitorLogScale(bool on);
-    void setMonitorLegendVisible(bool on);
-    void setMonitorHistoryWindow(int n);
-    void setMonitorYRange(bool autoRange, float ymin, float ymax);
-    void setMonitorSeriesVisible(const QString& name, bool on);
-    MonitorPlotWidget* monitorPlot() const { return m_monitorPlot; }
-    QStringList monitorAvailableSeries() const { return m_monitorAvailableSeries; }
+    // Monitor display prefs: one indexed API for both monitors. Setters
+    // write through to RenderSettings (persisted) and apply to the panel.
+    enum class MonitorId { Residuals = 0, Reports = 1 };
+    MonitorPanel* monitorPanel(MonitorId id) const;
+    void setMonitorLogScale(MonitorId id, bool on);
+    void setMonitorLegendVisible(MonitorId id, bool on);
+    void setMonitorGridVisible(MonitorId id, bool on);
+    void setMonitorMinorGridVisible(MonitorId id, bool on);
+    void setMonitorGridOpacity(MonitorId id, double opacity);
+    void setMonitorHistoryWindow(MonitorId id, int n);
+    void setMonitorYRange(MonitorId id, bool autoRange, float ymin, float ymax);
+    void setMonitorXRange(MonitorId id, bool autoRange, float xmin, float xmax);
+    // Line plot axis bounds (session-only, like its other display prefs).
+    void setLineXRange(bool autoRange, float xmin, float xmax);
+    void setLineYRange(bool autoRange, float ymin, float ymax);
+    std::pair<double, double> lineXDataRange() const;
+    std::pair<double, double> lineYDataRange() const;
+    void setMonitorSeriesVisible(MonitorId id, const QString& name, bool on);
+    void setMonitorXAxis(MonitorId id, int axis);     // 0 = iteration, 1 = time
+    bool isMonitorSeriesVisible(MonitorId id, const QString& name) const;
+    QStringList monitorAvailableSeries(MonitorId id) const;
     void scheduleRecompute();          // debounced recompute (shared timer)
 
 public:
     // Mode-aware export entry points for the sidebar export buttons.
     void exportCsv();
     void exportPng();
+    // Canvas-generic exports: the same active canvas, as a clipboard image
+    // or as a vector SVG for papers.
+    void copyActiveCanvas();
+    void exportSvg();
     void exportMonitorCsv();
     void exportMonitorPng();
     void exportReportCsv();
@@ -76,11 +88,9 @@ public:
 
 Q_SIGNALS:
 signals:
-    void requestCloseHistogram();
-    void requestOpenControls();
     void pinnedListChanged();
-    void monitorSeriesChanged();
-    void reportSeriesChanged();
+    void monitorSeriesChanged(MonitorId id);
+    void monitorSeriesVisibilityChanged(MonitorId id, const QString& name, bool visible);
 
 public slots:
     void togglePinnedLine(int index);
@@ -93,17 +103,12 @@ private slots:
 private:
     void recomputeHistogram();
     void recomputeLine();
-    void updateResidualPlot();
-    void trimMonitorHistory();
-    // One place that owns the post-append bookkeeping for every monitor series.
-    void afterMonitorAppend();
-    void rebuildMonitorAvailableSeries();
-    // Report monitor: same machinery, separate canvas and series.
-    void updateReportPlot();
-    void trimReportHistory();
-    void afterReportAppend();
-    void rebuildReportAvailableSeries();
-    void updateStatsLabel();
+    // Switch mode and keep the sidebar's persisted state in step.
+    void requestMode(int mode);
+    // Widget of the currently visible canvas (for clipboard/SVG export).
+    QWidget* activeCanvas() const;
+    // Sync toolbar buttons/combo with mode + active monitor prefs.
+    void refreshToolbar();
     void exportHistogramCsv();
     void exportHistogramPng();
     void exportLineCsv();
@@ -113,32 +118,22 @@ private:
     QStackedWidget* m_stack = nullptr;
     PlotWidget* m_plot = nullptr;
     LinePlotWidget* m_linePlot = nullptr;
-    QLabel* m_statsLabel = nullptr;
-    QLabel* m_statusLabel = nullptr;
-    QLabel* m_lineStats = nullptr;
-    QLabel* m_lineStatus = nullptr;
-    MonitorPlotWidget* m_monitorPlot = nullptr;
-    QLabel* m_residualStats = nullptr;
-    QLabel* m_residualStatus = nullptr;
-    std::vector<PlotSeries> m_monitorSeries;
-    int m_residualDim = 3;
-    bool m_residualHasTurb = false;
-    int m_monitorHistoryWindow = 0; // 0 = all
-    // Hidden series survive clear()/rebuilds and new runs: the sidebar's
-    // checkboxes are the single source of truth for per-series visibility.
-    QSet<QString> m_hiddenMonitorSeries;
-    QStringList m_monitorAvailableSeries;
 
-    // Report monitor (boundary reports), deliberately separate from residuals.
-    MonitorPlotWidget* m_reportPlot = nullptr;
-    QLabel* m_reportStats = nullptr;
-    QLabel* m_reportStatus = nullptr;
-    std::vector<PlotSeries> m_reportSeries;
-    int m_reportHistoryWindow = 0; // 0 = all
-    QSet<QString> m_hiddenReportSeries;
-    QStringList m_reportAvailableSeries;
+    MonitorPanel* m_monitors[2] = {nullptr, nullptr};
+    // Push RenderSettings display prefs onto one monitor panel.
+    void applyMonitorDisplay(MonitorId id);
+    // Read-modify-write one prefs field in RenderSettings, then apply.
+    void updateMonitorDisplay(MonitorId id,
+                              const std::function<void(RenderSettings::PlotMonitorDisplay&)>& fn);
     QTimer* m_recomputeTimer = nullptr;
-    int m_mode = 0;
+    // Canvas toolbar (built in ctor, refreshed in setMode).
+    QTabBar* m_modeTabs = nullptr;
+    QPushButton* m_resetBtn = nullptr;
+    QToolButton* m_logBtn = nullptr;
+    QToolButton* m_legendBtn = nullptr;
+    QToolButton* m_gridBtn = nullptr;
+    QComboBox* m_xAxisCombo = nullptr;
+    int m_mode = -1; // unset until ctor setMode(); avoids early-return skipping toolbar sync
     // cached line data for export (primary = user-selected placement;
     // secondary = the other placement when compare mode is on)
     std::vector<float> m_lineDists, m_lineVals;

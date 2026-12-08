@@ -138,6 +138,18 @@ void RenderSettings::publishRenderState(::Renderer* scene) {
     // user ticked Show line — the checkbox alone must not light it up in a
     // closed plots session.
     m_store.state().showLineProbe = m_state.showLineProbe && m_lineProbeWindowOpen;
+    // Volume/slice are meaningless on flat (2D) meshes: suppress them in the
+    // published copy only — the user's toggles stay intact for 3D meshes.
+    if (m_store.state().hasMeshLoaded) {
+        const double dx = m_store.state().worldMaxX - m_store.state().worldMinX;
+        const double dy = m_store.state().worldMaxY - m_store.state().worldMinY;
+        const double dz = m_store.state().worldMaxZ - m_store.state().worldMinZ;
+        const double diag = std::sqrt(dx * dx + dy * dy + dz * dz);
+        if (diag > 0.0 && dz <= diag * 1e-6) {
+            m_store.state().showVolume = false;
+            for (auto& p : m_store.state().slicePlanes) p.enabled = false;
+        }
+    }
     m_store.markDirty();
     if (m_store.publish(scene)) m_stateDirty = false;
 }
@@ -529,6 +541,31 @@ const std::vector<RenderSettings::StateEntry>& RenderSettings::persistenceTable(
         add("volumeTFEnabled",     [](const RenderSettings& r) { return QVariant(r.m_state.volumeTFEnabled); },              [](RenderSettings& r, const QVariant& v) { r.m_state.volumeTFEnabled = v.toBool(); });
         add("volumeTFCurve",       [](const RenderSettings& r) { return QVariant(QString::fromStdString(tf::serialize(r.m_state.volumeTransferCurve))); }, [](RenderSettings& r, const QVariant& v) { r.m_state.volumeTransferCurve = tf::deserialize(v.toString().toStdString()); });
         add("isovalues",           [](const RenderSettings& r) { QVariantList o; for(float f: r.m_state.isovalues) o<<QVariant((double)f); if(o.isEmpty()) o<<QVariant((double)r.m_state.isovalue); return QVariant(o); }, [](RenderSettings& r, const QVariant& v) { auto l=v.toList(); std::vector<float> out; for(auto &q:l) out.push_back(q.toFloat()); if(!out.empty()){ r.m_state.isovalues=out; r.m_state.isovalue=out.front(); } });
+        // Plot monitor display prefs (outside render state; direct assignment
+        // on restore, like every other row — no signal per field).
+        {
+            static const char* const kMonKeys[2][15] = {
+                {"plotMon0Log","plotMon0Legend","plotMon0Grid","plotMon0MinorGrid","plotMon0GridOpacity","plotMon0History","plotMon0XAxis","plotMon0AutoY","plotMon0YMin","plotMon0YMax","plotMon0LegendX","plotMon0LegendY","plotMon0AutoX","plotMon0XMin","plotMon0XMax"},
+                {"plotMon1Log","plotMon1Legend","plotMon1Grid","plotMon1MinorGrid","plotMon1GridOpacity","plotMon1History","plotMon1XAxis","plotMon1AutoY","plotMon1YMin","plotMon1YMax","plotMon1LegendX","plotMon1LegendY","plotMon1AutoX","plotMon1XMin","plotMon1XMax"}
+            };
+            for (int i = 0; i < 2; ++i) {
+                add(kMonKeys[i][0], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].logScale); },    [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].logScale = v.toBool(); });
+                add(kMonKeys[i][1], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].legend); },      [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].legend = v.toBool(); });
+                add(kMonKeys[i][2], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].grid); },        [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].grid = v.toBool(); });
+                add(kMonKeys[i][3], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].minorGrid); },   [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].minorGrid = v.toBool(); });
+                add(kMonKeys[i][4], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].gridOpacity); }, [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].gridOpacity = v.toDouble(); });
+                add(kMonKeys[i][5], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].historyWindow); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].historyWindow = v.toInt(); });
+                add(kMonKeys[i][6], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].xAxis); },        [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].xAxis = std::clamp(v.toInt(), 0, 1); });
+                add(kMonKeys[i][7], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].autoY); },        [i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].autoY = v.toBool(); });
+                add(kMonKeys[i][8], [i](const RenderSettings& r){ return QVariant(double(r.m_monDisplay[i].yMin)); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].yMin = v.toFloat(); });
+                add(kMonKeys[i][9], [i](const RenderSettings& r){ return QVariant(double(r.m_monDisplay[i].yMax)); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].yMax = v.toFloat(); });
+                add(kMonKeys[i][10], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].legendX); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].legendX = std::clamp(v.toDouble(), 0.0, 1.0); });
+                add(kMonKeys[i][11], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].legendY); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].legendY = std::clamp(v.toDouble(), 0.0, 1.0); });
+                add(kMonKeys[i][12], [i](const RenderSettings& r){ return QVariant(r.m_monDisplay[i].autoX); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].autoX = v.toBool(); });
+                add(kMonKeys[i][13], [i](const RenderSettings& r){ return QVariant(double(r.m_monDisplay[i].xMin)); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].xMin = v.toFloat(); });
+                add(kMonKeys[i][14], [i](const RenderSettings& r){ return QVariant(double(r.m_monDisplay[i].xMax)); },[i](RenderSettings& r, const QVariant& v){ r.m_monDisplay[i].xMax = v.toFloat(); });
+            }
+        }
         return t;
     }();
     return table;
