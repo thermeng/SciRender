@@ -191,4 +191,57 @@ TEST_CASE("cfd.mesh.uniform3d_geometry") {
                   "every face must point along exactly one of the three axes");
 }
 
+// A hexahedron with warped (non-planar) side and top faces. For a warped
+// face the fan surface area exceeds the vector-area magnitude, so
+// fanArea * unitNormal is not integral-of-n and does not sum to zero over
+// the closed cell - which corrupts divergence volumes/centroids (measured
+// on a trimmed polyhedral mesh: centres tens of units outside the domain).
+TEST_CASE("cfd.mesh.warped_face_geometry") {
+    // Bottom unit square at z=0; top square lifted unevenly (1, 1.2, 2, 0.8),
+    // so every side face and the top face is warped.
+    const std::vector<std::array<double, 3>> verts = {
+        {0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+        {0, 0, 1}, {1, 0, 1.2}, {1, 1, 2}, {0, 1, 0.8}};
+    const std::vector<std::vector<std::size_t>> loops = {
+        {0, 3, 2, 1}, {4, 5, 6, 7}, {0, 1, 5, 4}, {1, 2, 6, 5}, {2, 3, 7, 6}, {3, 0, 4, 7}};
+    const Mesh<3> mesh(verts, {{0, 1, 2, 3, 4, 5, 6, 7}}, {loops});
+    REQUIRE(mesh.nCells() == 1);
+    REQUIRE(mesh.nFaces() == 6);
+
+    // area * unitNormal == vector area: sums to zero over a closed cell.
+    std::array<double, 3> sumS{0.0, 0.0, 0.0};
+    for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
+        const auto& n = mesh.faceNormal(f);
+        for (int d = 0; d < 3; ++d) sumS[d] += mesh.faceArea(f) * n[d];
+    }
+    for (int d = 0; d < 3; ++d) CHECK_MESSAGE(std::abs(sumS[d]) < 1e-12, "closed-cell sum(S) == 0");
+
+    // Volume and centroid match an independent per-fan-triangle divergence
+    // computation over the same loops.
+    double expectedVol = 0.0;
+    std::array<double, 3> mom{0.0, 0.0, 0.0};
+    for (const auto& loop : loops) {
+        const auto& p0 = verts[loop[0]];
+        for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
+            const auto& p1 = verts[loop[i]];
+            const auto& p2 = verts[loop[i + 1]];
+            const double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+            const double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+            const double svec[3] = {0.5 * (e1[1] * e2[2] - e1[2] * e2[1]),
+                                    0.5 * (e1[2] * e2[0] - e1[0] * e2[2]),
+                                    0.5 * (e1[0] * e2[1] - e1[1] * e2[0])};
+            double tcent[3];
+            for (int d = 0; d < 3; ++d) tcent[d] = (p0[d] + p1[d] + p2[d]) / 3.0;
+            const double tr = svec[0] * tcent[0] + svec[1] * tcent[1] + svec[2] * tcent[2];
+            expectedVol += tr / 3.0;
+            for (int d = 0; d < 3; ++d) mom[d] += tr * tcent[d] / 4.0;
+        }
+    }
+    REQUIRE(expectedVol > 0.0);
+    CHECK_MESSAGE(std::abs(mesh.cellVolume(0) - expectedVol) < 1e-12, "warped-face cell volume");
+    const auto centre = mesh.cellCenter(0);
+    for (int d = 0; d < 3; ++d)
+        CHECK_MESSAGE(std::abs(centre[d] - mom[d] / expectedVol) < 1e-12, "warped-face cell centre");
+}
+
 } // TEST_SUITE("cfd")

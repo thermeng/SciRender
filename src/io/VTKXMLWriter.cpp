@@ -75,13 +75,53 @@ template<std::size_t Dim>
 void VTKXMLWriter<Dim>::writeCells_(std::ostream& out, const Mesh<Dim>& mesh) {
     const auto& cells = mesh.cells();
 
+    // Per-cell VTK types and connectivity-entry counts. Polyhedra (42)
+    // keep their type and store face loops in connectivity (below).
+    std::vector<std::int32_t> cellTypes(cells.size(), 0);
+    std::vector<std::size_t> connCounts(cells.size(), 0);
+    bool hasPolyhedra = false;
+    for (std::size_t i = 0; i < cells.size(); ++i) {
+        const std::size_t nv = cells[i].size();
+        if constexpr (Dim == 2) {
+            cellTypes[i] = (nv == 3) ? 5 : (nv == 4 ? 9 : 7); // tri / quad / polygon
+            connCounts[i] = nv;
+        } else {
+            // Classify from the explicit face topology so wedges and pyramids
+            // are not exported as hexahedra.
+            const auto& cellFaces = mesh.cellFaces(i);
+            int tris = 0;
+            int quads = 0;
+            std::size_t facePoints = 0;
+            for (std::size_t f : cellFaces) {
+                const std::size_t fn = mesh.faceVertices(f).size();
+                facePoints += fn;
+                if (fn == 3) ++tris;
+                else if (fn == 4) ++quads;
+            }
+            cellTypes[i] = static_cast<std::int32_t>(cell_topology::classifyShape(
+                static_cast<int>(cellFaces.size()), tris, quads));
+            if (cellTypes[i] == static_cast<std::int32_t>(cell_topology::kPolyhedron)) {
+                hasPolyhedra = true;
+                connCounts[i] = facePoints;
+            } else {
+                connCounts[i] = nv;
+            }
+        }
+    }
+
     out << "      <Cells>\n";
 
     out << "        <DataArray type=\"Int32\" Name=\"connectivity\" format=\"ascii\">\n";
     out << "          ";
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        for (std::size_t v = 0; v < cells[i].size(); ++v) {
-            out << cells[i][v] << " ";
+        if (cellTypes[i] == static_cast<std::int32_t>(cell_topology::kPolyhedron)) {
+            for (std::size_t f : mesh.cellFaces(i))
+                for (std::size_t v : mesh.faceVertices(f))
+                    out << v << " ";
+        } else {
+            for (std::size_t v = 0; v < cells[i].size(); ++v) {
+                out << cells[i][v] << " ";
+            }
         }
         out << "\n";
         if (i + 1 < cells.size()) out << "          ";
@@ -92,37 +132,48 @@ void VTKXMLWriter<Dim>::writeCells_(std::ostream& out, const Mesh<Dim>& mesh) {
     out << "          ";
     std::int32_t cumulative = 0;
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        cumulative += static_cast<std::int32_t>(cells[i].size());
+        cumulative += static_cast<std::int32_t>(connCounts[i]);
         out << cumulative << "\n";
         if (i + 1 < cells.size()) out << "          ";
     }
     out << "        </DataArray>\n";
 
+    if (hasPolyhedra) {
+        // VTK type 42 layout: faces = [nPoints, pointIds...] per face;
+        // faceoffsets = cumulative entry count into faces[] per cell
+        // (unchanged for non-polyhedron cells).
+        out << "        <DataArray type=\"Int32\" Name=\"faces\" format=\"ascii\">\n";
+        out << "          ";
+        std::int32_t faceCum = 0;
+        std::vector<std::int32_t> faceOffsets;
+        faceOffsets.reserve(cells.size());
+        for (std::size_t i = 0; i < cells.size(); ++i) {
+            if (cellTypes[i] == static_cast<std::int32_t>(cell_topology::kPolyhedron)) {
+                for (std::size_t f : mesh.cellFaces(i)) {
+                    const auto& fv = mesh.faceVertices(f);
+                    out << static_cast<std::int32_t>(fv.size()) << " ";
+                    faceCum += 1 + static_cast<std::int32_t>(fv.size());
+                    for (std::size_t v : fv) out << v << " ";
+                }
+            }
+            faceOffsets.push_back(faceCum);
+            out << "\n";
+            if (i + 1 < cells.size()) out << "          ";
+        }
+        out << "        </DataArray>\n";
+        out << "        <DataArray type=\"Int32\" Name=\"faceoffsets\" format=\"ascii\">\n";
+        out << "          ";
+        for (std::size_t i = 0; i < faceOffsets.size(); ++i) {
+            out << faceOffsets[i] << "\n";
+            if (i + 1 < faceOffsets.size()) out << "          ";
+        }
+        out << "        </DataArray>\n";
+    }
+
     out << "        <DataArray type=\"UInt8\" Name=\"types\" format=\"ascii\">\n";
     out << "          ";
     for (std::size_t i = 0; i < cells.size(); ++i) {
-        std::size_t nv = cells[i].size();
-        std::int32_t vtkType;
-        if constexpr (Dim == 2) {
-            vtkType = (nv == 3) ? 5 : 9;
-        } else {
-            // Classify from the explicit face topology so wedges and pyramids
-            // are not exported as hexahedra. Polyhedra (42) need a `faces`
-            // array that this writer does not emit; keep the old fallback for
-            // them instead of writing an invalid cell.
-            const auto& cellFaces = mesh.cellFaces(i);
-            int tris = 0;
-            int quads = 0;
-            for (std::size_t f : cellFaces) {
-                const std::size_t fn = mesh.faceVertices(f).size();
-                if (fn == 3) ++tris;
-                else if (fn == 4) ++quads;
-            }
-            vtkType = static_cast<std::int32_t>(cell_topology::classifyShape(
-                static_cast<int>(cellFaces.size()), tris, quads));
-            if (vtkType == cell_topology::kPolyhedron) vtkType = (nv == 4) ? 10 : 12;
-        }
-        out << vtkType << "\n";
+        out << cellTypes[i] << "\n";
         if (i + 1 < cells.size()) out << "          ";
     }
     out << "        </DataArray>\n";

@@ -54,4 +54,16 @@ std::uint8_t canonicalize(std::vector<std::size_t>& verts,
 void tets(std::uint8_t type, std::span<const std::uint32_t> cellVerts,
           std::vector<std::array<std::uint32_t, 4>>& out);
 
+// Decompose a polyhedron into tetrahedra around the centroid slot
+// (centerSlot == local vertex count), mirroring tets(). faceLoops are
+// LOCAL vertex indices (into cellVerts); each face is rotated to its
+// smallest global corner id and fan-triangulated exactly like tets(),
+// so shared faces split identically from both incident cells. Valid
+// for convex polyhedra (the centroid fan); non-convex cells may
+// decompose imperfectly.
+void tetrahedralizePolyhedron(std::span<const std::uint32_t> cellVerts,
+                              std::span<const std::vector<std::uint32_t>> faceLoops,
+                              std::uint32_t centerSlot,
+                              std::vector<std::array<std::uint32_t, 4>>& out);
+
 } // namespace cell_topology

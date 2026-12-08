@@ -10,6 +10,7 @@
 #include <cgnslib.h>
 
 #include <array>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -255,21 +256,75 @@ inline void writeStructured(const std::string& path) {
     ck(cg_close(fn), "close");
 }
 
-// Polyhedral NGon section: must be rejected with a clear diagnostic.
-inline void writePolyhedral(const std::string& path) {
-    int fn = 0, B = 0, Z = 0, C = 0, S = 0;
+// One cube as a single polyhedron: 8 corners, 6 NGON quad faces (outward
+// loops), one NFACE cell referencing all six, and an element-range BC over
+// the face ids. Exercises the NGON/NFACE reader path with offsets.
+inline void writePolyCube(const std::string& path) {
+    int fn = 0, B = 0, Z = 0, C = 0, S = 0, BC = 0;
     ck(cg_open(path.c_str(), CG_MODE_WRITE, &fn), "open");
     ck(cg_base_write(fn, "Base", 3, 3, &B), "base");
-    const cgsize_t size[3] = {4, 1, 0};
+    const cgsize_t size[3] = {8, 1, 0};
     ck(cg_zone_write(fn, B, "Zone", size, CGNS_ENUMV(Unstructured), &Z), "zone");
-    const double x[4] = {0,1,1,0}, y[4] = {0,0,1,1}, z[4] = {0,0,0,0};
+    const double x[8] = {0,1,1,0, 0,1,1,0};
+    const double y[8] = {0,0,1,1, 0,0,1,1};
+    const double z[8] = {0,0,0,0, 1,1,1,1};
     ck(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateX", x, &C), "coordX");
     ck(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateY", y, &C), "coordY");
     ck(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateZ", z, &C), "coordZ");
-    const cgsize_t ngon[5] = {4, 1, 2, 3, 4};  // one quad face
-    const cgsize_t offset[1] = {0};
-    ck(cg_poly_section_write(fn, B, Z, "Faces", CGNS_ENUMV(NGON_n), 1, 1, 0,
-                             ngon, offset, &S), "ngon");
+    // Outward-oriented (CCW from outside) quad faces, ids 1..6.
+    const cgsize_t ngon[] = {
+        1,4,3,2,  // bottom (-z)
+        5,6,7,8,  // top (+z)
+        1,2,6,5,  // front (-y)
+        4,8,7,3,  // back (+y)
+        1,5,8,4,  // left (-x)
+        2,3,7,6,  // right (+x)
+    };
+    const cgsize_t ngonOff[] = {0, 4, 8, 12, 16, 20, 24};
+    ck(cg_poly_section_write(fn, B, Z, "Faces", CGNS_ENUMV(NGON_n), 1, 6, 0,
+                             ngon, ngonOff, &S), "ngon");
+    const cgsize_t nface[] = {1, 2, 3, 4, 5, 6};
+    const cgsize_t nfaceOff[] = {0, 6};
+    ck(cg_poly_section_write(fn, B, Z, "Cells", CGNS_ENUMV(NFACE_n), 1, 1, 0,
+                             nface, nfaceOff, &S), "nface");
+    const cgsize_t range[2] = {1, 6};
+    ck(cg_boco_write(fn, B, Z, "all", CGNS_ENUMV(BCWall), CGNS_ENUMV(PointRange),
+                     2, range, &BC), "boco");
+    ck(cg_boco_gridlocation_write(fn, B, Z, BC, CGNS_ENUMV(FaceCenter)), "loc");
+    ck(cg_close(fn), "close");
+}
+
+// One pentagonal prism (unit circumradius, height 1) as a single polyhedron:
+// 10 vertices, 7 NGON faces (2 pentagons + 5 quads), one NFACE cell.
+// Volume = pentagon area = (5/2) sin(72°) ≈ 2.3776.
+inline void writePolyPrism(const std::string& path) {
+    int fn = 0, B = 0, Z = 0, C = 0, S = 0;
+    ck(cg_open(path.c_str(), CG_MODE_WRITE, &fn), "open");
+    ck(cg_base_write(fn, "Base", 3, 3, &B), "base");
+    const cgsize_t size[3] = {10, 1, 0};
+    ck(cg_zone_write(fn, B, "Zone", size, CGNS_ENUMV(Unstructured), &Z), "zone");
+    const double pi = std::acos(-1.0);
+    std::vector<double> x(10), y(10), z(10);
+    for (int k = 0; k < 5; ++k) {
+        const double a = 2.0 * pi * k / 5.0;
+        x[k] = std::cos(a); y[k] = std::sin(a); z[k] = 0.0;
+        x[k + 5] = x[k]; y[k + 5] = y[k]; z[k + 5] = 1.0;
+    }
+    ck(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateX", x.data(), &C), "coordX");
+    ck(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateY", y.data(), &C), "coordY");
+    ck(cg_coord_write(fn, B, Z, CGNS_ENUMV(RealDouble), "CoordinateZ", z.data(), &C), "coordZ");
+    const cgsize_t ngon[] = {
+        1,5,4,3,2,    // bottom (-z)
+        6,7,8,9,10,  // top (+z)
+        1,2,7,6, 2,3,8,7, 3,4,9,8, 4,5,10,9, 5,1,6,10,  // sides
+    };
+    const cgsize_t ngonOff[] = {0, 5, 10, 14, 18, 22, 26, 30};
+    ck(cg_poly_section_write(fn, B, Z, "Faces", CGNS_ENUMV(NGON_n), 1, 7, 0,
+                             ngon, ngonOff, &S), "ngon");
+    const cgsize_t nface[] = {1, 2, 3, 4, 5, 6, 7};
+    const cgsize_t nfaceOff[] = {0, 7};
+    ck(cg_poly_section_write(fn, B, Z, "Cells", CGNS_ENUMV(NFACE_n), 1, 1, 0,
+                             nface, nfaceOff, &S), "nface");
     ck(cg_close(fn), "close");
 }
 

@@ -131,12 +131,12 @@ Result extract(const RenderMesh& volumeMesh, const Plane& plane,
 
     RenderMesh& out = result.mesh;
     std::vector<std::array<std::uint32_t, 4>> tets;
-    std::array<std::uint32_t, 8> gid{};
-    std::array<float, 9> cval{};
+    std::vector<std::uint32_t> gid;
+    std::vector<float> cval;
     double centroid[3] = {0.0, 0.0, 0.0};
 
     const std::size_t nRuns = pointRuns.size();
-    std::vector<glm::vec3> cornerVec(nRuns * 9);       // per cell: corners + centroid
+    std::vector<glm::vec3> cornerVec;                  // per cell: corners + centroid (sized in loop)
     std::vector<glm::vec3> slotVec(nRuns * 4);         // per tet: the 4 slots
     std::vector<std::vector<glm::vec3>> runVals(nRuns);// per run: one value per section vertex
     std::vector<std::vector<glm::vec3>> cellRunVals(cellRuns.size());
@@ -144,13 +144,25 @@ Result extract(const RenderMesh& volumeMesh, const Plane& plane,
 
     for (std::size_t c = 0; c < nCells; ++c) {
         const std::uint8_t type = volumeMesh.cellTypes[c];
-        if (!cell_topology::isVolumeCell(type)) continue;
+        const bool isPoly = (type == cell_topology::kPolyhedron);
+        if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
 
         const std::uint32_t begin = (c == 0) ? 0u : volumeMesh.cellOffsets[c - 1];
         const std::uint32_t end = volumeMesh.cellOffsets[c];
-        const int corners = cell_topology::cornerCount(type);
+        std::vector<std::vector<std::uint32_t>> localLoops;
+        int corners;
+        if (isPoly) {
+            corners = int(end - begin);
+            if (corners < 4 || !volumeMesh.polyhedronLocalFaceLoops(c, localLoops)) continue;
+        } else {
+            corners = cell_topology::cornerCount(type);
+            if (corners <= 0) continue;
+        }
         if (end <= begin) continue;
         if (static_cast<std::size_t>(end - begin) < static_cast<std::size_t>(corners)) continue;
+        gid.assign(static_cast<std::size_t>(corners), 0);
+        cval.assign(static_cast<std::size_t>(corners) + 1, 0.0f);
+        cornerVec.assign(nRuns * (static_cast<std::size_t>(corners) + 1), glm::vec3(0.0f));
 
         centroid[0] = centroid[1] = centroid[2] = 0.0;
         double valueSum = 0.0;
@@ -175,17 +187,24 @@ Result extract(const RenderMesh& volumeMesh, const Plane& plane,
             glm::vec3 sum(0.0f);
             for (int k = 0; k < corners; ++k) {
                 const glm::vec3 v = pointRuns[r].data[gid[static_cast<std::size_t>(k)]];
-                cornerVec[r * 9 + static_cast<std::size_t>(k)] = v;
+                cornerVec[r * (static_cast<std::size_t>(corners) + 1) + static_cast<std::size_t>(k)] = v;
                 sum += v;
             }
-            cornerVec[r * 9 + static_cast<std::size_t>(corners)] = sum / static_cast<float>(corners);
+            cornerVec[r * (static_cast<std::size_t>(corners) + 1) + static_cast<std::size_t>(corners)] = sum / static_cast<float>(corners);
         }
 
         tets.clear();
-        cell_topology::tets(type,
-            std::span<const std::uint32_t>(volumeMesh.cellConnectivity.data() + begin,
-                                           static_cast<std::size_t>(corners)),
-            tets);
+        if (isPoly) {
+            cell_topology::tetrahedralizePolyhedron(
+                std::span<const std::uint32_t>(volumeMesh.cellConnectivity.data() + begin,
+                                               static_cast<std::size_t>(corners)),
+                localLoops, static_cast<std::uint32_t>(corners), tets);
+        } else {
+            cell_topology::tets(type,
+                std::span<const std::uint32_t>(volumeMesh.cellConnectivity.data() + begin,
+                                               static_cast<std::size_t>(corners)),
+                tets);
+        }
         if (tets.empty()) continue;
 
         for (const auto& tet : tets) {

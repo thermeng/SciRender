@@ -192,7 +192,23 @@ struct MeshBuildPolicy {
                 rm.cellConnectivity.push_back(static_cast<std::uint32_t>(vi));
             }
             rm.cellTypes.push_back(type);
-            if (cell_topology::isVolumeCell(type)) ++rm.unstructuredVolumeCellCount;
+            if (cell_topology::isVolumeCell(type)) {
+                ++rm.unstructuredVolumeCellCount;
+            } else if (type == cell_topology::kPolyhedron) {
+                // Face loops (count-prefixed) so volume/iso consumers can
+                // tetrahedralize; counted as volume cells only with streams.
+                bool anyFace = false;
+                for (std::size_t f : m.cellFaces(cellIndex)) {
+                    const auto& loop = m.faceVertices(f);
+                    if (loop.size() < 3) continue;
+                    rm.polyFaceData.push_back(static_cast<std::uint32_t>(loop.size()));
+                    for (std::size_t v : loop)
+                        rm.polyFaceData.push_back(static_cast<std::uint32_t>(v));
+                    anyFace = true;
+                }
+                if (anyFace) ++rm.unstructuredVolumeCellCount;
+            }
+            rm.polyFaceOffsets.push_back(static_cast<std::uint32_t>(rm.polyFaceData.size()));
         } else {
             const auto& cell = m.cells()[cellIndex];
             for (std::size_t vi : cell) {

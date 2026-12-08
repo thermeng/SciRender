@@ -182,8 +182,9 @@ private:
     // supplied, otherwise inferred from the cell's vertex list).
     std::vector<std::vector<std::size_t>> cellFaceLoops_(std::size_t ci) const;
     // Area, unit normal and centroid of a 3D polygon given as an ordered
-    // vertex loop. The normal follows the loop orientation, the area is the
-    // true surface area (fan triangulation) so warped quads are handled.
+    // vertex loop. The normal follows the loop orientation; the area is the
+    // vector-area magnitude (0.5*|Newell|) so area*normal == integral of n
+    // over the face, as flux/divergence callers require.
     void polygonGeometry3D_(const std::vector<std::size_t>& loop,
                             double& area,
                             std::array<double, 3>& normal,

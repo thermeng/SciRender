@@ -28,10 +28,19 @@ inline bool isInsideMesh(const RenderMesh& rm, const glm::vec3& pos) {
     std::vector<std::array<std::uint32_t, 4>> tets;
     for (std::size_t c = 0; c < rm.cellOffsets.size(); ++c) {
         const std::uint8_t type = rm.cellTypes[c];
-        if (!cell_topology::isVolumeCell(type)) continue;
+        const bool isPoly = (type == cell_topology::kPolyhedron);
+        if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
         const std::size_t begin = c ? rm.cellOffsets[c - 1] : 0;
         const std::size_t end = rm.cellOffsets[c];
-        const int corners = cell_topology::cornerCount(type);
+        std::vector<std::vector<std::uint32_t>> localLoops;
+        int corners;
+        if (isPoly) {
+            corners = int(end - begin);
+            if (corners < 4 || !rm.polyhedronLocalFaceLoops(c, localLoops)) continue;
+        } else {
+            corners = cell_topology::cornerCount(type);
+            if (corners <= 0) continue;
+        }
         if (end <= begin || end - begin < static_cast<std::size_t>(corners)) continue;
 
         // Corner positions plus the cell centroid (the tets() center slot).
@@ -48,8 +57,15 @@ inline bool isInsideMesh(const RenderMesh& rm, const glm::vec3& pos) {
         pts[static_cast<std::size_t>(corners)] /= static_cast<float>(corners);
 
         tets.clear();
-        cell_topology::tets(type, std::span<const std::uint32_t>(
-            rm.cellConnectivity.data() + begin, static_cast<std::size_t>(corners)), tets);
+        if (isPoly) {
+            cell_topology::tetrahedralizePolyhedron(
+                std::span<const std::uint32_t>(rm.cellConnectivity.data() + begin,
+                                               static_cast<std::size_t>(corners)),
+                localLoops, static_cast<std::uint32_t>(corners), tets);
+        } else {
+            cell_topology::tets(type, std::span<const std::uint32_t>(
+                rm.cellConnectivity.data() + begin, static_cast<std::size_t>(corners)), tets);
+        }
         for (const auto& tet : tets) {
             const glm::vec3& a = pts[tet[0]];
             const glm::vec3& b = pts[tet[1]];

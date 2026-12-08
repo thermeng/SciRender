@@ -11,9 +11,12 @@
 // layout the rest of the pipeline expects; wedge/pyramid face loops are
 // supplied explicitly from cell_topology::faces.
 //
-// Limitations (diagnosed, not silently skipped): structured zones, polyhedral
-// NGon/NFace sections, higher-order elements and PointRange BC sets are
-// rejected; only the first unstructured zone is read.
+// Polyhedral NGON_n/NFACE_n sections are supported (2D NGON cells; 3D
+// NGON faces referenced by signed NFACE cell lists), including the
+// count-prefixed connectivity flavor without ElementStartOffset.
+// Limitations (diagnosed, not silently skipped): structured zones,
+// higher-order elements, and polyhedral elements inside MIXED sections
+// are rejected; only the first unstructured zone is read.
 //
 // Compiled only when SCIRENDER_HAVE_CGNS is defined (root CMakeLists finds
 // the vendored CGNS built by tools/build_cgns_deps.py). The interface itself

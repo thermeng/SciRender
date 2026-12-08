@@ -435,8 +435,8 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
     }
     const double mag = std::sqrt(nw[0] * nw[0] + nw[1] * nw[1] + nw[2] * nw[2]);
 
-    // Fan triangulation: the true surface area of the (possibly warped) face.
-    double acc = 0.0;
+    // Fan triangulation centroid (area-weighted triangle centroids).
+    double fanArea = 0.0;
     double c[3] = {0.0, 0.0, 0.0};
     for (std::size_t i = 1; i + 1 < n; ++i) {
         const auto& p0 = vertices_[loop[0]];
@@ -449,13 +449,13 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
                               e1[0] * e2[1] - e1[1] * e2[0]};
         const double triArea = 0.5 * std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
         if (triArea <= 0.0) continue;
-        area += triArea;
+        fanArea += triArea;
         for (std::size_t d = 0; d < 3; ++d) {
             c[d] += triArea * (p0[d] + p1[d] + p2[d]) / 3.0;
         }
     }
-    if (area > 0.0) {
-        for (std::size_t d = 0; d < 3; ++d) centroid[d] = c[d] / area;
+    if (fanArea > 0.0) {
+        for (std::size_t d = 0; d < 3; ++d) centroid[d] = c[d] / fanArea;
     } else {
         for (std::size_t d = 0; d < 3; ++d) {
             centroid[d] = 0.0;
@@ -468,6 +468,13 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
         normal[1] = nw[1] / mag;
         normal[2] = nw[2] / mag;
     }
+    // Area is |vector area| (0.5*|Newell|), not the fan surface area: every
+    // caller multiplies area by the unit normal (face fluxes, divergence
+    // volume), which needs area*normal == integral of n over the face. For a
+    // warped face the fan area exceeds |S| by a per-face factor, breaking
+    // sum(S) = 0 over a closed cell and corrupting cell volumes/centroids
+    // (measured 1000x off on trimmed polyhedra with warped faces).
+    area = mag > 0.0 ? 0.5 * mag : fanArea;
 }
 
 template<std::size_t Dim>
@@ -505,13 +512,15 @@ void Mesh<Dim>::computeUnstructuredCellData_() {
                 cellCenters_[ci] = computeCellCenter_(cell);
             }
         } else {
-            // Divergence theorem over the cell's own faces:
-            //   V      = (1/3) sum_f A_f (x_fc . n_out)
-            //   V * c  = (1/4) sum_f A_f (x_fc . n_out) x_fc
-            // This is exact for any convex (or star shaped) polyhedron and
-            // needs no assumption about the element type, so a hexahedron read
-            // in a non-VTK vertex order, a prism or a general polyhedron all
-            // get the right volume and centroid.
+            // Divergence theorem over the cell's own faces, summed over each
+            // face's fan triangles with the triangle's own vector area:
+            //   V      = (1/3) sum_t S_t . x_t
+            //   V * c  = (1/4) sum_t (S_t . x_t) x_t
+            // Per-triangle accumulation is exact for a warped face; a single
+            // (area, normal, centroid) triple per face is not. Needs no
+            // assumption about the element type, so a hexahedron read in a
+            // non-VTK vertex order, a prism or a general polyhedron all get
+            // the right volume and centroid.
             const auto loops = cellFaceLoops_(ci);
             const std::array<double, Dim> guess = computeCellCenter_(cells_[ci]);
             double vol = 0.0;
@@ -522,17 +531,25 @@ void Mesh<Dim>::computeUnstructuredCellData_() {
                 std::array<double, 3> fc{};
                 polygonGeometry3D_(loop, area, nrm, fc);
                 if (area <= 0.0) continue;
-                // Orient the face normal away from the cell (outward).
+                // Orient the face away from the cell (outward).
                 double s = 0.0;
                 for (std::size_t d = 0; d < 3; ++d) s += (fc[d] - guess[d]) * nrm[d];
-                if (s < 0.0) {
-                    for (std::size_t d = 0; d < 3; ++d) nrm[d] = -nrm[d];
-                    s = -s;
+                const double flip = s < 0.0 ? -1.0 : 1.0;
+                const auto& p0 = vertices_[loop[0]];
+                for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
+                    const auto& p1 = vertices_[loop[i]];
+                    const auto& p2 = vertices_[loop[i + 1]];
+                    const double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
+                    const double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
+                    double tr = 0.0;
+                    double tcent[3];
+                    for (std::size_t d = 0; d < 3; ++d) tcent[d] = (p0[d] + p1[d] + p2[d]) / 3.0;
+                    tr = flip * 0.5 * ((e1[1] * e2[2] - e1[2] * e2[1]) * tcent[0] +
+                                       (e1[2] * e2[0] - e1[0] * e2[2]) * tcent[1] +
+                                       (e1[0] * e2[1] - e1[1] * e2[0]) * tcent[2]);
+                    vol += tr / 3.0;
+                    for (std::size_t d = 0; d < 3; ++d) mom[d] += tr * tcent[d] / 4.0;
                 }
-                double triple = 0.0;
-                for (std::size_t d = 0; d < 3; ++d) triple += fc[d] * nrm[d];
-                vol += area * triple / 3.0;
-                for (std::size_t d = 0; d < 3; ++d) mom[d] += area * triple * fc[d] / 4.0;
             }
             cellVolumes_[ci] = std::abs(vol);
             if (std::abs(vol) > 1e-30) {

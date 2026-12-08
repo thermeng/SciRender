@@ -16,6 +16,8 @@
 
 #include <glm/glm.hpp>
 
+#include "core/cell_topology.h"
+
 // ── Bounding Volume (High-Precision Double Precision) ───────────────────────
 
 struct BoundingVolume {
@@ -257,6 +259,48 @@ struct RenderMesh {
     std::vector<uint32_t> cellConnectivity; // flat
     std::vector<uint32_t> cellOffsets;
     std::vector<uint8_t>  cellTypes;
+    // Polyhedron face streams for cells typed kPolyhedron: count-prefixed
+    // ordered face loops (RenderMesh vertex ids) in polyFaceData, bounded
+    // per cell by polyFaceOffsets (exclusive-end, like cellOffsets; empty
+    // ranges for non-polyhedron cells). Empty when no polyhedra present.
+    std::vector<uint32_t> polyFaceData;
+    std::vector<uint32_t> polyFaceOffsets;
+    bool hasPolyhedronFaces() const {
+        return !polyFaceOffsets.empty() && !polyFaceData.empty();
+    }
+    // Local-index face loops (into this cell's cellConnectivity slice) for
+    // a polyhedron cell; false when absent or malformed.
+    bool polyhedronLocalFaceLoops(std::size_t cell,
+                                  std::vector<std::vector<std::uint32_t>>& outLoops) const {
+        outLoops.clear();
+        if (cell >= cellTypes.size() || cellTypes[cell] != cell_topology::kPolyhedron)
+            return false;
+        if (polyFaceOffsets.size() != cellTypes.size() || cell >= cellOffsets.size())
+            return false;
+        const std::uint32_t begin = cell ? polyFaceOffsets[cell - 1] : 0;
+        const std::uint32_t end = polyFaceOffsets[cell];
+        if (end <= begin || end > polyFaceData.size()) return false;
+        const std::uint32_t cBegin = cell ? cellOffsets[cell - 1] : 0;
+        const std::uint32_t cEnd = cellOffsets[cell];
+        std::size_t pos = begin;
+        while (pos < end) {
+            const std::uint32_t n = polyFaceData[pos++];
+            if (n < 3 || pos + n > end) return false;
+            std::vector<std::uint32_t> loop;
+            loop.reserve(n);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const std::uint32_t gid = polyFaceData[pos++];
+                std::uint32_t local = UINT32_MAX;
+                for (std::uint32_t ci = cBegin; ci < cEnd; ++ci) {
+                    if (cellConnectivity[ci] == gid) { local = ci - cBegin; break; }
+                }
+                if (local == UINT32_MAX) return false;
+                loop.push_back(local);
+            }
+            outLoops.push_back(std::move(loop));
+        }
+        return !outLoops.empty();
+    }
     bool hasUnstructuredTopology() const { return !cellOffsets.empty() && !cellConnectivity.empty(); }
 
     // Number of 3D volume cells (tet/hex/wedge/pyramid). Zero for 2D and

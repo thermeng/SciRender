@@ -436,4 +436,27 @@ void tets(std::uint8_t type, std::span<const std::uint32_t> cellVerts,
     }
 }
 
+
+void tetrahedralizePolyhedron(std::span<const std::uint32_t> cellVerts,
+                              std::span<const std::vector<std::uint32_t>> faceLoops,
+                              std::uint32_t centerSlot,
+                              std::vector<std::array<std::uint32_t, 4>>& out) {
+    for (const auto& loop : faceLoops) {
+        const std::size_t n = loop.size();
+        if (n < 3) continue;
+        std::size_t start = 0;
+        for (std::size_t k = 1; k < n; ++k) {
+            if (cellVerts[loop[k]] < cellVerts[loop[start]]) start = k;
+        }
+        for (std::size_t k = 1; k + 1 < n; ++k) {
+            out.push_back({
+                static_cast<std::uint32_t>(loop[start]),
+                static_cast<std::uint32_t>(loop[(start + k) % n]),
+                static_cast<std::uint32_t>(loop[(start + k + 1) % n]),
+                centerSlot,
+            });
+        }
+    }
+}
+
 } // namespace cell_topology

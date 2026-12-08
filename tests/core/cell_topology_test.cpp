@@ -347,3 +347,47 @@ TEST_CASE("cell_topology.shared_face_triangulation_matches") {
     CHECK(lowerTris.size() == 2);
     CHECK(lowerTris == upperTris);
 }
+
+TEST_CASE("core.cell_topology.tetrahedralize_polyhedron_prism") {
+    // Pentagonal prism, unit circumradius, height 1 (local ids 0..9).
+    const double pi = std::acos(-1.0);
+    std::vector<Point> pts(10);
+    for (int k = 0; k < 5; ++k) {
+        const double a = 2.0 * pi * k / 5.0;
+        pts[size_t(k)] = {std::cos(a), std::sin(a), 0.0};
+        pts[size_t(k + 5)] = {std::cos(a), std::sin(a), 1.0};
+    }
+    const std::vector<std::vector<std::uint32_t>> loops = {
+        {0, 4, 3, 2, 1},       // bottom
+        {5, 6, 7, 8, 9},       // top
+        {0, 1, 6, 5}, {1, 2, 7, 6}, {2, 3, 8, 7}, {3, 4, 9, 8}, {4, 0, 5, 9}, // sides
+    };
+    std::vector<std::uint32_t> cellVerts(10);
+    std::iota(cellVerts.begin(), cellVerts.end(), 0u);
+
+    std::vector<std::array<std::uint32_t, 4>> tets;
+    cell_topology::tetrahedralizePolyhedron(
+        std::span<const std::uint32_t>(cellVerts), loops, 10u, tets);
+
+    // Fan: bottom 3 + top 3 + sides 5*2, around the centroid slot (10).
+    CHECK(tets.size() == 16);
+    const Point centre{0.0, 0.0, 0.5};
+    double volume = 0.0;
+    auto P = [&](std::uint32_t slot) -> const Point& {
+        static const Point centreSlot = centre;
+        return slot == 10 ? centreSlot : pts[slot];
+    };
+    auto sub = [](const Point& a, const Point& b) {
+        return Point{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    };
+    for (const auto& tet : tets) {
+        for (std::uint32_t slot : tet) CHECK(slot <= 10);
+        const Point& a = P(tet[0]);
+        const Point b = sub(P(tet[1]), a), c = sub(P(tet[2]), a), d = sub(P(tet[3]), a);
+        const double det = b[0] * (c[1] * d[2] - c[2] * d[1])
+                         - b[1] * (c[0] * d[2] - c[2] * d[0])
+                         + b[2] * (c[0] * d[1] - c[1] * d[0]);
+        volume += std::abs(det) / 6.0;
+    }
+    CHECK(volume == doctest::Approx(2.3776419).epsilon(0.01));
+}

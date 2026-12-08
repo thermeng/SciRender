@@ -224,11 +224,21 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
 
     for (std::size_t c = 0; c < nCells; ++c) {
         const std::uint8_t type = mesh.cellTypes[c];
-        if (!cell_topology::isVolumeCell(type)) continue;
+        const bool isPoly = (type == cell_topology::kPolyhedron);
+        if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
 
         const std::uint32_t begin = (c == 0) ? 0u : mesh.cellOffsets[c - 1];
         const std::uint32_t end = mesh.cellOffsets[c];
-        const int corners = cell_topology::cornerCount(type);
+        std::vector<std::uint32_t> polyCornerSpan;
+        std::vector<std::vector<std::uint32_t>> localLoops;
+        int corners;
+        if (isPoly) {
+            corners = int(end - begin);
+            if (corners < 4 || !mesh.polyhedronLocalFaceLoops(c, localLoops)) continue;
+        } else {
+            corners = cell_topology::cornerCount(type);
+            if (corners <= 0) continue;
+        }
         if (end <= begin) continue;
         if (static_cast<std::size_t>(end - begin) < static_cast<std::size_t>(corners)) continue;
 
@@ -249,7 +259,13 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
         centre /= static_cast<double>(corners);
 
         tets.clear();
-        cell_topology::tets(type, std::span<const std::uint32_t>(cornerIds), tets);
+        if (isPoly) {
+            cell_topology::tetrahedralizePolyhedron(
+                std::span<const std::uint32_t>(cornerIds), localLoops,
+                static_cast<std::uint32_t>(corners), tets);
+        } else {
+            cell_topology::tets(type, std::span<const std::uint32_t>(cornerIds), tets);
+        }
         if (tets.empty()) continue;
 
         // Scale-relative volume floor: degenerate/sliver tets are skipped
@@ -377,15 +393,24 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
             if (vLo >= vHi) continue;
 
             const std::uint8_t type = mesh.cellTypes[c];
-            if (!cell_topology::isVolumeCell(type)) continue;
+            const bool isPoly = (type == cell_topology::kPolyhedron);
+            if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
             const std::uint32_t begin = (c == 0) ? 0u : mesh.cellOffsets[c - 1];
             const std::uint32_t end = mesh.cellOffsets[c];
-            const int corners = cell_topology::cornerCount(type);
+            std::vector<std::vector<std::uint32_t>> localLoops;
+            int corners;
+            if (isPoly) {
+                corners = int(end - begin);
+                if (corners < 4 || !mesh.polyhedronLocalFaceLoops(c, localLoops)) continue;
+            } else {
+                corners = cell_topology::cornerCount(type);
+                if (corners <= 0) continue;
+            }
             if (end <= begin) continue;
             if (static_cast<std::size_t>(end - begin) < static_cast<std::size_t>(corners)) continue;
 
             // Corner positions + the centroid slot, as in the rasterizer.
-            dvec3 cp[9];
+            std::vector<dvec3> cp(static_cast<std::size_t>(corners) + 1);
             dvec3 centre(0.0);
             bool ok = true;
             for (int k = 0; k < corners; ++k) {
@@ -398,10 +423,17 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
             cp[corners] = centre / static_cast<double>(corners);
 
             bakeTets.clear();
-            cell_topology::tets(type,
-                std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
-                                               static_cast<std::size_t>(corners)),
-                bakeTets);
+            if (isPoly) {
+                cell_topology::tetrahedralizePolyhedron(
+                    std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                                                   static_cast<std::size_t>(corners)),
+                    localLoops, static_cast<std::uint32_t>(corners), bakeTets);
+            } else {
+                cell_topology::tets(type,
+                    std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                                                   static_cast<std::size_t>(corners)),
+                    bakeTets);
+            }
             if (bakeTets.empty()) continue;
 
             for (std::uint32_t k = vLo; k < vHi; ++k) {
@@ -494,13 +526,22 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
         }
 
         const std::uint8_t type = mesh.cellTypes[c];
-        if (!cell_topology::isVolumeCell(type)) continue;
-        const int corners = cell_topology::cornerCount(type);
+        const bool isPoly = (type == cell_topology::kPolyhedron);
+        if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
+        std::vector<std::vector<std::uint32_t>> localLoops;
+        int corners;
+        if (isPoly) {
+            corners = int(end - begin);
+            if (corners < 4 || !mesh.polyhedronLocalFaceLoops(c, localLoops)) continue;
+        } else {
+            corners = cell_topology::cornerCount(type);
+            if (corners <= 0) continue;
+        }
         if (static_cast<std::size_t>(end - begin) < static_cast<std::size_t>(corners)) continue;
 
         // Corner values + the centroid slot (their average). No positions are
         // needed here: the geometry lives in the baked weights.
-        float cv[9];
+        std::vector<float> cv(static_cast<std::size_t>(corners) + 1);
         bool ok = true;
         for (int k = 0; k < corners; ++k) {
             const std::uint32_t id = mesh.cellConnectivity[begin + static_cast<std::size_t>(k)];
@@ -514,10 +555,17 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
         cv[corners] = static_cast<float>(centreValue / static_cast<double>(corners));
 
         tets.clear();
-        cell_topology::tets(type,
-            std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
-                                           static_cast<std::size_t>(corners)),
-            tets);
+        if (isPoly) {
+            cell_topology::tetrahedralizePolyhedron(
+                std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                                               static_cast<std::size_t>(corners)),
+                localLoops, static_cast<std::uint32_t>(corners), tets);
+        } else {
+            cell_topology::tets(type,
+                std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                                               static_cast<std::size_t>(corners)),
+                tets);
+        }
         if (tets.empty()) continue;
 
         for (std::uint32_t k = vLo; k < vHi; ++k) {

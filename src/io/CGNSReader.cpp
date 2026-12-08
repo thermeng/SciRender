@@ -86,8 +86,8 @@ ElemInfo classify(ElementType_t t, int dim) {
             return {ElemRole::Ignore, 0, 0};
         case CGNS_ENUMV(NGON_n):
         case CGNS_ENUMV(NFACE_n):
-            throw std::runtime_error("CGNSReader: polyhedral NGon/NFace elements "
-                                     "are not supported");
+            throw std::runtime_error("CGNSReader: polyhedral elements inside "
+                                     "MIXED sections are not supported");
         default:
             // Higher-order variants (TETRA_10, HEXA_20/27, TRI_6, ...) and
             // anything exotic: reject rather than silently drop cells.
@@ -115,8 +115,68 @@ bool isVolumeSection(ElementType_t t) {
 struct Section {
     ElementType_t type = CGNS_ENUMV(ElementTypeNull);
     cgsize_t start = 0, end = 0;
-    std::vector<cgsize_t> conn;   // flat, 1-based, npe per element
+    std::vector<cgsize_t> conn;   // flat, 1-based, npe per element (fixed types)
+    // Polyhedral sections: one entry per element (NGON: 1-based node ids,
+    // NFACE: signed NGON face ids).
+    std::vector<std::vector<cgsize_t>> polyElems;
 };
+
+// Read one NGON/NFACE section into per-element id lists. Standard files
+// carry ElementStartOffset, which cg_poly_elements_read returns; some
+// producers (e.g. STAR-CCM+) omit it and prefix each element's list with
+// its length instead — detected via untouched sentinel offsets.
+std::vector<std::vector<cgsize_t>> readPolyElements(int fn, int B, int Z, int S,
+                                                    cgsize_t start, cgsize_t end) {
+    const cgsize_t count = end - start + 1;
+    if (count <= 0) throw std::runtime_error("CGNSReader: empty polyhedral section");
+    cgsize_t dsz = 0;
+    check(cg_ElementDataSize(fn, B, Z, S, &dsz), "cg_ElementDataSize (poly)");
+    if (dsz <= 0) throw std::runtime_error("CGNSReader: empty polyhedral connectivity");
+    std::vector<cgsize_t> conn(static_cast<std::size_t>(dsz));
+    std::vector<cgsize_t> offsets(static_cast<std::size_t>(count) + 2, -1);
+    check(cg_poly_elements_read(fn, B, Z, S, conn.data(), offsets.data(), nullptr),
+          "cg_poly_elements_read");
+    bool hasOffsets = false;
+    for (cgsize_t i = 0; i <= count; ++i)
+        if (offsets[static_cast<std::size_t>(i)] != -1) hasOffsets = true;
+
+    std::vector<std::vector<cgsize_t>> elems;
+    elems.reserve(static_cast<std::size_t>(count));
+    if (hasOffsets) {
+        // Normalize possible 1-based offsets, then validate coverage.
+        const cgsize_t base = offsets[0] == 1 ? 1 : 0;
+        if (base != 0 && base != 1)
+            throw std::runtime_error("CGNSReader: corrupt polyhedral ElementStartOffset");
+        cgsize_t prev = -1;
+        for (cgsize_t i = 0; i <= count; ++i) {
+            const cgsize_t off = offsets[static_cast<std::size_t>(i)] - base;
+            if (off < prev || off > dsz)
+                throw std::runtime_error("CGNSReader: corrupt polyhedral ElementStartOffset");
+            prev = off;
+        }
+        if (offsets[static_cast<std::size_t>(count)] - base != dsz)
+            throw std::runtime_error("CGNSReader: polyhedral offsets do not cover connectivity");
+        for (cgsize_t i = 0; i < count; ++i) {
+            const cgsize_t b = offsets[static_cast<std::size_t>(i)] - base;
+            const cgsize_t e = offsets[static_cast<std::size_t>(i) + 1] - base;
+            elems.emplace_back(conn.begin() + b, conn.begin() + e);
+        }
+    } else {
+        // Count-prefixed fallback: [n, ids...] per element.
+        std::size_t pos = 0;
+        for (cgsize_t i = 0; i < count; ++i) {
+            const cgsize_t n = conn[pos++];
+            if (n <= 0 || pos + static_cast<std::size_t>(n) > conn.size())
+                throw std::runtime_error("CGNSReader: polyhedral connectivity is not "
+                                         "count-prefixed and has no ElementStartOffset");
+            elems.emplace_back(conn.begin() + pos, conn.begin() + pos + n);
+            pos += static_cast<std::size_t>(n);
+        }
+        if (pos != conn.size())
+            throw std::runtime_error("CGNSReader: polyhedral connectivity size mismatch");
+    }
+    return elems;
+}
 
 std::vector<Section> readSections(int fn, int B, int Z, bool connectivity) {
     int nsections = 0;
@@ -129,8 +189,10 @@ std::vector<Section> readSections(int fn, int B, int Z, bool connectivity) {
         int nbndry = 0, pflag = 0;
         check(cg_section_read(fn, B, Z, s, name, &sec.type, &sec.start, &sec.end,
                               &nbndry, &pflag), "cg_section_read");
-        if (connectivity && sec.type != CGNS_ENUMV(NGON_n) &&
-            sec.type != CGNS_ENUMV(NFACE_n)) {
+        if (connectivity && (sec.type == CGNS_ENUMV(NGON_n) ||
+                             sec.type == CGNS_ENUMV(NFACE_n))) {
+            sec.polyElems = readPolyElements(fn, B, Z, s, sec.start, sec.end);
+        } else if (connectivity) {
             // Polyhedral sections cannot be read with cg_elements_read;
             // classify() rejects them below, so leave the connectivity empty
             // rather than failing inside the CGNS call. MIXED is a flat
@@ -180,6 +242,17 @@ int CGNSReader<Dim>::detectDimension(const std::string& filename) {
     const auto sections = readSections(f.fn, B, Z, /*connectivity=*/false);
     if (sections.empty()) {
         throw std::runtime_error("CGNSReader: zone has no element sections");
+    }
+    {
+        int cellDim = 0, physDim = 0;
+        char baseName[33];
+        if (cg_base_read(f.fn, B, baseName, &cellDim, &physDim) == CG_OK) {
+            for (const auto& s : sections) {
+                if (s.type == CGNS_ENUMV(NGON_n) || s.type == CGNS_ENUMV(NFACE_n))
+                    return cellDim == 2 ? 2 : 3;
+                if (isVolumeSection(s.type)) return 3;
+            }
+        }
     }
     for (const auto& s : sections) {
         if (isVolumeSection(s.type)) return 3;
@@ -279,6 +352,9 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
         auto& dst = boundarySectionElems[std::move(verts)];
         dst.insert(dst.end(), elems.begin(), elems.end());
     };
+    const bool hasPoly = std::any_of(sections.begin(), sections.end(), [](const Section& sec) {
+        return sec.type == CGNS_ENUMV(NGON_n) || sec.type == CGNS_ENUMV(NFACE_n);
+    });
     auto addCell = [&](const cgsize_t* p, const ElemInfo& info) {
         std::vector<std::size_t> corners(static_cast<std::size_t>(info.npe));
         for (int k = 0; k < info.npe; ++k) {
@@ -302,9 +378,100 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
                 loops.push_back(std::move(loop));
             }
             cellFaces.push_back(std::move(loops));
+        } else if (hasPoly) {
+            // 2D mixed fixed+polyhedral: explicit cyclic edge loops.
+            std::vector<std::vector<std::size_t>> loops;
+            loops.reserve(corners.size());
+            for (std::size_t i = 0; i < corners.size(); ++i)
+                loops.push_back({corners[i], corners[(i + 1) % corners.size()]});
+            cellFaces.push_back(std::move(loops));
         }
     };
+    // Polyhedral pre-pass: collect NGON faces by global element id (NFACE
+    // cells reference them); register for element-based BC lookup.
+    std::vector<std::vector<std::size_t>> ngonFaces;
+    std::unordered_map<cgsize_t, std::size_t> ngonIdToIdx;
+    if (hasPoly) {
+        for (const auto& sec : sections) {
+            if (sec.type != CGNS_ENUMV(NGON_n)) continue;
+            for (std::size_t ei = 0; ei < sec.polyElems.size(); ++ei) {
+                std::vector<std::size_t> face;
+                face.reserve(sec.polyElems[ei].size());
+                for (cgsize_t v : sec.polyElems[ei]) {
+                    if (v < 1 || v > nvert)
+                        throw std::runtime_error("CGNSReader: polyhedral face vertex out of range");
+                    face.push_back(static_cast<std::size_t>(v - 1));
+                }
+                if (face.size() < (Dim == 3 ? 3u : 2u))
+                    throw std::runtime_error("CGNSReader: degenerate polyhedral face");
+                const cgsize_t gid = sec.start + static_cast<cgsize_t>(ei);
+                std::vector<std::size_t> key = face;
+                std::sort(key.begin(), key.end());
+                key.erase(std::unique(key.begin(), key.end()), key.end());
+                boundaryElems.emplace(gid, std::move(key));
+                ngonIdToIdx.emplace(gid, ngonFaces.size());
+                ngonFaces.push_back(std::move(face));
+            }
+        }
+    }
+
     for (const auto& sec : sections) {
+        if (sec.type == CGNS_ENUMV(NGON_n)) {
+            if constexpr (Dim == 2) {
+                // Each NGON element is a polygonal cell; faces are its
+                // cyclic consecutive node pairs.
+                for (const auto& elem : sec.polyElems) {
+                    if (elem.size() < 3)
+                        throw std::runtime_error("CGNSReader: degenerate 2D polyhedral cell");
+                    std::vector<std::size_t> corners;
+                    corners.reserve(elem.size());
+                    for (cgsize_t v : elem) {
+                        if (v < 1 || v > nvert)
+                            throw std::runtime_error("CGNSReader: polyhedral vertex out of range");
+                        corners.push_back(static_cast<std::size_t>(v - 1));
+                    }
+                    std::vector<std::vector<std::size_t>> loops;
+                    loops.reserve(corners.size());
+                    for (std::size_t i = 0; i < corners.size(); ++i)
+                        loops.push_back({corners[i], corners[(i + 1) % corners.size()]});
+                    cells.push_back(std::move(corners));
+                    cellFaces.push_back(std::move(loops));
+                }
+            }
+            // Dim==3: NGON sections define faces only (pre-pass above).
+            continue;
+        }
+        if (sec.type == CGNS_ENUMV(NFACE_n)) {
+            if constexpr (Dim != 3) {
+                throw std::runtime_error("CGNSReader: NFACE_n polyhedral cells "
+                                         "require a 3D zone");
+            } else {
+                for (const auto& elem : sec.polyElems) {
+                    if (elem.size() < 4)
+                        throw std::runtime_error("CGNSReader: degenerate polyhedral cell (<4 faces)");
+                    std::vector<std::vector<std::size_t>> loops;
+                    std::vector<std::size_t> verts;
+                    for (cgsize_t ref : elem) {
+                        if (ref == 0)
+                            throw std::runtime_error("CGNSReader: zero face reference in NFACE_n");
+                        const cgsize_t gid = ref < 0 ? -ref : ref;
+                        const auto it = ngonIdToIdx.find(gid);
+                        if (it == ngonIdToIdx.end())
+                            throw std::runtime_error("CGNSReader: NFACE_n references unknown NGON face");
+                        std::vector<std::size_t> loop = ngonFaces[it->second];
+                        if (ref < 0) std::reverse(loop.begin(), loop.end());
+                        for (std::size_t v : loop) {
+                            if (std::find(verts.begin(), verts.end(), v) == verts.end())
+                                verts.push_back(v);
+                        }
+                        loops.push_back(std::move(loop));
+                    }
+                    cells.push_back(std::move(verts));
+                    cellFaces.push_back(std::move(loops));
+                }
+            }
+            continue;
+        }
         if (sec.type == CGNS_ENUMV(MIXED)) {
             // Flat stream: [ElementType, node ids...] per element. Element
             // numbers continue the section's start..end range in order.
