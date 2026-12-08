@@ -162,6 +162,8 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/fvm/Convection.cpp
         src/fvm/Momentum.cpp
         src/fvm/SSTModel.cpp
+        src/fvm/ScalarTransport.cpp
+        src/fvm/EnergyModel.cpp
         src/fvm/SIMPLE.cpp
         src/fvm/TransientDriver.cpp
         src/fvm/CFDSolver.cpp

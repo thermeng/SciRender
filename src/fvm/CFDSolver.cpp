@@ -1,4 +1,5 @@
 #include "fvm/CFDSolver.h"
+#include "fvm/EnergyModel.h"
 #include "fvm/FacePressureCorrection.h"
 #include "fvm/SSTConstants.h"
 
@@ -32,7 +33,8 @@ CFDSolver<Dim>::~CFDSolver() = default;
 template<std::size_t Dim>
 void CFDSolver<Dim>::applyStoppingPolicy_() {
     auto resolved = cfd::resolveStoppingPolicy(
-        config_.stopping, Dim == 3, config_.turbulence, config_.transient.enabled);
+        config_.stopping, Dim == 3, config_.turbulence, config_.transient.enabled,
+        config_.energy);
     if (resolved) {
         config_.stoppingPolicy = *resolved;
     } else {
@@ -180,6 +182,10 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
         }
     }
 
+    if (energy_) {
+        energy_->setBoundaryConditions(bcDiscretization().faceBCs());
+    }
+
     // Must follow turbulence construction or restart drops k/omega/nut.
     if (!config_.checkpoint.restartFrom.empty()) {
         std::size_t savedIter = 0;
@@ -194,10 +200,11 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             nutPtr = &turbulence_->nut();
         }
 
+        Field<Dim>* temperaturePtr = energy_ ? &energy_->temperature() : nullptr;
         if (Checkpoint::load(config_.checkpoint.restartFrom, mesh_,
                              savedIter, savedCont, savedMom,
                              velocity, pressure,
-                             kPtr, omegaPtr, nutPtr)) {
+                             kPtr, omegaPtr, nutPtr, temperaturePtr)) {
             startIteration_ = savedIter;
             restarting_ = true;
             lastContResid_ = std::numeric_limits<double>::max();
@@ -206,6 +213,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             pendingCont_ = savedCont;
             pendingMom_.fill(savedMom);
             if (turbulence_) turbulence_->clampFields();
+            if (energy_) energy_->clampFields();
             std::cout << "  [checkpoint] loaded from " << config_.checkpoint.restartFrom
                       << " at iteration " << savedIter << "\n";
         } else {
@@ -231,9 +239,11 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
                 momResidRef_[d] = rs.momResidRef[d];
             kResidRef_ = rs.kResidRef;
             omegaResidRef_ = rs.omegaResidRef;
+            energyResidRef_ = rs.energyResidRef;
             contResidRefSamples_ = rs.contRefSamples;
             momResidRefSamples_ = rs.momRefSamples;
             turbResidRefSamples_ = rs.turbRefSamples;
+            energyResidRefSamples_ = rs.energyRefSamples;
         } else if (rs.hasLastResid) {
             hasPendingResidScale_ = true;
             pendingCont_ = rs.lastCont;
@@ -242,6 +252,7 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             if constexpr (Dim >= 3) pendingMom_[2] = rs.lastMomW;
             pendingK_ = rs.lastK;
             pendingOmega_ = rs.lastOmega;
+            pendingEnergy_ = rs.lastEnergy;
         } else if (rs.hasSteady && rs.steadyCont > 0.0) {
             // Fallback: only the max-momentum scaled value was carried.
             hasPendingResidScale_ = true;
@@ -263,6 +274,11 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             for (std::size_t i = 0; i < mo; ++i) turbulence_->omega()[i] = rs.omega[i];
             // Clamp restored fields so nut agrees with k/omega before the first solve.
             turbulence_->clampFields();
+        }
+        if (energy_ && rs.hasTemperature) {
+            const std::size_t mt = std::min(n, rs.temperature.size());
+            for (std::size_t i = 0; i < mt; ++i) energy_->temperature()[i] = rs.temperature[i];
+            energy_->clampFields();
         }
         if (rs.hasTransient) {
             transientDriver_->time_ = rs.time;
@@ -286,6 +302,11 @@ void CFDSolver<Dim>::initializeSolve_(VectorField<Dim>& velocity, Field<Dim>& pr
             const std::size_t mo = std::min(n, rs.omegaNM1.size());
             for (std::size_t i = 0; i < mk; ++i) transientDriver_->kNM1_[i] = rs.kNM1[i];
             for (std::size_t i = 0; i < mo; ++i) transientDriver_->omegaNM1_[i] = rs.omegaNM1[i];
+        }
+        if (rs.hasTemperatureHistory) {
+            transientDriver_->temperatureNM1_ = Field<Dim>(mesh_, 0.0);
+            const std::size_t mt = std::min(n, rs.temperatureNM1.size());
+            for (std::size_t i = 0; i < mt; ++i) transientDriver_->temperatureNM1_[i] = rs.temperatureNM1[i];
         }
         restartState_.reset();
     } else {
@@ -530,6 +551,30 @@ void CFDSolver<Dim>::updateResiduals_() {
         }
     }
 
+    if (energy_) {
+        const double rawE = energy_->finalResid();
+        if (!std::isfinite(rawE)) {
+            fail_(Failure::NonFiniteEnergy);
+        }
+        if (hasPendingResidScale_) {
+            auto seedRef = [](double raw, double scaledTarget) {
+                return (scaledTarget > 0.0 && std::isfinite(scaledTarget) && raw > 0.0)
+                           ? raw / scaledTarget : 0.0;
+            };
+            if (energyResidRef_ == 0.0) energyResidRef_ = seedRef(rawE, pendingEnergy_);
+            energyResidRefSamples_ = std::max(energyResidRefSamples_, window);
+        }
+        ++energyResidRefSamples_;
+        if (energyResidRefSamples_ <= window) {
+            energyResidRef_ = std::max(energyResidRef_, rawE);
+        }
+        if (config_.normalizeResiduals) {
+            lastEnergyResid_ = scaled(rawE, energyResidRef_);
+        } else {
+            lastEnergyResid_ = rawE;
+        }
+    }
+
     hasPendingResidScale_ = false;
     residualHistory_.push_back(lastContResid_);
     if (residualHistory_.size() > config_.residualHistoryWindow) {
@@ -568,15 +613,18 @@ bool CFDSolver<Dim>::checkConvergence_(std::size_t iter, bool checkTolerance,
     }
         if (checkTolerance && config_.stoppingPolicy.steady.residualGateEnabled &&
             convergenceMonitor_) {
-        std::optional<double> momW, kResid, omegaResid;
+        std::optional<double> momW, kResid, omegaResid, energyResid;
         if constexpr (Dim == 3) momW = lastMomResidW_;
         if (turbulence_) {
             kResid = lastKResid_;
             omegaResid = lastOmegaResid_;
         }
+        if (energy_) {
+            energyResid = lastEnergyResid_;
+        }
         if (convergenceMonitor_->update(lastContResid_, lastMomResidU_,
                                         lastMomResidV_, momW, kResid,
-                                        omegaResid)) {
+                                        omegaResid, energyResid)) {
             return true;
         }
     }
@@ -623,6 +671,11 @@ void CFDSolver<Dim>::performIteration_(VectorField<Dim>& velocity, Field<Dim>& p
         steadyTurbulenceSeconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tTurb).count();
         relaxNut_(nutOld_);
     }
+
+    if (energy_) {
+        energy_->solveIteration(boundVelocity(), config_.convectionScheme,
+                                turbulence_ ? &turbulence_->nut() : nullptr);
+    }
 }
 
 template<std::size_t Dim>
@@ -668,6 +721,7 @@ void CFDSolver<Dim>::printHeader_(bool isTransient) const {
     nCols += 1; // continuity
     nCols += Dim; // velocities
     if (turbulence_) nCols += 2;
+    if (energy_) nCols += 1;
     if (config_.printResidentSet) nCols += 1; // resident set size
     int width = wIter + nCols * wRes;
     if (width < 78) width = 78;
@@ -682,6 +736,7 @@ void CFDSolver<Dim>::printHeader_(bool isTransient) const {
             << std::setw(wRes) << "y-mom";
         if constexpr (Dim == 3) hdr << std::setw(wRes) << "z-mom";
         if (turbulence_) hdr << std::setw(wRes) << "k" << std::setw(wRes) << "omega";
+        if (energy_) hdr << std::setw(wRes) << "energy";
         if (config_.printResidentSet) hdr << std::setw(wRes) << "mem(MiB)";
         hdr << "\n" << std::string(width, '-') ;
     } else {
@@ -691,6 +746,7 @@ void CFDSolver<Dim>::printHeader_(bool isTransient) const {
             << std::setw(wRes) << "y-mom";
         if constexpr (Dim == 3) hdr << std::setw(wRes) << "z-mom";
         if (turbulence_) hdr << std::setw(wRes) << "k" << std::setw(wRes) << "omega";
+        if (energy_) hdr << std::setw(wRes) << "energy";
         if (config_.printResidentSet) hdr << std::setw(wRes) << "mem(MiB)";
         if (config_.printIterationTime) hdr << std::setw(wTime) << "time/iter";
         hdr << "\n" << std::string(width, '-') ;
@@ -789,6 +845,7 @@ const char* CFDSolver<Dim>::failureText() const {
         case Failure::NonFiniteContinuity:   return "non-finite continuity residual";
         case Failure::DivergingContinuity:   return "continuity residual kept increasing";
         case Failure::NonFiniteTurbulence:   return "non-finite k/omega residual";
+        case Failure::NonFiniteEnergy:       return "non-finite temperature residual";
         case Failure::MomentumSolveFailed: return "momentum linear solve broke down";
         case Failure::PressureSolveFailed: return "pressure linear solve broke down";
     }
@@ -821,6 +878,31 @@ SSTModel<Dim>* CFDSolver<Dim>::turbulence() { return turbulence_.get(); }
 
 template<std::size_t Dim>
 const SSTModel<Dim>* CFDSolver<Dim>::turbulence() const { return turbulence_.get(); }
+
+template<std::size_t Dim>
+void CFDSolver<Dim>::enableEnergy(double alphaThermal, const Field<Dim>& initialTemperature) {
+    typename EnergyModel<Dim>::Config cfg;
+    cfg.alphaThermal = alphaThermal;
+    cfg.alphaT = config_.alphaT;
+    cfg.prt = 0.85;
+    cfg.amgConfig = config_.turbulenceAmg;
+    cfg.amgCycles = config_.turbulenceAmgCycles;
+    cfg.amgMaxResidual = config_.turbulenceAmgMaxResidual;
+    cfg.limiter = fvm::SlopeLimiterConfig{
+        static_cast<fvm::LimiterKind>(config_.limiterKind),
+        static_cast<fvm::LimiterAggregation>(config_.limiterAggregation),
+        static_cast<fvm::LimiterSpan>(config_.limiterSpan),
+        config_.limiterK,
+        config_.cubicTransition};
+    energy_ = std::make_unique<EnergyModel<Dim>>(mesh_, cfg);
+    energy_->initialize(initialTemperature);
+}
+
+template<std::size_t Dim>
+EnergyModel<Dim>* CFDSolver<Dim>::energy() { return energy_.get(); }
+
+template<std::size_t Dim>
+const EnergyModel<Dim>* CFDSolver<Dim>::energy() const { return energy_.get(); }
 
 template<std::size_t Dim>
 const Field<Dim>& CFDSolver<Dim>::zeroSource_() const {
@@ -901,10 +983,11 @@ void CFDSolver<Dim>::saveCheckpoint_(std::size_t iter, const TransientBlock<Dim>
             omegaPtr = &turbulence_->omega();
             nutPtr = &turbulence_->nut();
         }
+        const Field<Dim>* temperaturePtr = energy_ ? &energy_->temperature() : nullptr;
         Checkpoint::save(config_.checkpoint, iter + 1,
                          lastContResid_, lastMomResid_,
                          boundVelocity(), boundPressure(),
-                         kPtr, omegaPtr, nutPtr, transient);
+                         kPtr, omegaPtr, nutPtr, temperaturePtr, transient);
     }
 }
 
@@ -1036,6 +1119,7 @@ void CFDSolver<Dim>::printIterationRow_(bool isTransient, int iter, double time,
     if constexpr (Dim == 3) line << std::setw(wRes) << lastMomChangeW_;
     if (turbulence_) line << std::setw(wRes) << lastKResid_
                            << std::setw(wRes) << lastOmegaResid_;
+    if (energy_) line << std::setw(wRes) << lastEnergyResid_;
     if (config_.printResidentSet && !isTransient)
         line << std::fixed << std::setprecision(1) << std::setw(wRes) << residentSetMiB();
     if (config_.printIterationTime && !isTransient)

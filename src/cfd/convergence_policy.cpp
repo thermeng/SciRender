@@ -6,12 +6,13 @@ namespace cfd {
 
 namespace {
 
-bool equationApplicable(ResidualEquation id, bool dim3, bool turbulence) {
+bool equationApplicable(ResidualEquation id, bool dim3, bool turbulence, bool energyEnabled) {
     const auto& desc = equationCatalog()[static_cast<std::size_t>(id)];
     switch (desc.availability) {
         case EquationAvailability::Always: return true;
         case EquationAvailability::Requires3D: return dim3;
         case EquationAvailability::RequiresTurbulence: return turbulence;
+        case EquationAvailability::RequiresEnergy: return energyEnabled;
     }
     return false;
 }
@@ -19,7 +20,7 @@ bool equationApplicable(ResidualEquation id, bool dim3, bool turbulence) {
 } // namespace
 
 std::optional<ResolvedStoppingPolicy> resolveStoppingPolicy(
-    const StoppingCriteria& s, bool dim3, bool turbulence, bool transient) {
+    const StoppingCriteria& s, bool dim3, bool turbulence, bool transient, bool energyEnabled) {
 
     ValidationReport report = validateStoppingCriteria(s);
     if (!report.ok) return std::nullopt;
@@ -33,7 +34,7 @@ std::optional<ResolvedStoppingPolicy> resolveStoppingPolicy(
     effTols.reserve(kResidualEquationCount);
     for (std::size_t i = 0; i < kResidualEquationCount; ++i) {
         ResidualEquation id = static_cast<ResidualEquation>(i);
-        if (!equationApplicable(id, dim3, turbulence)) continue;
+        if (!equationApplicable(id, dim3, turbulence, energyEnabled)) continue;
         if (!s.equations[i].enabled) continue;
         auto tol = effectiveTolerance(s, id);
         if (!tol) continue; // should not happen: enabled implies a value
@@ -75,7 +76,8 @@ ConvergenceMonitor::ConvergenceMonitor(const SteadyStoppingPolicy& policy)
 bool ConvergenceMonitor::update(double contResid, double momU, double momV,
                                 std::optional<double> momW,
                                 std::optional<double> kResid,
-                                std::optional<double> omegaResid) {
+                                std::optional<double> omegaResid,
+                                std::optional<double> energyResid) {
     if (!policy_.residualGateEnabled) {
         converged_ = false;
         streak_ = 0;
@@ -96,6 +98,8 @@ bool ConvergenceMonitor::update(double contResid, double momU, double momV,
             case ResidualEquation::TurbulenceK:   ok &= kResid.has_value() && below(*kResid, t); break;
             case ResidualEquation::TurbulenceOmega:
                 ok &= omegaResid.has_value() && below(*omegaResid, t); break;
+            case ResidualEquation::Energy:
+                ok &= energyResid.has_value() && below(*energyResid, t); break;
         }
     }
 

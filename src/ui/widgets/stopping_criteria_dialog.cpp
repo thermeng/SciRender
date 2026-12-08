@@ -182,11 +182,11 @@ StoppingCriteriaDialog::StoppingCriteriaDialog(QWidget* parent)
 StoppingCriteriaDialog::~StoppingCriteriaDialog() = default;
 
 bool StoppingCriteriaDialog::edit(const cfd::StoppingCriteria& s, bool dim3,
-                                  bool turbulence, bool transient) {
+                                  bool turbulence, bool transient, bool energy) {
     dim3_ = dim3;
     turbulence_ = turbulence;
     transient_ = transient;
-    model_->setContext(dim3, turbulence, transient);
+    model_->setContext(dim3, turbulence, transient, energy);
     model_->load(s);
     rebuildEquations();
     rebuildPolicy();

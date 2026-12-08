@@ -5,11 +5,8 @@
 #include "field/Field.h"
 #include "field/VectorField.h"
 #include "fvm/Types.h"
-#include "fvm/Poisson.h"
-#include "fvm/Convection.h"
+#include "fvm/ScalarTransport.h"
 #include "fvm/SIMPLETypes.h"
-#include "fvm/LinearSolverDispatcher.h"
-#include <Eigen/IterativeLinearSolvers>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -58,8 +55,8 @@ public:
     void initialize(double mu, double rho, double U_ref = 1.0);
     void setConfig(const Config& config) {
         config_ = config;
-        kDispatcher_.setConfig(dispatcherConfig_(config_, "turbulence[k]"));
-        omegaDispatcher_.setConfig(dispatcherConfig_(config_, "turbulence[omega]"));
+        kTransport_.setConfig(transportConfig_(config_, "turbulence[k]"));
+        omegaTransport_.setConfig(transportConfig_(config_, "turbulence[omega]"));
     }
     void setBoundaryConditions(const std::vector<FaceVelocityBC>& faceBCs);
     void computeWallDistance(const std::vector<FaceVelocityBC>& faceBCs);
@@ -88,13 +85,13 @@ public:
     double finalOmegaResid() const { return omegaResidual_; }
 
     double turbulenceBuildSeconds() const {
-        return kDispatcher_.buildSeconds() + omegaDispatcher_.buildSeconds();
+        return kTransport_.buildSeconds() + omegaTransport_.buildSeconds();
     }
     double turbulenceSolveSeconds() const {
-        return kDispatcher_.amgSeconds() + omegaDispatcher_.amgSeconds();
+        return kTransport_.amgSeconds() + omegaTransport_.amgSeconds();
     }
     std::size_t turbulenceBuilds() const {
-        return kDispatcher_.amgBuilds() + omegaDispatcher_.amgBuilds();
+        return kTransport_.amgBuilds() + omegaTransport_.amgBuilds();
     }
 
     double maxYPlus() const { return maxYPlus_; }
@@ -110,12 +107,6 @@ private:
     VelocityBCType faceBCType_(const std::vector<FaceVelocityBC>& faceBCs,
                                std::size_t f) const;
 
-    void computeScalarGradients(
-        std::array<Field<Dim>, Dim>& out,
-        const Field<Dim>& phi,
-        const std::vector<char>& mask,
-        const std::vector<double>& vals) const;
-
     void computeStrainRate(const VectorField<Dim>& velocity);
     void computeWallDiagnostics(const VectorField<Dim>& velocity);
     // Per-cell low-Re / wall-function BCs by local y+, before transport solves.
@@ -129,14 +120,6 @@ private:
     void computeKDiffusionSource_(Field<Dim>& diff, Field<Dim>& src) const;
     void computeOmegaDiffusionSource_(Field<Dim>& diff, Field<Dim>& src) const;
 
-    void applyUnderRelaxation_(SparseMatrix& A, Eigen::VectorXd& b,
-                               const Field<Dim>& phi, double alpha,
-                               const std::vector<char>& mask) const;
-
-    void limitField_(Field<Dim>& phi, double lo, double hi,
-                     const std::vector<char>& mask,
-                     const std::vector<double>& vals) const;
-
     void solveTransport_(const VectorField<Dim>& velocity,
                          ConvectionScheme scheme,
                          double dt,
@@ -145,10 +128,6 @@ private:
                          const Field<Dim>* old,
                          const Field<Dim>* oldPrev,
                          bool isK);
-
-    Eigen::VectorXd solveSystem_(const SparseMatrix& A, const Eigen::VectorXd& b,
-                                 const Field<Dim>& phi, LinearSolverDispatcher<Dim>& dispatcher,
-                                 const char* label);
 
     const Mesh<Dim>& mesh_;
     mutable std::vector<double> invVol_;
@@ -196,21 +175,19 @@ private:
     double maxYPlus_ = 0.0;
     double maxWallDistance_ = 0.0;
 
-    Poisson<Dim>    poisson_;
-    Convection<Dim> convection_;
+    ScalarTransport<Dim> kTransport_;
+    ScalarTransport<Dim> omegaTransport_;
 
-    static typename LinearSolverDispatcher<Dim>::Config
-    dispatcherConfig_(const Config& config, const char* label) {
-        typename LinearSolverDispatcher<Dim>::Config c;
+    static typename ScalarTransport<Dim>::Config
+    transportConfig_(const Config& config, const char* label) {
+        typename ScalarTransport<Dim>::Config c;
         c.amgConfig = config.turbulenceAmgConfig;
         c.amgCycles = config.turbulenceAmgCycles;
         c.amgMaxResidual = config.turbulenceAmgMaxResidual;
-        c.labels[0] = label;
+        c.limiter = config.limiter;
+        c.label = label;
         return c;
     }
-
-    LinearSolverDispatcher<Dim> kDispatcher_;
-    LinearSolverDispatcher<Dim> omegaDispatcher_;
 };
 
 extern template class SSTModel<2>;

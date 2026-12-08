@@ -21,9 +21,10 @@ enum class ResidualEquation {
     MomentumW,
     TurbulenceK,
     TurbulenceOmega,
+    Energy,
 };
 
-constexpr std::size_t kResidualEquationCount = 6;
+constexpr std::size_t kResidualEquationCount = 7;
 
 // Whether an equation can participate in the convergence gate for a given
 // solve context.
@@ -31,6 +32,7 @@ enum class EquationAvailability {
     Always,       // every mesh/dimension/mode
     Requires3D,   // Momentum W only exists in 3D
     RequiresTurbulence, // k/omega only exist when turbulence is enabled
+    RequiresEnergy, // temperature only exists when the energy equation is on
 };
 
 struct EquationDescriptor {

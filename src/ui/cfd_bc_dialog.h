@@ -29,6 +29,7 @@ public:
     CfdBoundaryConditionsDialog(std::vector<cfd::PatchBC> patchBCs,
                                 std::vector<std::size_t> faceCounts,
                                 bool turbulenceEnabled = false,
+                                bool energyEnabled = false,
                                 QWidget* parent = nullptr);
 
     // Resolved per-patch conditions after the dialog is accepted.
@@ -51,6 +52,7 @@ private:
     std::vector<cfd::PatchBC> m_bcs;
     std::vector<std::size_t> m_faceCounts;
     bool m_turbulenceEnabled = false;
+    bool m_energyEnabled = false;
 
     int m_current = -1;
     bool m_syncing = false; // guards widget signals while loading a patch
@@ -82,6 +84,10 @@ private:
     QDoubleSpinBox* m_backflowW = nullptr;
     QDoubleSpinBox* m_backflowK = nullptr;
     QDoubleSpinBox* m_backflowOmega = nullptr;
+
+    QWidget* m_thermalSection = nullptr;
+    QCheckBox* m_thermalSpecified = nullptr;
+    QDoubleSpinBox* m_temperature = nullptr;
 
     QLabel* m_hint = nullptr;
 };

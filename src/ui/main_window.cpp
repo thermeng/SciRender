@@ -758,7 +758,7 @@ void MainWindow::syncMonitorHistoryToPlot() {
     for (const auto& pt : m_cfdPage->controller()->monitorHistorySnapshot()) {
         m_plotWindow->appendResidual(pt.iteration, pt.time, pt.dim, pt.continuity,
                                      pt.momU, pt.momV, pt.momW, pt.k, pt.omega,
-                                     pt.maxYPlus, pt.hasTurbulence);
+                                     pt.maxYPlus, pt.hasTurbulence, pt.energy, pt.hasEnergy);
     }
     // Reports likewise: replay here (not only from ReportsPage, which is
     // built lazily and may not exist yet when a case is restored).

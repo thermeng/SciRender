@@ -29,6 +29,9 @@ struct PatchBC {
     double kInlet = 1e-3, omegaInlet = 1.0;
     double turbulenceIntensity = 0.05;      // 0..1
     double turbulentViscosityRatio = 1.0;   // nut / nu
+    // Passive-energy Dirichlet temperature for this patch (inlet / wall).
+    // nullopt = adiabatic (zero-gradient). Ignored on Symmetry patches.
+    std::optional<double> temperature;
 };
 
 // Normal mode is only meaningful for a velocity inlet.
@@ -153,6 +156,13 @@ struct CaseSettings {
     // material is selected they carry its properties. Empty or "Custom"
     // means hand-typed values (also the behaviour of pre-material case files).
     std::string materialName;
+    // Passive energy equation: temperature transported by the flow with
+    // constant properties; no buoyancy feedback into momentum.
+    // alpha = conductivity / (rho * cp); turbulent part adds nut / 0.85.
+    bool energy = false;
+    double cp = 1005.0;          // J/(kg.K)
+    double conductivity = 0.026; // W/(m.K)
+    double alphaT = 0.9;         // temperature under-relaxation
     StoppingCriteria stopping = defaultStoppingCriteria();
     bool normalizeResiduals = true;
     std::size_t residualNormalizationIterations = 5;

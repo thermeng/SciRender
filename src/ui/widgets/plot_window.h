@@ -45,7 +45,8 @@ public:
     void clearReports();
     void appendResidual(int iteration, double time, int dim, double continuity,
                        double momU, double momV, double momW,
-                       double k, double omega, double maxYPlus, bool hasTurb);
+                       double k, double omega, double maxYPlus, bool hasTurb,
+                       double energyResid, bool hasEnergy);
     // Append one point to the report monitor (boundary reports). Kept apart
     // from the residual monitor: different scales, lifetimes and controls.
     void appendReportPoint(const QString& name, float x, double time, float y);

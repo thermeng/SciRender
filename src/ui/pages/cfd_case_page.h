@@ -28,7 +28,8 @@ signals:
     void residualPoint(int iteration, double continuity, double momentum);
     void residualSeriesUpdated(int iteration, double time, int dim, double continuity,
                                double momU, double momV, double momW,
-                               double k, double omega, double maxYPlus, bool hasTurbulence);
+                               double k, double omega, double maxYPlus, bool hasTurbulence,
+                               double energy, bool hasEnergy);
     void residualsCleared();
     void monitorHistoryRestored();
     // Emitted whenever the solver starts/stops, so the toolbar can enable or
@@ -110,6 +111,9 @@ private:
     // Rhie-Chow is always on (no toggle).
     QRadioButton* m_laminarRadio = nullptr;
     QRadioButton* m_turbulenceRadio = nullptr;
+    QCheckBox* m_energyCheck = nullptr;
+    QLineEdit* m_cp = nullptr;
+    QLineEdit* m_conductivity = nullptr;
 
     QLabel* m_iterValue = nullptr;
     QLabel* m_contValue = nullptr;

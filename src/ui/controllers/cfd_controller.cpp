@@ -35,7 +35,7 @@ namespace {
 
 constexpr qint64 kMaxMeshBytes = 1024LL * 1024 * 1024; // 1 GiB
 constexpr qint64 kMaxSettingsBytes = 16LL * 1024 * 1024;
-constexpr qint32 kScfdVersion = 10;
+constexpr qint32 kScfdVersion = 12;
 constexpr qint32 kScfdVersionReadMin = 5; // v5 files are read through a shim
 // Sanity cap for the report-history block: a corrupt count must not reserve
 // gigabytes before the stream runs out.
@@ -206,7 +206,8 @@ bool CfdController::setStoppingCriteria(const cfd::StoppingCriteria& s,
         const bool dim3 = (m_session->dim() == 3);
         const bool turbulence = m_settings.turbulence;
         const bool transient = m_settings.transient.enabled;
-        auto policy = cfd::resolveStoppingPolicy(s, dim3, turbulence, transient);
+        auto policy = cfd::resolveStoppingPolicy(s, dim3, turbulence, transient,
+                                                 m_settings.energy);
         if (!policy) {
             setError("Stopping criteria invalid: no applicable equation gated "
                      "and no fixed iteration budget.");
@@ -353,6 +354,8 @@ bool CfdController::run(bool continueFromState, bool stepOnce) {
             double k = m_session->finalKResidual();
             double omega = m_session->finalOmegaResidual();
             double yPlus = m_session->maxYPlus();
+            bool hasEnergy = m_session->hasEnergy();
+            double energy = m_session->finalEnergyResidual();
             {
                 std::lock_guard<std::mutex> lock(m_monitorMutex);
                 MonitorPoint pt;
@@ -363,12 +366,14 @@ bool CfdController::run(bool continueFromState, bool stepOnce) {
                 pt.k = k; pt.omega = omega;
                 pt.maxYPlus = yPlus;
                 pt.hasTurbulence = hasTurb;
+                pt.energy = energy;
+                pt.hasEnergy = hasEnergy;
                 pt.dim = dim;
                 m_monitorHistory.push_back(pt);
             }
             emit residualsUpdated(iter, currentTime(), dim, cont,
                                   moms[0], moms[1], moms[2],
-                                  k, omega, yPlus, hasTurb);
+                                  k, omega, yPlus, hasTurb, energy, hasEnergy);
         }
     };
     // Frame bus (Phase 2): the solver publishes a self-contained snapshot each
@@ -740,6 +745,7 @@ bool CfdController::saveCase(const QString& path) {
     const std::size_t n = m_session->cells();
     const bool hasResult = m_state.hasFields() && m_state.dim == dim && m_state.cells == n;
     const bool hasTurb = hasResult && m_settings.turbulence && m_state.hasTurbulence();
+    const bool hasEnergyState = hasResult && m_settings.energy && m_state.energy.matches(n);
 
     QSaveFile out(path);
     if (!out.open(QIODevice::WriteOnly)) {
@@ -768,6 +774,10 @@ bool CfdController::saveCase(const QString& path) {
             for (std::size_t i = 0; i < n; ++i) ds << m_state.turbulence.omega[i];
             for (std::size_t i = 0; i < n; ++i) ds << m_state.turbulence.nut[i];
         }
+        ds << hasEnergyState;
+        if (hasEnergyState) {
+            for (std::size_t i = 0; i < n; ++i) ds << m_state.energy.temperature[i];
+        }
     }
 
     // Only a transient case carries a transient clock. If the user switched the
@@ -784,6 +794,11 @@ bool CfdController::saveCase(const QString& path) {
         if (hasTurbHistory) {
             for (std::size_t i = 0; i < n; ++i) ds << m_state.turbulence.kNM1[i];
             for (std::size_t i = 0; i < n; ++i) ds << m_state.turbulence.omegaNM1[i];
+        }
+        const bool hasEnergyHistory = m_state.hasEnergyHistory();
+        ds << hasEnergyHistory;
+        if (hasEnergyHistory) {
+            for (std::size_t i = 0; i < n; ++i) ds << m_state.energy.temperatureNM1[i];
         }
         const bool hasVelocityHistory = m_state.hasVelocityHistorySized();
         ds << hasVelocityHistory;
@@ -803,14 +818,14 @@ bool CfdController::saveCase(const QString& path) {
             if (m_state.hasResidRefs) {
                 ds << m_state.contResidRef;
                 ds << m_state.momResidRef[0] << m_state.momResidRef[1] << m_state.momResidRef[2];
-                ds << m_state.kResidRef << m_state.omegaResidRef;
+                ds << m_state.kResidRef << m_state.omegaResidRef << m_state.energyResidRef;
                 ds << (qint64)m_state.contRefSamples << (qint64)m_state.momRefSamples
-                   << (qint64)m_state.turbRefSamples;
+                   << (qint64)m_state.turbRefSamples << (qint64)m_state.energyRefSamples;
             }
             ds << m_state.hasLastResid;
             if (m_state.hasLastResid) {
                 ds << m_state.lastCont << m_state.lastMomU << m_state.lastMomV << m_state.lastMomW;
-                ds << m_state.lastK << m_state.lastOmega;
+                ds << m_state.lastK << m_state.lastOmega << m_state.lastEnergy;
             }
         }
     }
@@ -830,6 +845,7 @@ bool CfdController::saveCase(const QString& path) {
                 ds << pt.momU; ds << pt.momV; ds << pt.momW;
                 ds << pt.k; ds << pt.omega;
                 ds << pt.hasTurbulence;
+                ds << pt.energy << pt.hasEnergy;
             }
         }
         // Report monitor history (v8+): sparse named values.
@@ -849,7 +865,7 @@ bool CfdController::saveCase(const QString& path) {
         for (const auto& spec : m_reportSpecs) {
             ds << QString::fromStdString(spec.name);
             ds << (qint32)spec.type;
-            ds << (qint32)spec.field;
+            ds << QString::fromStdString(spec.field);
             ds << (qint32)spec.patches.size();
             for (const auto& patch : spec.patches) ds << QString::fromStdString(patch);
             ds << spec.rhoRef << spec.uRef << spec.aRef << spec.lRef;
@@ -1032,6 +1048,24 @@ bool CfdController::loadCase(const QString& path) {
             state.turbulence.valid = newSettings.turbulence;
             if (!state.turbulence.valid) state.turbulence.clear();
         }
+        if (version >= 11) {
+            bool hasEnergyState = false;
+            ds >> hasEnergyState;
+            if (ds.status() != QDataStream::Ok) {
+                setError("Corrupt case file (missing energy block).");
+                return false;
+            }
+            if (hasEnergyState) {
+                state.energy.temperature.resize(nCells);
+                for (std::size_t i = 0; i < nCells; ++i) { double v; ds >> v; state.energy.temperature[i] = v; }
+                if (ds.status() != QDataStream::Ok) {
+                    setError("Corrupt case file (truncated energy block).");
+                    return false;
+                }
+                state.energy.valid = newSettings.energy;
+                if (!state.energy.valid) state.energy.clear();
+            }
+        }
     }
 
     // Transient state.
@@ -1053,6 +1087,15 @@ bool CfdController::loadCase(const QString& path) {
             for (std::size_t i = 0; i < nCells; ++i) { double v; ds >> v; state.turbulence.kNM1[i] = v; }
             for (std::size_t i = 0; i < nCells; ++i) { double v; ds >> v; state.turbulence.omegaNM1[i] = v; }
             state.turbulence.hasHistory = true;
+        }
+        if (version >= 11) {
+            bool hasEnergyHistory = false;
+            ds >> hasEnergyHistory;
+            if (hasEnergyHistory) {
+                state.energy.temperatureNM1.resize(nCells);
+                for (std::size_t i = 0; i < nCells; ++i) { double v; ds >> v; state.energy.temperatureNM1[i] = v; }
+                state.energy.hasHistory = true;
+            }
         }
         bool hasVelocityHistory = false;
         ds >> hasVelocityHistory;
@@ -1090,10 +1133,16 @@ bool CfdController::loadCase(const QString& path) {
                 ds >> state.contResidRef;
                 ds >> state.momResidRef[0] >> state.momResidRef[1] >> state.momResidRef[2];
                 ds >> state.kResidRef >> state.omegaResidRef;
+                if (version >= 11) ds >> state.energyResidRef;
                 ds >> cSamples >> mSamples >> tSamples;
                 state.contRefSamples = (std::size_t)std::max<qint64>(0, cSamples);
                 state.momRefSamples = (std::size_t)std::max<qint64>(0, mSamples);
                 state.turbRefSamples = (std::size_t)std::max<qint64>(0, tSamples);
+                if (version >= 11) {
+                    qint64 eSamples = 0;
+                    ds >> eSamples;
+                    state.energyRefSamples = (std::size_t)std::max<qint64>(0, eSamples);
+                }
             }
             bool hasLast = false;
             ds >> hasLast;
@@ -1101,6 +1150,7 @@ bool CfdController::loadCase(const QString& path) {
             if (hasLast) {
                 ds >> state.lastCont >> state.lastMomU >> state.lastMomV >> state.lastMomW;
                 ds >> state.lastK >> state.lastOmega;
+                if (version >= 11) ds >> state.lastEnergy;
             }
             if (ds.status() != QDataStream::Ok) {
                 setError("Corrupt case file (truncated residual-state block).");
@@ -1131,6 +1181,7 @@ bool CfdController::loadCase(const QString& path) {
                 pt.iteration = iter;
                 ds >> pt.time >> pt.continuity >> pt.momU >> pt.momV >> pt.momW >> pt.k >> pt.omega;
                 ds >> pt.hasTurbulence;
+                if (version >= 11) ds >> pt.energy >> pt.hasEnergy;
                 pt.dim = monDim;
                 loadedMonitorHistory.push_back(pt);
                 if (ds.status() != QDataStream::Ok) {
@@ -1175,8 +1226,23 @@ bool CfdController::loadCase(const QString& path) {
         for (qint64 i = 0; i < nspec; ++i) {
             cfd::ReportSpec spec;
             QString name;
-            qint32 type = 0, field = 0, nPatches = 0;
-            ds >> name >> type >> field >> nPatches;
+            qint32 type = 0, nPatches = 0;
+            ds >> name >> type;
+            if (version >= 12) {
+                QString fieldName;
+                ds >> fieldName;
+                spec.field = fieldName.toStdString();
+            } else {
+                // Pre-v12 files stored the field as an enum int.
+                static const char* kLegacyFieldNames[] = {
+                    "pressure", "velocity [X]", "velocity [Y]", "velocity [Z]",
+                    "velocity [Magnitude]", "k", "omega", "nut"};
+                qint32 field = 0;
+                ds >> field;
+                spec.field = kLegacyFieldNames[std::clamp(
+                    field, 0, static_cast<qint32>(std::size(kLegacyFieldNames) - 1))];
+            }
+            ds >> nPatches;
             if (ds.status() != QDataStream::Ok || nPatches < 0 || nPatches > 100000) {
                 setError("Corrupt case file (truncated report definitions).");
                 return false;
@@ -1185,8 +1251,6 @@ bool CfdController::loadCase(const QString& path) {
             // Clamp corrupt enum values into the valid ranges.
             spec.type = static_cast<cfd::ReportType>(
                 std::clamp(type, 0, static_cast<qint32>(cfd::ReportType::VolumeFlow)));
-            spec.field = static_cast<cfd::ReportField>(
-                std::clamp(field, 0, static_cast<qint32>(cfd::ReportField::Nut)));
             spec.patches.reserve((std::size_t)nPatches);
             for (qint32 j = 0; j < nPatches; ++j) {
                 QString patch;

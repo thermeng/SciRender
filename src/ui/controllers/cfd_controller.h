@@ -47,6 +47,8 @@ struct MonitorPoint {
     double k = 0.0, omega = 0.0;
     double maxYPlus = 0.0;
     bool hasTurbulence = false;
+    double energy = 0.0;
+    bool hasEnergy = false;
     int dim = 0;
 };
 
@@ -225,7 +227,8 @@ signals:
     void reportHistoryCleared();
     void residualsUpdated(int iteration, double time, int dim, double continuity,
                          double momU, double momV, double momW,
-                         double k, double omega, double maxYPlus, bool hasTurbulence);
+                         double k, double omega, double maxYPlus, bool hasTurbulence,
+                         double energy, bool hasEnergy);
     void monitorHistoryLoaded(const std::vector<MonitorPoint>& history);
     void pauseRequested();
     void resumed();

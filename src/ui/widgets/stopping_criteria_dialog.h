@@ -38,7 +38,7 @@ public:
     // (Re)populate from the applied settings and the current solve context,
     // then open modally. Returns true when the user accepted.
     bool edit(const cfd::StoppingCriteria& s, bool dim3, bool turbulence,
-              bool transient);
+              bool transient, bool energy);
 
     // The validated criteria from the last accepted exec(); nullopt if the
     // dialog was cancelled or the draft was invalid.

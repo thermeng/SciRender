@@ -34,6 +34,8 @@ public:
     const Field<Dim>& omegaN() const { return omegaN_; }
     const Field<Dim>& kNM1() const { return kNM1_; }
     const Field<Dim>& omegaNM1() const { return omegaNM1_; }
+    const Field<Dim>& temperatureN() const { return temperatureN_; }
+    const Field<Dim>& temperatureNM1() const { return temperatureNM1_; }
 
 private:
     friend class CFDSolver<Dim>;
@@ -56,6 +58,8 @@ private:
     Field<Dim> omegaN_;
     Field<Dim> kNM1_;
     Field<Dim> omegaNM1_;
+    Field<Dim> temperatureN_;
+    Field<Dim> temperatureNM1_;
 
     std::vector<std::string> pvdEntries_;
     std::string pvdBaseName_;

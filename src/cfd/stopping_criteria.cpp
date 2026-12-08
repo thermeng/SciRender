@@ -21,6 +21,8 @@ const std::vector<EquationDescriptor>& catalog() {
          "Turbulent kinetic energy residual.", EquationAvailability::RequiresTurbulence},
         {ResidualEquation::TurbulenceOmega, "Turbulence omega",
          "Specific dissipation rate residual.", EquationAvailability::RequiresTurbulence},
+        {ResidualEquation::Energy, "Energy",
+         "Passive temperature transport residual.", EquationAvailability::RequiresEnergy},
     };
     return kCatalog;
 }

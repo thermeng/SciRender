@@ -49,7 +49,8 @@ inline typename fvm::SIMPLE<Dim>::Config toFvmConfig(const CaseSettings& setting
     // solver never has to reason about dimension/turbulence inside the loop.
     // Callers validate before reaching here.
     auto resolved = resolveStoppingPolicy(
-        settings.stopping, Dim == 3, settings.turbulence, settings.transient.enabled);
+        settings.stopping, Dim == 3, settings.turbulence, settings.transient.enabled,
+        settings.energy);
     // Callers validate before reaching here; fall back to an empty policy
     // (iteration limit 0) so an invalid config cannot run forever.
     sc.stoppingPolicy = resolved.value_or(cfd::ResolvedStoppingPolicy{});

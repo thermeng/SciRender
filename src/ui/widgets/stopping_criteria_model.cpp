@@ -29,12 +29,14 @@ StoppingCriteriaModel::StoppingCriteriaModel(QObject* parent)
 }
 
 void StoppingCriteriaModel::setContext(bool dim3, bool turbulence,
-                                       bool transient) {
-    if (dim3 == dim3_ && turbulence == turbulence_ && transient == transient_)
+                                       bool transient, bool energy) {
+    if (dim3 == dim3_ && turbulence == turbulence_ && transient == transient_ &&
+        energy == energy_)
         return;
     dim3_ = dim3;
     turbulence_ = turbulence;
     transient_ = transient;
+    energy_ = energy;
     rebuildRows();
     validateAndNotify();
     emit contextChanged();
@@ -58,6 +60,8 @@ void StoppingCriteriaModel::rebuildRows() {
                 case cfd::EquationAvailability::Requires3D: return dim3_;
                 case cfd::EquationAvailability::RequiresTurbulence:
                     return turbulence_;
+                case cfd::EquationAvailability::RequiresEnergy:
+                    return energy_;
             }
             return false;
         }();

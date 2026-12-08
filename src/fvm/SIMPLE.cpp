@@ -176,6 +176,12 @@ void SIMPLE<Dim>::setPressureOutletOnFacesWithBackflow(const std::vector<std::si
 }
 
 template<std::size_t Dim>
+void SIMPLE<Dim>::setTemperatureOnFaces(const std::vector<std::size_t>& faceIndices,
+                                        double temperature) {
+    this->bc_.setTemperatureOnFaces(faceIndices, temperature);
+}
+
+template<std::size_t Dim>
 void SIMPLE<Dim>::enableTurbulence(double kInf, double omegaInf,
                                     double alphaK, double alphaOmega,
                                     bool wallFunction) {

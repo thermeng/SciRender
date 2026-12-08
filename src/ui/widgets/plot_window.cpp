@@ -349,7 +349,8 @@ void PlotWindow::clearReports() {
 
 void PlotWindow::appendResidual(int iteration, double time, int dim, double continuity,
                                double momU, double momV, double momW,
-                               double k, double omega, double maxYPlus, bool hasTurb) {
+                               double k, double omega, double maxYPlus, bool hasTurb,
+                               double energyResid, bool hasEnergy) {
     if (!m_monitors[0]) return;
     const float x = static_cast<float>(iteration);
     auto append = [this, x, time](const QString& name, float y) {
@@ -363,6 +364,9 @@ void PlotWindow::appendResidual(int iteration, double time, int dim, double cont
         append(tr("k"), static_cast<float>(k));
         append(tr("omega"), static_cast<float>(omega));
         append(tr("y+"), static_cast<float>(maxYPlus));
+    }
+    if (hasEnergy) {
+        append(tr("Energy"), static_cast<float>(energyResid));
     }
 }
 

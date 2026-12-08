@@ -82,6 +82,27 @@
     </item>
 
     <item>
+     <widget class="QLabel" name="energyHeader">
+      <property name="text"><string>Energy equation</string></property>
+     </widget>
+    </item>
+    <item>
+     <widget class="QWidget" name="energyRow" native="true">
+      <layout class="QHBoxLayout" name="energyRowLayout">
+       <property name="spacing"><number>6</number></property>
+       <property name="leftMargin"><number>0</number></property>
+       <property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <property name="bottomMargin"><number>0</number></property>
+       <item>
+        <widget class="QCheckBox" name="energyCheck">
+         <property name="text"><string>Passive temperature</string></property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
      <widget class="QLabel" name="timeHeader">
       <property name="text">
        <string>Time</string>
@@ -517,7 +538,7 @@
         <property name="text"><string>—</string></property>
        </widget>
       </item>
-      <item>
+    <item>
        <widget class="QLabel" name="nuUnits">
         <property name="text"><string>m²/s</string></property>
        </widget>
@@ -525,6 +546,65 @@
      </layout>
     </widget>
    </item>
+      <item>
+     <widget class="QWidget" name="cpRow" native="true">
+      <layout class="QHBoxLayout" name="cpRowLayout">
+       <property name="spacing"><number>6</number></property>
+       <property name="leftMargin"><number>0</number></property>
+       <property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <property name="bottomMargin"><number>0</number></property>
+       <item>
+        <widget class="QLabel" name="cpLabel">
+         <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
+         <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property>
+         <property name="text"><string>cp</string></property>
+         <property name="alignment"><set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLineEdit" name="cpSpin">
+         <property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Fixed"><horstretch>1</horstretch><verstretch>0</verstretch></sizepolicy></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="cpUnits">
+         <property name="text"><string>J/kgK</string></property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+    </item>
+    <item>
+     <widget class="QWidget" name="conductivityRow" native="true">
+      <layout class="QHBoxLayout" name="conductivityRowLayout">
+       <property name="spacing"><number>6</number></property>
+       <property name="leftMargin"><number>0</number></property>
+       <property name="topMargin"><number>0</number></property>
+       <property name="rightMargin"><number>0</number></property>
+       <property name="bottomMargin"><number>0</number></property>
+       <item>
+        <widget class="QLabel" name="conductivityLabel">
+         <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
+         <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property>
+         <property name="text"><string>Thermal k</string></property>
+         <property name="alignment"><set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLineEdit" name="conductivitySpin">
+         <property name="sizePolicy"><sizepolicy hsizetype="Expanding" vsizetype="Fixed"><horstretch>1</horstretch><verstretch>0</verstretch></sizepolicy></property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QLabel" name="conductivityUnits">
+         <property name="text"><string>W/mK</string></property>
+        </widget>
+       </item>
+      </layout>
+     </widget>
+    </item>
+
    <item>
     <widget class="QWidget" name="materialBtnRow" native="true">
      <layout class="QHBoxLayout" name="materialBtnRowLayout">

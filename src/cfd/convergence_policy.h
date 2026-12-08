@@ -49,7 +49,7 @@ struct ResolvedStoppingPolicy {
 // the configuration is invalid (e.g. steady residual mode with no applicable
 // active equation).
 std::optional<ResolvedStoppingPolicy> resolveStoppingPolicy(
-    const StoppingCriteria& s, bool dim3, bool turbulence, bool transient);
+    const StoppingCriteria& s, bool dim3, bool turbulence, bool transient, bool energyEnabled);
 
 // Reuse the convergence monitor for a transient corrector loop: one
 // below-tolerance snapshot is enough to end the correctors for this step.
@@ -68,7 +68,8 @@ public:
     bool update(double contResid, double momU, double momV,
                 std::optional<double> momW,
                 std::optional<double> kResid,
-                std::optional<double> omegaResid);
+                std::optional<double> omegaResid,
+                std::optional<double> energyResid);
 
     bool converged() const { return converged_; }
     int streak() const { return streak_; }

@@ -28,6 +28,8 @@ QVector<cfd::Material> MaterialLibrary::userMaterials() const {
         m.name = s.value("name").toString().toStdString();
         m.rho = s.value("rho").toDouble();
         m.mu = s.value("mu").toDouble();
+        m.cp = s.value("cp").toDouble(); // absent (legacy entry) reads 0 = unset
+        m.conductivity = s.value("conductivity").toDouble();
         if (!m.name.empty() && validProperties(m)) out.push_back(std::move(m));
     }
     s.endArray();
@@ -64,6 +66,8 @@ bool MaterialLibrary::saveUserMaterial(const cfd::Material& m) {
         s.setValue("name", QString::fromStdString(all[i].name));
         s.setValue("rho", all[i].rho);
         s.setValue("mu", all[i].mu);
+        if (all[i].cp > 0.0) s.setValue("cp", all[i].cp);
+        if (all[i].conductivity > 0.0) s.setValue("conductivity", all[i].conductivity);
     }
     s.endArray();
     return true;
@@ -88,6 +92,8 @@ bool MaterialLibrary::removeUserMaterial(const QString& name) {
         s.setValue("name", QString::fromStdString(all[i].name));
         s.setValue("rho", all[i].rho);
         s.setValue("mu", all[i].mu);
+        if (all[i].cp > 0.0) s.setValue("cp", all[i].cp);
+        if (all[i].conductivity > 0.0) s.setValue("conductivity", all[i].conductivity);
     }
     s.endArray();
     return true;

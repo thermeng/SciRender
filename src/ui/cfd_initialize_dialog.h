@@ -14,7 +14,7 @@ namespace sidebar {
 class CfdInitializeDialog : public QDialog {
     Q_OBJECT
 public:
-    CfdInitializeDialog(int dim, bool turbulence, QWidget* parent = nullptr);
+    CfdInitializeDialog(int dim, bool turbulence, bool energy = false, QWidget* parent = nullptr);
 
     cfd::InitConditions conditions() const;
 
@@ -26,6 +26,7 @@ private:
     QDoubleSpinBox* m_pressure = nullptr;
     QDoubleSpinBox* m_k = nullptr;
     QDoubleSpinBox* m_omega = nullptr;
+    QDoubleSpinBox* m_temperature = nullptr;
 };
 
 } // namespace sidebar

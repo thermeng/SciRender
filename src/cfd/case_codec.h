@@ -237,6 +237,10 @@ inline QJsonObject serializeStopping(const StoppingCriteria& s) {
 }
 
 inline bool deserializeStopping(const QJsonObject& o, StoppingCriteria& s) {
+    // Older files carry fewer equations (e.g. 6 before Energy): pad with
+    // default criteria so index-based access stays in bounds.
+    if (s.equations.size() < kResidualEquationCount)
+        s.equations.resize(kResidualEquationCount);
     if (o.value("defaultTolerance").isDouble())
         s.defaultTolerance = o.value("defaultTolerance").toDouble();
     if (o.value("equations").isArray()) {
@@ -290,6 +294,17 @@ inline const std::vector<Field<PatchBC>>& patchBCFields() {
         dbl("omegaInlet", &PatchBC::omegaInlet),
         dbl("turbulenceIntensity", &PatchBC::turbulenceIntensity),
         dbl("turbulentViscosityRatio", &PatchBC::turbulentViscosityRatio),
+        Field<PatchBC>{
+            "temperature",
+            [](const PatchBC& p) {
+                return p.temperature ? QJsonValue(*p.temperature) : QJsonValue(QJsonValue::Null);
+            },
+            [](PatchBC& p, const QJsonValue& v) {
+                if (v.isDouble()) p.temperature = v.toDouble();
+                else p.temperature.reset();
+                return true;
+            },
+        },
     };
     return fields;
 }
@@ -326,6 +341,10 @@ inline const std::vector<Field<CaseSettings>>& caseSettingsFields() {
         i32("wallTreatment", &CaseSettings::wallTreatment),
         dbl("alphaK", &CaseSettings::alphaK),
         dbl("alphaOmega", &CaseSettings::alphaOmega),
+        flg("energy", &CaseSettings::energy),
+        dbl("cp", &CaseSettings::cp),
+        dbl("conductivity", &CaseSettings::conductivity),
+        dbl("alphaT", &CaseSettings::alphaT),
         num("pressureRefCell", &CaseSettings::pressureRefCell),
         flg("limitPressureCorrection", &CaseSettings::limitPressureCorrection),
         dbl("pressureCorrectionLimit", &CaseSettings::pressureCorrectionLimit),

@@ -37,7 +37,8 @@ public:
                                   const std::string& scalarName = "pressure",
                                   const Field<Dim>* k = nullptr,
                                   const Field<Dim>* omega = nullptr,
-                                  const Field<Dim>* nut = nullptr);
+                                  const Field<Dim>* nut = nullptr,
+                                  const Field<Dim>* temperature = nullptr);
 
     static void writeTurbulence(const std::string& filename,
                                 const Mesh<Dim>& mesh,

@@ -27,4 +27,21 @@ TEST_CASE("cfd.material.custom_nu_derivation") {
     CHECK(oil.nu() == doctest::Approx(1e-4));
 }
 
+// Thermal properties: built-ins carry cp/conductivity; a material without
+// them (e.g. a legacy user-library entry) reads 0 = unset, which selection
+// logic treats as "leave the case values unchanged" — never Air defaults.
+TEST_CASE("cfd.material.thermal_properties") {
+    const auto air = cfd::materials::air();
+    CHECK(air.cp == doctest::Approx(1005.0));
+    CHECK(air.conductivity == doctest::Approx(0.026));
+
+    const auto water = cfd::materials::water();
+    CHECK(water.cp == doctest::Approx(4182.0));
+    CHECK(water.conductivity == doctest::Approx(0.598));
+
+    const cfd::Material oil{"Oil", 900.0, 0.09};
+    CHECK(oil.cp == doctest::Approx(0.0));
+    CHECK(oil.conductivity == doctest::Approx(0.0));
+}
+
 } // TEST_SUITE("cfd")

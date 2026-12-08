@@ -33,6 +33,27 @@ struct TurbulenceState {
     void clear() { *this = TurbulenceState{}; }
 };
 
+// Passive-energy temperature carried alongside a solution snapshot, same
+// by-value contract as TurbulenceState.
+struct EnergyState {
+    bool valid = false;
+    std::vector<double> temperature;
+
+    // BDF2 history, mirroring TurbulenceState.
+    bool hasHistory = false;
+    std::vector<double> temperatureNM1;
+
+    bool matches(std::size_t cells) const {
+        return valid && temperature.size() == cells;
+    }
+
+    bool historyMatches(std::size_t cells) const {
+        return hasHistory && temperatureNM1.size() == cells;
+    }
+
+    void clear() { *this = EnergyState{}; }
+};
+
 // A complete, dimension-agnostic solution state.
 //
 // This is the one type the controller, the save/load codec, the frame bus and
@@ -50,6 +71,7 @@ struct SolutionSnapshot {
     std::vector<double> pressure;
 
     TurbulenceState turbulence;
+    EnergyState energy;
 
     // Transient clock and BDF2 history. Absent for a steady run.
     bool transientValid = false;
@@ -66,13 +88,13 @@ struct SolutionSnapshot {
     bool hasResidRefs = false;
     double contResidRef = 0.0;
     std::array<double, 3> momResidRef{0.0, 0.0, 0.0};
-    double kResidRef = 0.0, omegaResidRef = 0.0;
-    std::size_t contRefSamples = 0, momRefSamples = 0, turbRefSamples = 0;
+    double kResidRef = 0.0, omegaResidRef = 0.0, energyResidRef = 0.0;
+    std::size_t contRefSamples = 0, momRefSamples = 0, turbRefSamples = 0, energyRefSamples = 0;
     // Last scaled residuals: seeding fallback when refs are absent
     // (e.g. pre-v10 case files).
     bool hasLastResid = false;
     double lastCont = 0.0, lastMomU = 0.0, lastMomV = 0.0, lastMomW = 0.0;
-    double lastK = 0.0, lastOmega = 0.0;
+    double lastK = 0.0, lastOmega = 0.0, lastEnergy = 0.0;
 
     bool hasFields() const {
         if (dim <= 0 || cells == 0) return false;
@@ -87,9 +109,17 @@ struct SolutionSnapshot {
         return hasFields() && turbulence.matches(cells);
     }
 
+    bool hasEnergy() const {
+        return hasFields() && energy.matches(cells);
+    }
+
     bool hasTurbulenceHistory() const {
         return transientValid && turbulence.valid &&
                turbulence.historyMatches(cells);
+    }
+
+    bool hasEnergyHistory() const {
+        return transientValid && energy.valid && energy.historyMatches(cells);
     }
 
     bool hasVelocityHistorySized() const {

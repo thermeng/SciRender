@@ -37,6 +37,7 @@ signals:
 
 private:
     void refreshPatches();
+    void refreshFieldCombo();
     void updateControlGating();
     void addReport();
     void clearReports();

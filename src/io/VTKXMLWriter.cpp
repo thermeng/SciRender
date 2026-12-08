@@ -439,7 +439,8 @@ void VTKXMLWriter<Dim>::writeWithVelocity(const std::string& filename,
                                            const std::string& scalarName,
                                            const Field<Dim>* k,
                                            const Field<Dim>* omega,
-                                           const Field<Dim>* nut) {
+                                           const Field<Dim>* nut,
+                                            const Field<Dim>* temperature) {
     std::ofstream out(filename);
 
     std::size_t nCells = mesh.nCells();
@@ -463,6 +464,7 @@ void VTKXMLWriter<Dim>::writeWithVelocity(const std::string& filename,
     if (k)     { cellData.push_back(const_cast<double*>(k->ptr()));     cellNames.push_back("k"); }
     if (omega) { cellData.push_back(const_cast<double*>(omega->ptr())); cellNames.push_back("omega"); }
     if (nut)   { cellData.push_back(const_cast<double*>(nut->ptr()));   cellNames.push_back("nut"); }
+    if (temperature) { cellData.push_back(const_cast<double*>(temperature->ptr())); cellNames.push_back("Temperature"); }
 
     if (mesh.isUnstructured()) {
         writeVTU_(out, mesh, cellData, cellNames, {}, {});

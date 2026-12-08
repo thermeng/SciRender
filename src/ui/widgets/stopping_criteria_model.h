@@ -27,12 +27,13 @@ class StoppingCriteriaModel : public QObject {
 public:
     explicit StoppingCriteriaModel(QObject* parent = nullptr);
 
-    // Solve context: dimension (3D?), turbulence enabled, transient mode.
-    // Changing the context re-filters which equations are applicable.
-    void setContext(bool dim3, bool turbulence, bool transient);
+    // Solve context: dimension (3D?), turbulence enabled, transient mode,
+    // energy enabled. Changing the context re-filters applicable equations.
+    void setContext(bool dim3, bool turbulence, bool transient, bool energy = false);
     bool dim3() const { return dim3_; }
     bool turbulence() const { return turbulence_; }
     bool transient() const { return transient_; }
+    bool energy() const { return energy_; }
 
     // Load the draft from the applied settings (called when the dialog opens
     // or when settings change externally).
@@ -76,6 +77,7 @@ private:
     bool dim3_ = false;
     bool turbulence_ = false;
     bool transient_ = false;
+    bool energy_ = false;
     std::vector<EquationRow> rows_;
     bool valid_ = false;
 };

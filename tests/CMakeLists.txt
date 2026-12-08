@@ -93,6 +93,7 @@ scirender_add_test_suite(scirender_core_tests
 scirender_add_test_suite(scirender_fvm_tests
     SOURCES
         fvm/cavity_msh_test.cpp
+        fvm/energy_solve_test.cpp
         fvm/skewed_tet_solve_test.cpp
     LIBRARIES
         FvmCore
@@ -136,6 +137,7 @@ scirender_add_test_suite(scirender_cfd_tests
         cfd/pressure_correction_test.cpp
         cfd/velocity_correction_test.cpp
         cfd/session_continue_test.cpp
+        cfd/energy_session_test.cpp
         cfd/boundary_conditions_test.cpp
         cfd/convergence_policy_test.cpp
         cfd/case_codec_transient_test.cpp

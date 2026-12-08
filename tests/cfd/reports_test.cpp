@@ -186,7 +186,7 @@ TEST_CASE("cfd.reports.missing_data_is_nan") {
     const auto state = makeState(mesh.nCells(), 2, {0, 0, 0}, 1.0);
     cfd::CaseSettings settings;
     cfd::ReportSpec kSpec = spec(cfd::ReportType::Sum, {"right"});
-    kSpec.field = cfd::ReportField::K;
+    kSpec.field = "k";
     const auto out = cfd::evaluateReports(mesh, state, settings, {kSpec});
     REQUIRE(out.size() == 1);
     CHECK(std::isnan(valueOf(out[0], "sum"))); // laminar snapshot has no k
@@ -340,4 +340,69 @@ TEST_CASE("cfd.reports.three_d_patch_area_and_force") {
                                             {spec(cfd::ReportType::Force, {"xmax"})});
     CHECK(valueOf(force[0], "Fp_x") == doctest::Approx(2.0));
     CHECK(valueOf(force[0], "Fp_z") == doctest::Approx(0.0));
+}
+
+// Temperature is a first-class report field: surface integral and area
+// average over the right patch (area 1) of a uniform T=2 snapshot.
+TEST_CASE("cfd.reports.temperature_field_integral") {
+    const auto& catalog = cfd::reportFieldCatalog();
+    CHECK(std::find_if(catalog.begin(), catalog.end(),
+                       [](const cfd::ReportFieldInfo& f) { return f.name == "Temperature"; })
+          != catalog.end());
+
+    const auto mesh = box2D();
+    cfd::SolutionSnapshot state = makeState(mesh.nCells(), 2, {0, 0, 0}, 0.0);
+    state.energy.valid = true;
+    state.energy.temperature.assign(mesh.nCells(), 2.0);
+    cfd::CaseSettings settings;
+
+    cfd::ReportSpec avgSpec = spec(cfd::ReportType::AreaAverage, {"right"});
+    avgSpec.field = "Temperature";
+    const auto avg = cfd::evaluateReports(mesh, state, settings, {avgSpec});
+    REQUIRE(avg.size() == 1);
+    CHECK(valueOf(avg[0], "average") == doctest::Approx(2.0));
+
+    cfd::ReportSpec intSpec = spec(cfd::ReportType::SurfaceIntegral, {"right"});
+    intSpec.field = "Temperature";
+    const auto integral = cfd::evaluateReports(mesh, state, settings, {intSpec});
+    REQUIRE(integral.size() == 1);
+    CHECK(valueOf(integral[0], "integral") == doctest::Approx(2.0)); // T * A(=1)
+}
+
+TEST_CASE("cfd.reports.unknown_field_is_nan") {
+    const auto mesh = box2D();
+    const auto state = makeState(mesh.nCells(), 2, {0, 0, 0}, 1.0);
+    cfd::CaseSettings settings;
+    cfd::ReportSpec bogus = spec(cfd::ReportType::Sum, {"right"});
+    bogus.field = "bogus";
+    const auto out = cfd::evaluateReports(mesh, state, settings, {bogus});
+    REQUIRE(out.size() == 1);
+    CHECK(std::isnan(valueOf(out[0], "sum")));
+}
+
+TEST_CASE("cfd.reports.temperature_absent_is_nan") {
+    const auto mesh = box2D();
+    const auto state = makeState(mesh.nCells(), 2, {0, 0, 0}, 1.0);
+    cfd::CaseSettings settings;
+    cfd::ReportSpec tempSpec = spec(cfd::ReportType::Sum, {"right"});
+    tempSpec.field = "Temperature";
+    const auto out = cfd::evaluateReports(mesh, state, settings, {tempSpec});
+    REQUIRE(out.size() == 1);
+    CHECK(std::isnan(valueOf(out[0], "sum"))); // no energy state in snapshot
+}
+
+TEST_CASE("cfd.reports.velocity_fields_2d_semantics") {
+    const auto mesh = box2D();
+    const auto state = makeState(mesh.nCells(), 2, {3.0, 4.0, 0.0}, 0.0);
+    cfd::CaseSettings settings;
+    auto averageOf = [&](const char* field) {
+        cfd::ReportSpec s = spec(cfd::ReportType::Average, {"right"});
+        s.field = field;
+        const auto out = cfd::evaluateReports(mesh, state, settings, {s});
+        REQUIRE(out.size() == 1);
+        return valueOf(out[0], "average");
+    };
+    CHECK(averageOf("velocity [X]") == doctest::Approx(3.0));
+    CHECK(averageOf("velocity [Z]") == doctest::Approx(0.0)); // missing component reads 0
+    CHECK(averageOf("velocity [Magnitude]") == doctest::Approx(5.0));
 }

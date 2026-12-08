@@ -567,6 +567,16 @@ double BoundaryConditions<Dim>::maxPrescribedSpeed(double fallback) const {
     return std::sqrt(maxS);
 }
 
+template <std::size_t Dim>
+void BoundaryConditions<Dim>::setTemperatureOnFaces(const std::vector<std::size_t>& faceIndices,
+                                                    double temperature) {
+    for (std::size_t f : faceIndices) {
+        if (f >= mesh_.nFaces()) continue;
+        faceVelBCs_[f].temperature = temperature;
+    }
+    dirty_ = true;
+}
+
 template class BoundaryConditions<2>;
 template class BoundaryConditions<3>;
 

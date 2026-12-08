@@ -12,6 +12,7 @@
 #include "fvm/TransientDriver.h"
 #include "fvm/Momentum.h"
 #include "fvm/SSTModel.h"
+#include "fvm/EnergyModel.h"
 #include "fvm/Gradient.h"
 #include "fvm/PressureCorrection.h"
 #include "fvm/LinearSolverDispatcher.h"
@@ -97,6 +98,7 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         NonFiniteContinuity,   // the continuity residual became NaN/Inf
         DivergingContinuity,   // the continuity residual grew for too long
         NonFiniteTurbulence,   // the k/omega transport produced NaN/Inf
+        NonFiniteEnergy,       // the temperature transport produced NaN/Inf
         MomentumSolveFailed,   // a momentum linear solve broke down
         PressureSolveFailed    // a pressure linear solve broke down
     };
@@ -116,6 +118,11 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
     SSTModel<Dim>* turbulence();
     const SSTModel<Dim>* turbulence() const;
 
+    // Passive energy equation (optional; created by enableEnergy).
+    void enableEnergy(double alphaThermal, const Field<Dim>& initialTemperature);
+    EnergyModel<Dim>* energy();
+    const EnergyModel<Dim>* energy() const;
+
     std::array<double, Dim> finalMomentumResiduals() const {
         std::array<double, Dim> r{};
         r[0] = lastMomResidU_;
@@ -129,12 +136,15 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
     const std::array<double, Dim>& momResidRef() const { return momResidRef_; }
     double kResidRef() const { return kResidRef_; }
     double omegaResidRef() const { return omegaResidRef_; }
+    double energyResidRef() const { return energyResidRef_; }
     std::size_t contRefSamples() const { return contResidRefSamples_; }
     std::size_t momRefSamples() const { return momResidRefSamples_; }
     std::size_t turbRefSamples() const { return turbResidRefSamples_; }
+    std::size_t energyRefSamples() const { return energyResidRefSamples_; }
     double lastContResidScaled() const { return lastContResid_; }
     double lastKResidScaled() const { return lastKResid_; }
     double lastOmegaResidScaled() const { return lastOmegaResid_; }
+    double lastEnergyResidScaled() const { return lastEnergyResid_; }
 
     std::size_t momentumAmgSolves() const { return linearSolverDispatcher_.amgSolves(); }
     std::size_t momentumAmgStandaloneSolves() const {
@@ -163,6 +173,8 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         std::vector<double> k;
         std::vector<double> omega;
         std::vector<double> nut;
+        bool hasTemperature = false;
+        std::vector<double> temperature;
         bool hasTransient = false;
         double time = 0.0;
         double dt = 0.0;
@@ -173,16 +185,18 @@ std::size_t pressureRefCell = SIZE_MAX; // CaseSettings: 0
         bool hasTurbulenceHistory = false;
         std::vector<double> kNM1;
         std::vector<double> omegaNM1;
+        bool hasTemperatureHistory = false;
+        std::vector<double> temperatureNM1;
         // Residual normalization state (see SolutionSnapshot). When refs are
         // absent, last* scaled values seed them on the first updateResiduals_.
         bool hasResidRefs = false;
         double contResidRef = 0.0;
         std::array<double, 3> momResidRef{0.0, 0.0, 0.0};
-        double kResidRef = 0.0, omegaResidRef = 0.0;
-        std::size_t contRefSamples = 0, momRefSamples = 0, turbRefSamples = 0;
+        double kResidRef = 0.0, omegaResidRef = 0.0, energyResidRef = 0.0;
+        std::size_t contRefSamples = 0, momRefSamples = 0, turbRefSamples = 0, energyRefSamples = 0;
         bool hasLastResid = false;
         double lastCont = 0.0, lastMomU = 0.0, lastMomV = 0.0, lastMomW = 0.0;
-        double lastK = 0.0, lastOmega = 0.0;
+        double lastK = 0.0, lastOmega = 0.0, lastEnergy = 0.0;
     };
     void setRestartState(RestartState state) { restartState_ = std::move(state); }
     bool hasRestartState() const { return restartState_.has_value(); }
@@ -282,6 +296,7 @@ private:
     VectorField<Dim> velocityOld_;
     Field<Dim> nutOld_;
     std::unique_ptr<SSTModel<Dim>> turbulence_;
+    std::unique_ptr<EnergyModel<Dim>> energy_;
 
     // --- residual bookkeeping shared by both drivers ---
     double lastContResid_ = 0.0;
@@ -302,12 +317,15 @@ private:
     double omegaResidRef_ = 0.0;
     double lastOmegaResid_ = 0.0;
     std::size_t turbResidRefSamples_ = 0;
+    double energyResidRef_ = 0.0;
+    double lastEnergyResid_ = 0.0;
+    std::size_t energyResidRefSamples_ = 0;
     // One-shot seeding targets (scaled residuals to reproduce) consumed by
     // the first updateResiduals_() after a restart without carried refs.
     bool hasPendingResidScale_ = false;
     double pendingCont_ = 0.0;
     std::array<double, Dim> pendingMom_{};
-    double pendingK_ = 0.0, pendingOmega_ = 0.0;
+    double pendingK_ = 0.0, pendingOmega_ = 0.0, pendingEnergy_ = 0.0;
     double lastMomChange_ = 0.0;
     double lastMomChangeU_ = 0.0;
     double lastMomChangeV_ = 0.0;

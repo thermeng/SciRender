@@ -20,6 +20,7 @@ struct InitConditions {
     double pressure = 0.0;
     double k = 1e-3;
     double omega = 1.0;
+    double temperature = 300.0;
 };
 
 // Dimension-free view of a solver's termination status.
@@ -111,10 +112,14 @@ public:
     virtual std::array<double, 3> finalMomentumResiduals() const = 0;
     virtual double finalKResidual() const = 0;
     virtual double finalOmegaResidual() const = 0;
+    // Raw algebraic temperature residual (mirrors finalKResidual semantics);
+    // 0 when energy is disabled.
+    virtual double finalEnergyResidual() const = 0;
     // Largest y+ over wall-adjacent cells (low-Re SST: should be O(1)).
     // Zero when turbulence is disabled or no solver exists.
     virtual double maxYPlus() const = 0;
     virtual bool hasTurbulence() const = 0;
+    virtual bool hasEnergy() const = 0;
 
     // Live state (solver fields if one exists, otherwise the installed state).
     // Safe to call at a pause boundary or after the run finished; it must not

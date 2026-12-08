@@ -69,6 +69,10 @@ public:
                                               bool suppressBackflow,
                                               double backflowU, double backflowV, double backflowW,
                                               double backflowK, double backflowOmega);
+    // Passive-energy Dirichlet temperature on the given faces (orthogonal to
+    // the velocity BC recorded for the same faces).
+    void setTemperatureOnFaces(const std::vector<std::size_t>& faceIndices,
+                               double temperature);
 
     bool isDirty() const noexcept { return dirty_; }
     const BCDiscretization& discretization() const;

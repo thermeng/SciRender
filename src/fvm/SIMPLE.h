@@ -49,6 +49,8 @@ public:
                                               bool suppressBackflow, double u, double v, double w,
                                               double k, double omega);
 
+    void setTemperatureOnFaces(const std::vector<std::size_t>& faceIndices, double temperature);
+
     void enableTurbulence(double kInf = 1e-3, double omegaInf = 1.0,
                           double alphaK = 0.8, double alphaOmega = 0.8,
                           bool wallFunction = false);
@@ -67,6 +69,8 @@ public:
     const VectorField<Dim>& velocityNM1() const { return this->transientDriver_->velocityNM1(); }
     const Field<Dim>& kNM1() const { return this->transientDriver_->kNM1(); }
     const Field<Dim>& omegaNM1() const { return this->transientDriver_->omegaNM1(); }
+    const Field<Dim>& temperatureN() const { return this->transientDriver_->temperatureN(); }
+    const Field<Dim>& temperatureNM1() const { return this->transientDriver_->temperatureNM1(); }
 };
 
 extern template class SIMPLE<2>;

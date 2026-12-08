@@ -90,9 +90,10 @@ QDoubleSpinBox* coefficientSpin(double value, QWidget* parent) {
 CfdBoundaryConditionsDialog::CfdBoundaryConditionsDialog(std::vector<cfd::PatchBC> patchBCs,
                                                           std::vector<std::size_t> faceCounts,
                                                           bool turbulenceEnabled,
+                                                          bool energyEnabled,
                                                           QWidget* parent)
     : QDialog(parent), m_bcs(std::move(patchBCs)), m_faceCounts(std::move(faceCounts)),
-      m_turbulenceEnabled(turbulenceEnabled) {
+      m_turbulenceEnabled(turbulenceEnabled), m_energyEnabled(energyEnabled) {
     setWindowTitle("Boundary Conditions");
 
     buildTable();
@@ -153,9 +154,15 @@ CfdBoundaryConditionsDialog::CfdBoundaryConditionsDialog(std::vector<cfd::PatchB
         updateConditionVisibility();
     });
 
+    connect(m_thermalSpecified, &QCheckBox::toggled, this, [this](bool) {
+        if (m_syncing) return;
+        commitCurrent();
+        updateConditionVisibility();
+    });
+
     for (QDoubleSpinBox* spin : {m_u, m_v, m_w, m_normalVelocity, m_pressure, m_backflowU,
                                  m_backflowV, m_backflowW, m_backflowK, m_backflowOmega,
-                                 m_intensity, m_viscosityRatio}) {
+                                 m_intensity, m_viscosityRatio, m_temperature}) {
         connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
                 [this](double) { if (!m_syncing) commitCurrent(); });
     }
@@ -365,6 +372,25 @@ void CfdBoundaryConditionsDialog::buildDetail(QWidget* detail) {
     pressureLay->addWidget(m_backflowBox);
     lay->addWidget(m_pressureSection);
 
+    // ── Temperature (passive energy) ──
+    m_thermalSection = new QWidget(detail);
+    auto* thermalLay = new QVBoxLayout(m_thermalSection);
+    thermalLay->setContentsMargins(0, 0, 0, 0);
+    thermalLay->setSpacing(4);
+    thermalLay->addWidget(uikit::header("Temperature", m_thermalSection));
+    m_thermalSpecified = new QCheckBox("Prescribed temperature", m_thermalSection);
+    m_temperature = coefficientSpin(300.0, m_thermalSection);
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
+        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        form->addRow(m_thermalSpecified);
+        form->addRow(uikit::note("Temperature", m_thermalSection), m_temperature);
+        thermalLay->addLayout(form);
+    }
+    lay->addWidget(m_thermalSection);
+
     // ── Explanation for conditions with no parameters ──
     m_hint = uikit::note(QString(), detail);
     lay->addWidget(m_hint);
@@ -403,6 +429,8 @@ void CfdBoundaryConditionsDialog::loadCurrent() {
     m_backflowOmega->setValue(bc.backflowOmega);
     if (m_intensity) m_intensity->setValue(bc.turbulenceIntensity * 100.0);
     if (m_viscosityRatio) m_viscosityRatio->setValue(bc.turbulentViscosityRatio);
+    if (m_thermalSpecified) m_thermalSpecified->setChecked(bc.temperature.has_value());
+    if (m_temperature) m_temperature->setValue(bc.temperature.value_or(300.0));
     m_syncing = false;
 
     updateConditionVisibility();
@@ -428,6 +456,10 @@ void CfdBoundaryConditionsDialog::commitCurrent() {
     bc.backflowOmega = m_backflowOmega->value();
     if (m_intensity) bc.turbulenceIntensity = m_intensity->value() / 100.0;
     if (m_viscosityRatio) bc.turbulentViscosityRatio = m_viscosityRatio->value();
+    if (m_thermalSpecified && m_thermalSpecified->isChecked())
+        bc.temperature = m_temperature->value();
+    else
+        bc.temperature.reset();
 }
 
 void CfdBoundaryConditionsDialog::refreshConditionCell(int row) {
@@ -454,6 +486,14 @@ void CfdBoundaryConditionsDialog::updateConditionVisibility() {
     if (m_turbulenceBox) m_turbulenceBox->setVisible(m_turbulenceEnabled && hasVelocity && type == cfd::BCType::VelocityInlet);
     if (m_backflowK) m_backflowK->setEnabled(m_turbulenceEnabled);
     if (m_backflowOmega) m_backflowOmega->setEnabled(m_turbulenceEnabled);
+
+    if (m_thermalSection) m_thermalSection->setVisible(m_energyEnabled);
+    if (m_thermalSpecified) {
+        const bool inert = (type == cfd::BCType::Symmetry || type == cfd::BCType::Outlet ||
+                            type == cfd::BCType::PressureOutlet);
+        m_thermalSpecified->setEnabled(!inert);
+        m_temperature->setEnabled(!inert && m_thermalSpecified->isChecked());
+    }
 
     const QString hint = QString::fromUtf8(hintForType(type));
     m_hint->setText(hint);

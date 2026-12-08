@@ -173,6 +173,16 @@ std::shared_ptr<const RenderMesh> buildResultMesh(
         }
     }
 
+    // ── Temperature ─────────────────────────────────────────────────────────
+    if (settings.energy && state.energy.matches(static_cast<std::size_t>(nCells))) {
+        std::vector<float> temp(static_cast<std::size_t>(nCells));
+        for (int c = 0; c < nCells; ++c) {
+            const auto uc = static_cast<std::size_t>(c);
+            temp[uc] = static_cast<float>(state.energy.temperature[uc]);
+        }
+        writeScalarAttrs(std::string("Temperature"), temp);
+    }
+
     // ── Scalar metadata ─────────────────────────────────────────────────────
     // Legacy global range = union of cell + point extents (wide enough for
     // both the cell-center and the extrapolated per-vertex coloring paths).
@@ -187,6 +197,9 @@ std::shared_ptr<const RenderMesh> buildResultMesh(
         rm.availableScalarNames.push_back("k");
         rm.availableScalarNames.push_back("omega");
         rm.availableScalarNames.push_back("nut");
+    }
+    if (settings.energy && state.energy.matches(static_cast<std::size_t>(nCells))) {
+        rm.availableScalarNames.push_back("Temperature");
     }
 
     mesh_utils::finalizeGeometrySignatures(rm);

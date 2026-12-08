@@ -9,7 +9,7 @@
 
 namespace sidebar {
 
-CfdInitializeDialog::CfdInitializeDialog(int dim, bool turbulence, QWidget* parent)
+CfdInitializeDialog::CfdInitializeDialog(int dim, bool turbulence, bool energy, QWidget* parent)
     : QDialog(parent), m_dim(dim) {
     setWindowTitle("Initialize Solution");
 
@@ -57,6 +57,14 @@ CfdInitializeDialog::CfdInitializeDialog(int dim, bool turbulence, QWidget* pare
         addField("Specific Dissipation Rate (Omega)", m_omega);
     }
 
+    if (energy) {
+        m_temperature = uikit::numeric(new QDoubleSpinBox(this));
+        m_temperature->setRange(-1e6, 1e6);
+        m_temperature->setDecimals(4);
+        m_temperature->setValue(300.0);
+        addField("Temperature", m_temperature);
+    }
+
     auto* buttons = uikit::buttons(this, false);
     lay->addWidget(buttons);
 
@@ -71,6 +79,7 @@ cfd::InitConditions CfdInitializeDialog::conditions() const {
     ic.pressure = m_pressure->value();
     ic.k = m_k ? m_k->value() : 0.0;
     ic.omega = m_omega ? m_omega->value() : 0.0;
+    if (m_temperature) ic.temperature = m_temperature->value();
     return ic;
 }
 

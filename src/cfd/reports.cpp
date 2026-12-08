@@ -44,30 +44,64 @@ std::vector<PatchFace> resolvePatchFaces(const fvm::Mesh<Dim>& mesh,
     return out;
 }
 
-template<std::size_t Dim>
-double faceScalar(ReportField field, const fvm::Mesh<Dim>&, const SolutionSnapshot& s,
-                  std::size_t cell) {
-    auto comp = [&](std::size_t d) {
-        return d < s.velocity.size() && cell < s.velocity[d].size() ? s.velocity[d][cell] : 0.0;
-    };
-    switch (field) {
-    case ReportField::Pressure: return cell < s.pressure.size() ? s.pressure[cell] : kNaN;
-    case ReportField::VelocityX: return comp(0);
-    case ReportField::VelocityY: return comp(1);
-    case ReportField::VelocityZ: return comp(2);
-    case ReportField::VelocityMagnitude: {
-        double sum = 0.0;
-        for (std::size_t d = 0; d < s.velocity.size(); ++d) sum += comp(d) * comp(d);
-        return std::sqrt(sum);
+// Per-call field provider over the snapshot: name -> cell values.
+// Missing velocity components read 0.0 (historical comp() semantics);
+// every other missing/unknown field reads NaN.
+struct FieldProvider {
+    std::vector<double> magnitude;
+    const std::vector<double>* pressure = nullptr;
+    const std::vector<double>* velocity[3] = {nullptr, nullptr, nullptr};
+    const std::vector<double>* k = nullptr;
+    const std::vector<double>* omega = nullptr;
+    const std::vector<double>* nut = nullptr;
+    const std::vector<double>* temperature = nullptr;
+    bool hasMagnitude = false;
+
+    double at(const std::string& name, std::size_t cell) const {
+        if (name == "pressure") return pressure ? (*pressure)[cell] : kNaN;
+        if (name == "velocity [X]") return velocity[0] ? (*velocity[0])[cell] : 0.0;
+        if (name == "velocity [Y]") return velocity[1] ? (*velocity[1])[cell] : 0.0;
+        if (name == "velocity [Z]") return velocity[2] ? (*velocity[2])[cell] : 0.0;
+        if (name == "velocity [Magnitude]") return hasMagnitude ? magnitude[cell] : 0.0;
+        if (name == "k") return k ? (*k)[cell] : kNaN;
+        if (name == "omega") return omega ? (*omega)[cell] : kNaN;
+        if (name == "nut") return nut ? (*nut)[cell] : kNaN;
+        if (name == "Temperature") return temperature ? (*temperature)[cell] : kNaN;
+        return kNaN;
     }
-    case ReportField::K:
-        return s.turbulence.matches(s.cells) ? s.turbulence.k[cell] : kNaN;
-    case ReportField::Omega:
-        return s.turbulence.matches(s.cells) ? s.turbulence.omega[cell] : kNaN;
-    case ReportField::Nut:
-        return s.turbulence.matches(s.cells) ? s.turbulence.nut[cell] : kNaN;
+};
+
+inline FieldProvider buildFieldProvider(const SolutionSnapshot& s) {
+    FieldProvider p;
+    const std::size_t n = s.cells;
+    if (s.pressure.size() == n) p.pressure = &s.pressure;
+    bool anyVelocity = false;
+    for (std::size_t d = 0; d < 3 && d < s.velocity.size(); ++d) {
+        if (s.velocity[d].size() == n) {
+            p.velocity[d] = &s.velocity[d];
+            anyVelocity = true;
+        }
     }
-    return kNaN;
+    if (anyVelocity) {
+        p.hasMagnitude = true;
+        p.magnitude.assign(n, 0.0);
+        for (std::size_t i = 0; i < n; ++i) {
+            double sum = 0.0;
+            for (std::size_t d = 0; d < 3; ++d)
+                if (p.velocity[d]) {
+                    const double v = (*p.velocity[d])[i];
+                    sum += v * v;
+                }
+            p.magnitude[i] = std::sqrt(sum);
+        }
+    }
+    if (s.turbulence.matches(n)) {
+        p.k = &s.turbulence.k;
+        p.omega = &s.turbulence.omega;
+        p.nut = &s.turbulence.nut;
+    }
+    if (s.energy.matches(n)) p.temperature = &s.energy.temperature;
+    return p;
 }
 
 template<std::size_t Dim>
@@ -97,7 +131,8 @@ glm::dvec3 cellVelocity(const SolutionSnapshot& s, std::size_t cell) {
 template<std::size_t Dim>
 ReportSample evaluateOne(const fvm::Mesh<Dim>& mesh, const SolutionSnapshot& state,
                          const CaseSettings& settings, const std::vector<PatchBC>& patchBCs,
-                         const ReportSpec& spec, int iteration, double time) {
+                         const ReportSpec& spec, const FieldProvider& fields,
+                         int iteration, double time) {
     ReportSample sample;
     sample.specName = spec.name.empty() ? reportTypeName(spec.type) : spec.name;
     sample.iteration = iteration;
@@ -132,7 +167,7 @@ ReportSample evaluateOne(const fvm::Mesh<Dim>& mesh, const SolutionSnapshot& sta
                            Dim > 2 ? mesh.faceCenter(f)[2] : 0.0);
 
         area += a;
-        const double val = faceScalar(spec.field, mesh, state, owner);
+        const double val = fields.at(spec.field, owner);
         scalarIntegral += val * a;
         scalarSum += val;
         scalarMin = std::min(scalarMin, val);
@@ -249,18 +284,21 @@ const char* reportTypeName(ReportType t) {
     return "Report";
 }
 
-const char* reportFieldName(ReportField f) {
-    switch (f) {
-    case ReportField::Pressure: return "pressure";
-    case ReportField::VelocityX: return "Ux";
-    case ReportField::VelocityY: return "Uy";
-    case ReportField::VelocityZ: return "Uz";
-    case ReportField::VelocityMagnitude: return "|U|";
-    case ReportField::K: return "k";
-    case ReportField::Omega: return "omega";
-    case ReportField::Nut: return "nut";
-    }
-    return "field";
+const std::vector<ReportFieldInfo>& reportFieldCatalog() {
+    // Names match the Scalar page exactly: published scalars by their
+    // attribute name, velocity via its derived [X]/[Y]/[Z]/[Magnitude] forms.
+    static const std::vector<ReportFieldInfo> kCatalog{
+        {"pressure", "pressure"},
+        {"velocity [X]", "velocity [X]"},
+        {"velocity [Y]", "velocity [Y]"},
+        {"velocity [Z]", "velocity [Z]"},
+        {"velocity [Magnitude]", "velocity [Magnitude]"},
+        {"k", "k"},
+        {"omega", "omega"},
+        {"nut", "nut"},
+        {"Temperature", "Temperature"},
+    };
+    return kCatalog;
 }
 
 glm::dvec3 patchWallVelocity(const std::vector<PatchBC>& bcs, const std::string& patch) {
@@ -282,8 +320,9 @@ std::vector<ReportSample> evaluateReports(const fvm::Mesh<Dim>& mesh,
     std::vector<ReportSample> out;
     if (specs.empty() || !state.hasFields() || state.cells != mesh.nCells()) return out;
     out.reserve(specs.size());
+    const FieldProvider fields = buildFieldProvider(state);
     for (const auto& spec : specs)
-        out.push_back(evaluateOne(mesh, state, settings, patchBCs, spec, iteration, time));
+        out.push_back(evaluateOne(mesh, state, settings, patchBCs, spec, fields, iteration, time));
     return out;
 }
 

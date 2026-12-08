@@ -88,6 +88,8 @@ void TransientDriver<Dim>::saveTransientCheckpoint_(int step, double time) {
     tb.kNM1 = solver_.turbulence_ ? &kNM1_ : nullptr;
     tb.omegaN = solver_.turbulence_ ? &omegaN_ : nullptr;
     tb.omegaNM1 = solver_.turbulence_ ? &omegaNM1_ : nullptr;
+    tb.temperatureN = solver_.energy_ ? &temperatureN_ : nullptr;
+    tb.temperatureNM1 = solver_.energy_ ? &temperatureNM1_ : nullptr;
     tb.pvdEntries = pvdEntries_;
     solver_.saveCheckpoint_(static_cast<std::size_t>(step), &tb);
 }
@@ -135,14 +137,26 @@ double TransientDriver<Dim>::computeAdaptiveDt_() const {
     double dtCFL = s.config_.transient.cfl * charDx / velRef;
     dtCFL = std::max(s.config_.transient.minDt, std::min(dtCFL, s.config_.transient.maxDt));
 
-    // Large nut can destabilize k/omega even at small flow CFL.
+    double maxNut = 0.0;
     if (s.turbulence_) {
-        double maxNut = 0.0;
         const auto& nut = s.turbulence_->nut();
         for (std::size_t i = 0; i < n; ++i) maxNut = std::max(maxNut, nut[i]);
+    }
+    // Large nut can destabilize k/omega even at small flow CFL.
+    if (s.turbulence_) {
         const double nuEff = s.nu_ + std::max(maxNut, 0.0);
         if (nuEff > 1e-30) {
             const double dtDiff = s.config_.transient.cfl * charDx * charDx / (2.0 * nuEff);
+            dtCFL = std::min(dtCFL, dtDiff);
+            dtCFL = std::max(s.config_.transient.minDt,
+                             std::min(dtCFL, s.config_.transient.maxDt));
+        }
+    }
+    // Same diffusion cap for temperature: alpha_eff = alpha + nut/Pr_t.
+    if (s.energy_) {
+        const double alphaEff = s.energy_->alphaThermal() + std::max(maxNut, 0.0) / s.energy_->prt();
+        if (alphaEff > 1e-30) {
+            const double dtDiff = s.config_.transient.cfl * charDx * charDx / (2.0 * alphaEff);
             dtCFL = std::min(dtCFL, dtDiff);
             dtCFL = std::max(s.config_.transient.minDt,
                              std::min(dtCFL, s.config_.transient.maxDt));
@@ -175,12 +189,15 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
         tb.kNM1 = s.turbulence_ ? &kNM1_ : nullptr;
         tb.omegaN = s.turbulence_ ? &omegaN_ : nullptr;
         tb.omegaNM1 = s.turbulence_ ? &omegaNM1_ : nullptr;
+        tb.temperatureN = s.energy_ ? &temperatureN_ : nullptr;
+        tb.temperatureNM1 = s.energy_ ? &temperatureNM1_ : nullptr;
         if (Checkpoint::load(s.config_.checkpoint.restartFrom, s.mesh_,
                              s.startIteration_, s.lastContResid_, s.lastMomResid_,
                              velocity, pressure,
                              s.turbulence_ ? &s.turbulence_->k() : nullptr,
                              s.turbulence_ ? &s.turbulence_->omega() : nullptr,
                              s.turbulence_ ? &s.turbulence_->nut() : nullptr,
+                             s.energy_ ? &s.energy_->temperature() : nullptr,
                              &tb)) {
             haveHistory = true;
             time_ = tb.time;
@@ -189,6 +206,7 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
             dtPrev_ = tb.dtPrev;
             pvdEntries_ = std::move(tb.pvdEntries);
             if (s.turbulence_) s.turbulence_->clampFields();
+            if (s.energy_) s.energy_->clampFields();
             std::cout << "  [transient restart] resuming at t=" << time_
                       << " step=" << s.timeStep_ << " dt=" << dt_
                       << " dtPrev=" << dtPrev_ << "\n";
@@ -207,6 +225,10 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
             omegaN_ = s.turbulence_->omega();
             if (kNM1_.size() == 0) kNM1_ = kN_;
             if (omegaNM1_.size() == 0) omegaNM1_ = omegaN_;
+        }
+        if (s.energy_) {
+            temperatureN_ = s.energy_->temperature();
+            if (temperatureNM1_.size() == 0) temperatureNM1_ = temperatureN_;
         }
     }
 
@@ -243,6 +265,19 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
         omegaN_ = Field<Dim>(s.mesh_, 0.0);
         kNM1_ = Field<Dim>(s.mesh_, 0.0);
         omegaNM1_ = Field<Dim>(s.mesh_, 0.0);
+    }
+    if (s.energy_) {
+        // On restart temperatureN_/NM1_ were restored from the checkpoint;
+        // seed by size so a checkpoint written without energy history
+        // (empty fields) cannot feed out-of-bounds reads to the first step.
+        if (!haveHistory || temperatureN_.size() != s.mesh_.nCells() ||
+            temperatureNM1_.size() != s.mesh_.nCells()) {
+            temperatureN_ = s.energy_->temperature();
+            temperatureNM1_ = temperatureN_;
+        }
+    } else {
+        temperatureN_ = Field<Dim>(s.mesh_, 0.0);
+        temperatureNM1_ = Field<Dim>(s.mesh_, 0.0);
     }
     int nSteps = 1;
     if (s.config_.stoppingPolicy.transientPolicy.tEnd > 0 && dt_ > 0) {
@@ -303,6 +338,15 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
                                                    kN_, omegaN_, kPrevPrev, oPrevPrev);
             s.relaxNut_(dummyNut);
         }
+        if (s.energy_ && s.config_.transient.enabled && dt_ > 0) {
+            TimeScheme ts = s.config_.transient.timeScheme;
+            if (s.timeStep_ == 1 && ts == TimeScheme::BDF2) ts = TimeScheme::Euler;
+            const Field<Dim>* tPrevPrev =
+                (s.timeStep_ > 1 && dtPrev_ > 0.0) ? &temperatureNM1_ : nullptr;
+            s.energy_->solveIterationTransient(velocity, s.config_.convectionScheme, dt_, dtPrev_, ts,
+                                               temperatureN_, tPrevPrev,
+                                               s.turbulence_ ? &s.turbulence_->nut() : nullptr);
+        }
         // Roll history forward even on cancel: counters already advanced past this step.
         velocityNM1_ = velocityN_;
         s.hasVelocityHistory_ = true;
@@ -313,6 +357,10 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
             omegaNM1_ = omegaN_;
             kN_ = s.turbulence_->k();
             omegaN_ = s.turbulence_->omega();
+        }
+        if (s.energy_) {
+            temperatureNM1_ = temperatureN_;
+            temperatureN_ = s.energy_->temperature();
         }
         solver_.printIterationRow_(true, step, time_, dt_);
         if (s.config_.iterationCallback) {

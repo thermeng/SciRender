@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <cstddef>
 
@@ -47,6 +48,8 @@ struct FaceVelocityBC {
     double backflowW = 0.0;
     double backflowK = 0.0;
     double backflowOmega = 0.0;
+    // Passive-energy Dirichlet temperature (nullopt = adiabatic).
+    std::optional<double> temperature;
 };
 
 } // namespace fvm

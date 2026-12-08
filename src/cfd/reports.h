@@ -5,7 +5,8 @@
 // Pure CPU: mesh + solution snapshot + case settings in, named values out.
 // The UI, a future CLI and the tests share this module; add a new report by
 // extending ReportType and its value block in evaluateReports, not by
-// touching callers.
+// touching callers. Scalar reports resolve spec.field through the snapshot
+// field registry (reportFieldCatalog).
 
 #include "cfd/cfd_types.h"
 #include "cfd/solution_state.h"
@@ -35,12 +36,17 @@ enum class ReportType {
     VolumeFlow         // integral of U.n over the patches (m^3/s)
 };
 
-enum class ReportField {
-    Pressure, VelocityX, VelocityY, VelocityZ, VelocityMagnitude, K, Omega, Nut
+// Scalar fields reports can consume, resolved against the solution
+// snapshot. `name` is the canonical key stored in ReportSpec; `label` is
+// the display text (identical to name in v1). Adding a solver field to
+// reports = one catalog row + snapshot storage.
+struct ReportFieldInfo {
+    std::string name;
+    std::string label;
 };
 
 const char* reportTypeName(ReportType t);
-const char* reportFieldName(ReportField f);
+const std::vector<ReportFieldInfo>& reportFieldCatalog();
 
 // Reference values follow the usual CFD force-coefficient convention:
 //   C = F / (0.5 * rhoRef * uRef^2 * aRef),   Cm = M / (... * lRef)
@@ -49,7 +55,7 @@ struct ReportSpec {
     std::string name;
     ReportType type = ReportType::Force;
     std::vector<std::string> patches; // empty = every boundary face
-    ReportField field = ReportField::Pressure;
+    std::string field = "pressure";   // reportFieldCatalog() name; unknown reads NaN
     double rhoRef = 1.0;
     double uRef = 1.0;
     double aRef = 0.0;

@@ -78,8 +78,9 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     connect(m_ctrl, &CfdController::residualsUpdated, this, [this](int iter, double time, int dim, double cont,
                                                                    double momU, double momV, double momW,
                                                                    double k, double omega, double maxYPlus,
-                                                                   bool hasTurb) {
-        emit residualSeriesUpdated(iter, time, dim, cont, momU, momV, momW, k, omega, maxYPlus, hasTurb);
+                                                                   bool hasTurb, double energy, bool hasEnergy) {
+        emit residualSeriesUpdated(iter, time, dim, cont, momU, momV, momW, k, omega, maxYPlus, hasTurb,
+                                   energy, hasEnergy);
         if (hasTurb && maxYPlus > 50.0) {
             log(QString("WARNING: max y+ = %1 — wall-adjacent cells are inside the log layer.\n"
                         "Refine the mesh near walls or enable wall functions for reliable turbulence results.")
@@ -130,6 +131,9 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     // Rhie-Chow is always on for collocated grids (no UI toggle).
     m_laminarRadio = cfdUi.laminarRadio;
     m_turbulenceRadio = cfdUi.turbulenceRadio;
+    m_energyCheck = cfdUi.energyCheck;
+    m_cp = cfdUi.cpSpin;
+    m_conductivity = cfdUi.conductivitySpin;
 
     m_alphaK = cfdUi.alphaKSpin;
     m_alphaW = cfdUi.alphaWSpin;
@@ -149,6 +153,9 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     syncTurbulence();
     connect(m_turbulenceRadio, &QRadioButton::toggled, this, [this, syncTurbulence](bool) {
         syncTurbulence();
+        emit settingsChanged();
+    });
+    connect(m_energyCheck, &QCheckBox::toggled, this, [this](bool) {
         emit settingsChanged();
     });
     // Turbulence freestream values are now edited in the Initialize dialog.
@@ -184,6 +191,14 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     updateNuDisplay();
     // ── Solver defaults ──────────────────────────────────────────────────────
     m_alphaU->setRange(0.01, 1.0); m_alphaU->setDecimals(2); m_alphaU->setValue(0.7);
+    auto* thermalVal = new QDoubleValidator(0.0, 1e12, 10, m_cp);
+    thermalVal->setNotation(QDoubleValidator::StandardNotation);
+    m_cp->setValidator(thermalVal);
+    m_cp->setText("1005");
+    auto* condVal = new QDoubleValidator(0.0, 1e12, 10, m_conductivity);
+    condVal->setNotation(QDoubleValidator::StandardNotation);
+    m_conductivity->setValidator(condVal);
+    m_conductivity->setText("0.026");
     m_alphaP->setRange(0.01, 1.0); m_alphaP->setDecimals(2); m_alphaP->setValue(0.3);
     m_scheme->addItems({"Upwind", "Central", "Second-Order Upwind"});
     m_scheme->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -431,9 +446,20 @@ void CfdCasePage::onMaterialSelected(const QString& name) {
         m_mu->setText(QString::number(mat->mu, 'g', 10));
         m_rho->setReadOnly(true);
         m_mu->setReadOnly(true);
+        if (m_cp) {
+            if (mat->cp > 0.0) m_cp->setText(QString::number(mat->cp, 'g', 10));
+            m_cp->setReadOnly(mat->cp > 0.0);
+        }
+        if (m_conductivity) {
+            if (mat->conductivity > 0.0)
+                m_conductivity->setText(QString::number(mat->conductivity, 'g', 10));
+            m_conductivity->setReadOnly(mat->conductivity > 0.0);
+        }
     } else {
         m_rho->setReadOnly(false);
         m_mu->setReadOnly(false);
+        if (m_cp) m_cp->setReadOnly(false);
+        if (m_conductivity) m_conductivity->setReadOnly(false);
     }
     bool isUser = false;
     for (const auto& u : m_materialLib.userMaterials()) {
@@ -461,14 +487,21 @@ void CfdCasePage::onSaveMaterial() {
     m.name = name.toStdString();
     m.rho = rho;
     m.mu = mu;
+    // cp/conductivity live in the Material section: saving a material
+    // stamps whatever they currently show (visible, editable fields).
+    bool okCp = false, okK = false;
+    const double cpVal = m_cp->text().toDouble(&okCp);
+    const double kVal = m_conductivity->text().toDouble(&okK);
+    m.cp = okCp ? cpVal : 0.0;
+    m.conductivity = okK ? kVal : 0.0;
     if (!m_materialLib.saveUserMaterial(m)) {
         log(QString("Cannot save material '%1' (reserved name or invalid properties).").arg(name));
         return;
     }
     refreshMaterialCombo(name);
     onMaterialSelected(name);
-    log(QString("Material '%1' saved (rho = %2 kg/m³, mu = %3 Pa·s).")
-            .arg(name).arg(rho).arg(mu));
+    log(QString("Material '%1' saved (rho = %2 kg/m³, mu = %3 Pa·s, cp = %4 J/kgK, k = %5 W/mK).")
+            .arg(name).arg(rho).arg(mu).arg(m.cp).arg(m.conductivity));
 }
 
 void CfdCasePage::onDeleteMaterial() {
@@ -525,6 +558,16 @@ void CfdCasePage::applySettings(const cfd::CaseSettings& s) {
     // Rhie-Chow is always on (no toggle).
     m_turbulenceRadio->setChecked(s.turbulence);
     m_laminarRadio->setChecked(!s.turbulence);
+    if (m_energyCheck) m_energyCheck->setChecked(s.energy);
+    if (m_cp) {
+        m_cp->setText(QString::number(mat && mat->cp > 0.0 ? mat->cp : s.cp, 'g', 10));
+        m_cp->setReadOnly(mat && mat->cp > 0.0);
+    }
+    if (m_conductivity) {
+        m_conductivity->setText(QString::number(
+            mat && mat->conductivity > 0.0 ? mat->conductivity : s.conductivity, 'g', 10));
+        m_conductivity->setReadOnly(mat && mat->conductivity > 0.0);
+    }
 
     m_advancedDlg->setSettings(s);
 
@@ -590,6 +633,10 @@ void CfdCasePage::collectSettings() {
         s.materialName = mat->name;
         s.rho = mat->rho;
         s.nu = mat->nu();
+        // Thermal properties apply only when the material defines them;
+        // unset (0) keeps the case's current cp/conductivity.
+        if (mat->cp > 0.0) s.cp = mat->cp;
+        if (mat->conductivity > 0.0) s.conductivity = mat->conductivity;
     } else {
         bool okRho, okMu;
         const double rho = m_rho->text().toDouble(&okRho);
@@ -622,6 +669,16 @@ void CfdCasePage::collectSettings() {
         s.alphaOmega = m_ctrl->settings().alphaOmega;
         s.wallTreatment = m_ctrl->settings().resolvedWallTreatment();
         s.wallFunction = (s.wallTreatment == 2);
+    }
+    s.energy = m_energyCheck && m_energyCheck->isChecked();
+    // cp/conductivity are material properties: always collected (the
+    // material branch above already mapped set values onto the spins).
+    {
+        bool okCp = false, okK = false;
+        const double cpVal = m_cp->text().toDouble(&okCp);
+        const double kVal = m_conductivity->text().toDouble(&okK);
+        if (okCp && cpVal > 0.0) s.cp = cpVal;
+        if (okK && kVal >= 0.0) s.conductivity = kVal;
     }
 
     // Advanced dialog owns these fields.
@@ -657,7 +714,8 @@ void CfdCasePage::onEditBCs() {
     faceCounts.reserve(res.patches.size());
     for (const auto& patch : res.patches) faceCounts.push_back(patch.faceCount);
 
-    CfdBoundaryConditionsDialog dlg(m_patchBCs, faceCounts, m_turbulenceRadio->isChecked(), this);
+    CfdBoundaryConditionsDialog dlg(m_patchBCs, faceCounts, m_turbulenceRadio->isChecked(),
+                                    m_energyCheck && m_energyCheck->isChecked(), this);
     if (dlg.exec() != QDialog::Accepted) return;
 
     m_patchBCs = dlg.patchBCs();
@@ -761,7 +819,7 @@ void CfdCasePage::onStoppingCriteria() {
     const bool turbulence = m_ctrl->settings().turbulence;
     const bool transient = m_ctrl->settings().transient.enabled;
     if (!m_stoppingDlg->edit(m_ctrl->settings().stopping, dim3, turbulence,
-                             transient)) {
+                             transient, m_ctrl->settings().energy)) {
         return; // Cancel: nothing changes.
     }
     auto result = m_stoppingDlg->result();
@@ -792,7 +850,8 @@ void CfdCasePage::onInitialize() {
     collectSettings();
     // (residuals are cleared only after the user confirms initialization)
 
-    CfdInitializeDialog dlg(dim, m_ctrl->settings().turbulence, this);
+    CfdInitializeDialog dlg(dim, m_ctrl->settings().turbulence,
+                            m_ctrl->settings().energy, this);
     if (dlg.exec() != QDialog::Accepted) return;
 
     emit residualsCleared();

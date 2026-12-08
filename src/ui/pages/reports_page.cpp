@@ -28,11 +28,7 @@ const cfd::ReportType kTypes[] = {
     cfd::ReportType::Average, cfd::ReportType::Sum, cfd::ReportType::MinMax,
     cfd::ReportType::MassFlow, cfd::ReportType::VolumeFlow,
 };
-const cfd::ReportField kFields[] = {
-    cfd::ReportField::Pressure, cfd::ReportField::VelocityX, cfd::ReportField::VelocityY,
-    cfd::ReportField::VelocityZ, cfd::ReportField::VelocityMagnitude,
-    cfd::ReportField::K, cfd::ReportField::Omega, cfd::ReportField::Nut,
-};
+
 
 // Reports that integrate a scalar field need the field selector.
 bool usesField(cfd::ReportType t) {
@@ -81,8 +77,6 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
     lay->addWidget(m_typeCombo);
 
     m_fieldCombo = new QComboBox;
-    for (cfd::ReportField f : kFields)
-        m_fieldCombo->addItem(QString::fromUtf8(cfd::reportFieldName(f)), static_cast<int>(f));
     lay->addWidget(m_fieldCombo);
 
     // Reference values (force coefficients only).
@@ -246,7 +240,28 @@ void ReportsPage::refreshPatches() {
     updateControlGating();
 }
 
+// Field list mirrors the Scalar page: turbulence fields only with SST on,
+// Temperature only with energy on (same gates as result publishing).
+void ReportsPage::refreshFieldCombo() {
+    if (!m_fieldCombo) return;
+    const bool turbulence = m_ctrl && m_ctrl->settings().turbulence;
+    const bool energy = m_ctrl && m_ctrl->settings().energy;
+    const QString current = m_fieldCombo->currentData().toString();
+    m_fieldCombo->clear();
+    for (const auto& info : cfd::reportFieldCatalog()) {
+        const bool turbField = info.name == "k" || info.name == "omega" || info.name == "nut";
+        const bool energyField = info.name == "Temperature";
+        if (turbField && !turbulence) continue;
+        if (energyField && !energy) continue;
+        m_fieldCombo->addItem(QString::fromStdString(info.label),
+                              QString::fromStdString(info.name));
+    }
+    const int idx = current.isEmpty() ? -1 : m_fieldCombo->findData(current);
+    m_fieldCombo->setCurrentIndex(idx >= 0 ? idx : 0);
+}
+
 void ReportsPage::updateControlGating() {
+    refreshFieldCombo();
     const bool hasPatches = m_patchList && !m_patchList->selectedItems().isEmpty();
     const auto type = static_cast<cfd::ReportType>(m_typeCombo->currentData().toInt());
     if (m_fieldCombo) m_fieldCombo->setEnabled(usesField(type));
@@ -261,11 +276,11 @@ void ReportsPage::addReport() {
     const auto patches = selectedPatches();
     if (patches.empty()) return;
     const auto type = static_cast<cfd::ReportType>(m_typeCombo->currentData().toInt());
-    const auto field = static_cast<cfd::ReportField>(m_fieldCombo->currentData().toInt());
+    const QString field = m_fieldCombo->currentData().toString();
 
     cfd::ReportSpec spec;
     spec.type = type;
-    spec.field = field;
+    spec.field = field.toStdString();
     spec.patches = patches;
     spec.rhoRef = m_rhoSpin->value();
     spec.uRef = m_uRefSpin->value();

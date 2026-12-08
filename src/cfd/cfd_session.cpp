@@ -123,6 +123,11 @@ public:
             model.initialize(settings.nu * settings.rho, settings.rho);
             cfd::field_utils::fillTurbulence<Dim>(model, state.turbulence, state.cells);
         }
+        if (settings.energy) {
+            m_initialTemperature = ic.temperature;
+            state.energy.valid = true;
+            state.energy.temperature.assign(state.cells, ic.temperature);
+        }
         m_state = state;
         return state;
     }
@@ -138,6 +143,18 @@ public:
         if (restart.dim != 0 && restart.dim != static_cast<int>(Dim)) {
             error = "The saved solution does not match the mesh dimension.";
             return false;
+        }
+        if (settings.energy) {
+            if (!(settings.cp > 0.0) || !std::isfinite(settings.cp)) {
+                error = "Energy equation needs cp > 0 (got " +
+                        std::to_string(settings.cp) + ").";
+                return false;
+            }
+            if (!(settings.conductivity >= 0.0) || !std::isfinite(settings.conductivity)) {
+                error = "Energy equation needs conductivity >= 0 (got " +
+                        std::to_string(settings.conductivity) + ").";
+                return false;
+            }
         }
         if (settings.transient.enabled) {
             if (!(settings.stopping.transient.tEnd > 0.0)) {
@@ -212,9 +229,10 @@ public:
         // (every time step) and steady (every iteration) runs; the controller
         // decides how often to actually refresh the visualization from them.
         auto turbSlot = std::make_shared<std::atomic<const fvm::SSTModel<Dim>*>>(nullptr);
+        auto energySlot = std::make_shared<std::atomic<const fvm::EnergyModel<Dim>*>>(nullptr);
         if (hooks.frame) {
             const std::size_t n = m_mesh->nCells();
-            sc.renderCallback = [n, turbSlot, hooks](
+            sc.renderCallback = [n, turbSlot, energySlot, hooks](
                 int step, double time, const Velocity& velocity, const Scalar& pressure) {
                 SolutionSnapshot state;
                 state.dim = static_cast<int>(Dim);
@@ -224,6 +242,11 @@ public:
 
                 if (const auto* turb = turbSlot->load(std::memory_order_acquire)) {
                     cfd::field_utils::fillTurbulence<Dim>(*turb, state.turbulence, state.cells);
+                }
+                if (const auto* energyModel = energySlot->load(std::memory_order_acquire)) {
+                    state.energy.valid = true;
+                    cfd::field_utils::copyFromField<Dim>(energyModel->temperature(),
+                                                         state.energy.temperature);
                 }
                 state.transientValid = true;
                 state.time = time;
@@ -245,12 +268,21 @@ public:
                                  settings.alphaK, settings.alphaOmega,
                                  settings.wallFunction);
         }
+        if (settings.energy) {
+            const double alphaThermal = settings.conductivity / (settings.rho * settings.cp);
+            Scalar initialTemperature(*m_mesh, m_initialTemperature);
+            if (restart.energy.matches(m_mesh->nCells())) {
+                cfd::field_utils::copyToField<Dim>(restart.energy.temperature, initialTemperature);
+            }
+            solver->enableEnergy(alphaThermal, initialTemperature);
+        }
         solver->bindVelocity(*m_velocity);
         solver->bindPressure(*m_pressure);
 
         configureBoundaryConditions(*solver, bcs);
 
         *turbSlot = solver->turbulence();
+        *energySlot = solver->energy();
         m_solver = std::move(solver);
         m_solverMesh = m_mesh;
         m_transientRun = settings.transient.enabled;
@@ -353,6 +385,12 @@ public:
             return t ? t->finalOmegaResid() : 0.0;
         });
     }
+    double finalEnergyResidual() const override {
+        return withSolver([](const Solver& s) {
+            const auto* e = s.energy();
+            return e ? e->finalResid() : 0.0;
+        });
+    }
     double maxYPlus() const override {
         return withSolver([](const Solver& s) {
             const auto* t = s.turbulence();
@@ -362,6 +400,9 @@ public:
     bool hasTurbulence() const override {
         return withSolver([](const Solver& s) { return s.turbulence() != nullptr; });
     }
+    bool hasEnergy() const override {
+        return withSolver([](const Solver& s) { return s.energy() != nullptr; });
+    }
 
     SolutionSnapshot capture() const override {
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -369,6 +410,11 @@ public:
             SolutionSnapshot state = snapshotFields();
             if (const auto* turb = m_solver->turbulence()) {
                 cfd::field_utils::fillTurbulence<Dim>(*turb, state.turbulence, state.cells);
+            }
+            if (const auto* energyModel = m_solver->energy()) {
+                state.energy.valid = true;
+                cfd::field_utils::copyFromField<Dim>(energyModel->temperature(),
+                                                     state.energy.temperature);
             }
             // Residual normalization state + last scaled values, so a
             // continued run keeps the same scaling after restore.
@@ -380,9 +426,11 @@ public:
                     state.momResidRef[d] = mref[d];
                 state.kResidRef = m_solver->kResidRef();
                 state.omegaResidRef = m_solver->omegaResidRef();
+                state.energyResidRef = m_solver->energyResidRef();
                 state.contRefSamples = m_solver->contRefSamples();
                 state.momRefSamples = m_solver->momRefSamples();
                 state.turbRefSamples = m_solver->turbRefSamples();
+                state.energyRefSamples = m_solver->energyRefSamples();
             }
             state.hasLastResid = true;
             state.lastCont = m_solver->lastContResidScaled();
@@ -394,6 +442,7 @@ public:
             }
             state.lastK = m_solver->lastKResidScaled();
             state.lastOmega = m_solver->lastOmegaResidScaled();
+            state.lastEnergy = m_solver->lastEnergyResidScaled();
             if (m_transientRun) {
                 state.transientValid = m_solver->hasTransientState();
                 state.time = m_solver->currentTime();
@@ -424,6 +473,13 @@ public:
                             state.turbulence.hasHistory = true;
                             state.turbulence.kNM1.assign(kn.values().begin(), kn.values().end());
                             state.turbulence.omegaNM1.assign(on.values().begin(), on.values().end());
+                        }
+                    }
+                    if (m_solver->energy()) {
+                        const auto& tnm1 = m_solver->temperatureNM1();
+                        if (tnm1.size() == m_mesh->nCells()) {
+                            state.energy.hasHistory = true;
+                            state.energy.temperatureNM1.assign(tnm1.values().begin(), tnm1.values().end());
                         }
                     }
                 }
@@ -471,8 +527,17 @@ public:
             nutPtr = &nutField;
         }
 
+        Scalar temperatureField;
+        const Scalar* temperaturePtr = nullptr;
+        if (state.energy.matches(m_mesh->nCells())) {
+            temperatureField = Scalar(*m_mesh, 0.0);
+            cfd::field_utils::copyToField<Dim>(state.energy.temperature, temperatureField);
+            temperaturePtr = &temperatureField;
+        }
+
         fvm::VTKXMLWriter<Dim>::writeWithVelocity(path, *m_mesh, pressure, velocityPtrs,
-                                                  "pressure", kPtr, omegaPtr, nutPtr);
+                                                  "pressure", kPtr, omegaPtr, nutPtr,
+                                                  temperaturePtr);
     }
 
     void exportTurbulence(const std::string& path,
@@ -570,6 +635,10 @@ private:
                 solver.setVelocityBCOnFacesWithSlip(faces, typeStr, pbc.u, pbc.v,
                                                    pbc.w, slip, pbc.pressure);
             }
+            if (pbc.temperature.has_value() && pbc.type != BCType::Symmetry &&
+                pbc.type != BCType::Outlet && pbc.type != BCType::PressureOutlet) {
+                solver.setTemperatureOnFaces(faces, *pbc.temperature);
+            }
         }
     }
 
@@ -577,7 +646,7 @@ private:
                            const CaseSettings& settings, std::size_t expectedCells,
                            int steadyIteration = 0, double steadyCont = 0.0,
                            double steadyMom = 0.0) {
-        if (!(restart.hasFields() || restart.hasTurbulence() ||
+        if (!(restart.hasFields() || restart.hasTurbulence() || restart.hasEnergy() ||
               (settings.transient.enabled && restart.transientValid) ||
               restart.hasResidRefs || restart.hasLastResid ||
               steadyIteration > 0)) return;
@@ -605,6 +674,10 @@ private:
             rs.omega = restart.turbulence.omega;
             rs.nut = restart.turbulence.nut;
         }
+        if (restart.energy.matches(expectedCells)) {
+            rs.hasTemperature = true;
+            rs.temperature = restart.energy.temperature;
+        }
         if (settings.transient.enabled && restart.transientValid) {
             rs.hasTransient = true;
             rs.time = restart.time;
@@ -621,6 +694,10 @@ private:
                 rs.kNM1 = restart.turbulence.kNM1;
                 rs.omegaNM1 = restart.turbulence.omegaNM1;
             }
+            if (restart.hasEnergyHistory()) {
+                rs.hasTemperatureHistory = true;
+                rs.temperatureNM1 = restart.energy.temperatureNM1;
+            }
         }
         if (restart.hasResidRefs) {
             rs.hasResidRefs = true;
@@ -628,9 +705,11 @@ private:
             rs.momResidRef = restart.momResidRef;
             rs.kResidRef = restart.kResidRef;
             rs.omegaResidRef = restart.omegaResidRef;
+            rs.energyResidRef = restart.energyResidRef;
             rs.contRefSamples = restart.contRefSamples;
             rs.momRefSamples = restart.momRefSamples;
             rs.turbRefSamples = restart.turbRefSamples;
+            rs.energyRefSamples = restart.energyRefSamples;
         }
         if (restart.hasLastResid) {
             rs.hasLastResid = true;
@@ -640,6 +719,7 @@ private:
             rs.lastMomW = restart.lastMomW;
             rs.lastK = restart.lastK;
             rs.lastOmega = restart.lastOmega;
+            rs.lastEnergy = restart.lastEnergy;
         }
         solver.setRestartState(std::move(rs));
     }
@@ -675,6 +755,9 @@ private:
     // Freestream turbulence set by initialize(); defaults match the solver's.
     double m_freestreamK = 1e-3;
     double m_freestreamOmega = 1.0;
+    // Initial temperature set by initialize(); uniform-seed fallback for
+    // startRun when the restart snapshot carries no energy state.
+    double m_initialTemperature = 300.0;
 
     SolutionSnapshot m_state;
     mutable std::mutex m_mutex;

@@ -37,6 +37,8 @@ struct TransientBlock {
     Field<Dim>* kNM1 = nullptr;
     Field<Dim>* omegaN = nullptr;
     Field<Dim>* omegaNM1 = nullptr;
+    Field<Dim>* temperatureN = nullptr;
+    Field<Dim>* temperatureNM1 = nullptr;
 
     std::vector<std::string> pvdEntries;
 };
@@ -84,6 +86,7 @@ public:
                      const Field<Dim>* k = nullptr,
                      const Field<Dim>* omega = nullptr,
                      const Field<Dim>* nut = nullptr,
+                     const Field<Dim>* temperature = nullptr,
                      const TransientBlock<Dim>* transient = nullptr) {
         rotate(config);
 
@@ -97,6 +100,9 @@ public:
         const bool transientTurbulence = hasTransient &&
             transient->kN && transient->kNM1 &&
             transient->omegaN && transient->omegaNM1;
+        const bool hasEnergy = (temperature != nullptr);
+        const bool transientEnergy = hasTransient &&
+            transient->temperatureN && transient->temperatureNM1;
 
         std::ostringstream metadata;
         metadata << "{";
@@ -110,11 +116,15 @@ public:
         metadata << "\"has_transient\":" << (hasTransient ? "true" : "false") << ",";
         metadata << "\"transient_turbulence_enabled\":"
                  << (transientTurbulence ? "true" : "false") << ",";
+        metadata << "\"energy_enabled\":" << (hasEnergy ? "true" : "false") << ",";
+        metadata << "\"transient_energy_enabled\":"
+                 << (transientEnergy ? "true" : "false") << ",";
         metadata << "\"fields\":[\"u\"";
         if constexpr (Dim >= 2) metadata << ",\"v\"";
         if constexpr (Dim >= 3) metadata << ",\"w\"";
         metadata << ",\"p\"";
         if (hasTurbulence) metadata << ",\"k\",\"omega\",\"nut\"";
+        if (hasEnergy) metadata << ",\"T\"";
         metadata << "]";
         metadata << "}";
 
@@ -135,6 +145,9 @@ public:
             writeFieldData(out, *omega);
             writeFieldData(out, *nut);
         }
+        if (hasEnergy) {
+            writeFieldData(out, *temperature);
+        }
 
         if (hasTransient) {
             out.write(reinterpret_cast<const char*>(&transient->time), sizeof(double));
@@ -148,6 +161,10 @@ public:
                 writeFieldData(out, *transient->kNM1);
                 writeFieldData(out, *transient->omegaN);
                 writeFieldData(out, *transient->omegaNM1);
+            }
+            if (transientEnergy) {
+                writeFieldData(out, *transient->temperatureN);
+                writeFieldData(out, *transient->temperatureNM1);
             }
             writeU32(out, transient->pvdEntries.size());
             for (const auto& e : transient->pvdEntries) {
@@ -169,6 +186,7 @@ public:
                      Field<Dim>* k = nullptr,
                      Field<Dim>* omega = nullptr,
                      Field<Dim>* nut = nullptr,
+                     Field<Dim>* temperature = nullptr,
                      TransientBlock<Dim>* transient = nullptr) {
         std::ifstream in(filename, std::ios::binary);
         if (!in.is_open()) return false;
@@ -215,6 +233,7 @@ public:
             if (name == "k") dst = k;
             else if (name == "omega") dst = omega;
             else if (name == "nut") dst = nut;
+            else if (name == "T") dst = temperature;
             else return true; // u/v/w/p are consumed above
             if (dst != nullptr && dst->size() == nCells)
                 return readFieldData(in, *dst, nCells);
@@ -265,6 +284,22 @@ public:
                 if (!consumeTB(transient->kNM1))     return false;
                 if (!consumeTB(transient->omegaN))   return false;
                 if (!consumeTB(transient->omegaNM1)) return false;
+            }
+            const bool fileTransientEnergy = j.value(
+                "transient_energy_enabled",
+                j.value("energy_enabled", false));
+            if (fileTransientEnergy) {
+                auto consumeTB = [&](Field<Dim>* dst) -> bool {
+                    return dst ? readFieldData(in, *dst, nCells)
+                               : skipFieldData(in, nCells);
+                };
+                if (transient) {
+                    if (!consumeTB(transient->temperatureN))   return false;
+                    if (!consumeTB(transient->temperatureNM1)) return false;
+                } else {
+                    if (!skipFieldData(in, nCells)) return false;
+                    if (!skipFieldData(in, nCells)) return false;
+                }
             }
 
             transient->pvdEntries.clear();
