@@ -34,7 +34,7 @@ PostProcPage::PostProcPage(RenderSettings* settings, QWidget* parent)
         m_statusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         m_statusLbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         m_statusLbl->setMinimumHeight(88);
-        m_statusLbl->setStyleSheet("QLabel { padding: 8px; background: #f6f8fa; border: 1px solid #e1e4e8; border-radius: 6px; font-family: monospace; font-size: 9pt; color: #24292e; }");
+        m_statusLbl->setStyleSheet("QLabel { padding: 8px; background: palette(base); border: 1px solid palette(mid); border-radius: 6px; font-family: monospace; font-size: 9pt; color: palette(text); }");
     }
     m_velCombo->addItems(s->getAvailableVectors());
     m_velCombo->setCurrentText(s->getPostVelocitySource());

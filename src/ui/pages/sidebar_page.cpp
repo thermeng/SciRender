@@ -1,5 +1,6 @@
 #include "sidebar_page.h"
 
+#include <QFormLayout>
 #include <QScrollArea>
 #include <QVBoxLayout>
 
@@ -21,7 +22,13 @@ SidebarPage::SidebarPage(RenderSettings* settings, QWidget* parent)
 SidebarPage::~SidebarPage() = default;
 
 void SidebarPage::setContent(QWidget* content, bool styled) {
-    if (styled) sb::applyPanelStyling(content);
+    Q_UNUSED(styled) // normalization/styling are always applied; see header
+    if (content) {
+        sb::fixLayoutOverflow(content);
+        for (QFormLayout* form : content->findChildren<QFormLayout*>())
+            sb::configureResponsiveForm(form);
+        sb::applyPanelStyling(content);
+    }
     scroll->setWidget(content);
 }
 

@@ -6,6 +6,7 @@
 #include <QSurfaceFormat>
 #include <cstdlib>
 #include <iostream>
+#include <string>
 
 #include "app/cli_options.h"
 #include "app/cli_runner.h"
@@ -70,6 +71,13 @@ int main(int argc, char *argv[]) {
     }
 
     if (std::getenv("SCIRENDER_DEBUG")) qDebug() << "[LAUNCH DIAGNOSTIC 3/4] Ready.";
+
+    const char* layoutTestEnv = std::getenv("SCIRENDER_UI_LAYOUT_TEST");
+    if (layoutTestEnv && std::string(layoutTestEnv) == "1") {
+        MainWindow window;
+        const int violations = window.runSidebarLayoutSweep();
+        return violations == 0 ? 0 : 1;
+    }
 
     MainWindow window;
     window.show();

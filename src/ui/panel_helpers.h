@@ -7,23 +7,32 @@
 #include <cmath>
 #include <functional>
 #include <QColor>
+#include <QStringList>
 #include <QColorDialog>
 #include <QPushButton>
 
 #include "ui/uikit.h"
 
 class QLabel;
+class QLineEdit;
+class QCheckBox;
+class QComboBox;
+class QDoubleSpinBox;
+class QFormLayout;
+class QSpinBox;
 class QVBoxLayout;
 class QWidget;
 class QSlider;
 class QPushButton;
 class QColorDialog;
+class RangeEditor;
 class RenderSettings;
 
 namespace sb {
 
 // Layout constants shared by every sidebar page.
-inline constexpr int kSidebarWidth = 240;
+inline constexpr int kSidebarWidth = 300;
+inline constexpr int kInspectorMinWidth = 240; // expanded inspector content minimum
 inline constexpr int kNavWidthApprox = 140;
 inline constexpr int kLabelWidth = uikit::kLabelWidth;
 inline constexpr int kControlHeight = 24;
@@ -64,12 +73,75 @@ void applyPanelStyling(QWidget* root);
 QPushButton* createSwatchButton(const QString& text, const QColor& color,
                                 std::function<void()> onClicked);
 
+// Responsive inspector form policy: long rows wrap (label above field when
+// narrow), non-fixed fields grow. Idempotent; safe to call per row.
+void configureResponsiveForm(QFormLayout* lay);
+
 // Row helpers for code-built pages.
+void addCtlRow(QFormLayout* lay, const QString& labelObjName, const QString& text,
+               QWidget* ctl);
+// Section overload: hosts one responsive form row in a wrapper widget.
+// ctlStretch is retained for source compatibility and ignored (form growth
+// policy now owns field sizing).
 void addCtlRow(QVBoxLayout* lay, const QString& labelObjName, const QString& text,
                QWidget* ctl, int ctlStretch = 0);
 void addSliderRow(RenderSettings* settings, QVBoxLayout* lay, const QString& labelObjName,
                   const QString& text, double value, double from, double to, int decimals,
                   void (RenderSettings::*setter)(double));
+
+// Shared inspector component kit (Task 4). Each wrapper creates its control
+// and adds it as a responsive form row; callers keep ownership via Qt
+// parenting and wire their own signals/settings. FullWidth content spans
+// the form and is exempt from width normalization.
+QWidget* setFullWidth(QWidget* w);
+void addFullWidthRow(QFormLayout* lay, QWidget* w);
+QCheckBox* checkRow(QFormLayout* lay, const QString& objectName, const QString& text,
+                    bool checked = false);
+QComboBox* comboRow(QFormLayout* lay, const QString& labelObjName, const QString& text,
+                    const QStringList& items = {});
+QSpinBox* spinRow(QFormLayout* lay, const QString& labelObjName, const QString& text);
+QDoubleSpinBox* doubleSpinRow(QFormLayout* lay, const QString& labelObjName, const QString& text);
+SliderRow sliderRow(QFormLayout* lay, const QString& labelObjName, const QString& text,
+                    double value, double from, double to, int decimals,
+                    std::function<void(double)> onValue = {}, double step = 0.001);
+QPushButton* buttonRow(QFormLayout* lay, const QString& labelObjName, const QString& text,
+                       const QString& buttonText);
+QPushButton* colorRow(QFormLayout* lay, const QString& labelObjName, const QString& text,
+                      const QColor& initial, std::function<void()> onClicked = {});
+RangeEditor* rangeRow(QFormLayout* lay, const QString& labelObjName, const QString& text);
+QLabel* readOnlyRow(QFormLayout* lay, const QString& labelObjName, const QString& text,
+                    const QString& initialText = {});
+
+// Section-aware builder: the only supported way to build code-built
+// inspector sections. Consecutive rows share one QFormLayout (aligned
+// label column); addWidget/addHeader/addStretch break the run. Pages
+// must not create raw layouts or field widgets themselves (enforced by
+// tests/render/sidebar_layout_contract.cmake).
+class InspectorBuilder {
+public:
+    explicit InspectorBuilder(QVBoxLayout* box);
+    explicit InspectorBuilder(QWidget* host); // creates the section QVBoxLayout (margins 0, spacing 4)
+    void addFullWidth(QWidget* w);
+    void addWidget(QWidget* w);
+    void addHeader(const QString& objectName, const QString& text);
+    void addStretch();
+    void addButtonRow(std::initializer_list<QPushButton*> buttons);
+    void newSection() { m_form = nullptr; }
+    QCheckBox* checkRow(const QString& objectName, const QString& text, bool checked = false);
+    QComboBox* comboRow(const QString& labelObjName, const QString& text,
+                        const QStringList& items = {});
+    QSpinBox* spinRow(const QString& labelObjName, const QString& text);
+    QDoubleSpinBox* doubleSpinRow(const QString& labelObjName, const QString& text);
+    SliderRow sliderRow(const QString& labelObjName, const QString& text,
+                        double value, double from, double to, int decimals,
+                        std::function<void(double)> onValue = {}, double step = 0.001);
+    QLineEdit* lineEditRow(const QString& labelObjName, const QString& text,
+                           const QString& tip = {});
+private:
+    QFormLayout* form();
+    QVBoxLayout* m_box = nullptr;
+    QFormLayout* m_form = nullptr;
+};
 
 namespace detail {
 

@@ -85,7 +85,6 @@ private:
     void onMaterialSelected(const QString& name);
     void onSaveMaterial();
     void onDeleteMaterial();
-    void updateNuDisplay();
 
     void setRunning(bool running);
 
@@ -96,7 +95,6 @@ private:
     QLineEdit* m_rho = nullptr;
     QLineEdit* m_mu = nullptr;
     QComboBox* m_materialCombo = nullptr;
-    QLabel* m_nuValue = nullptr;
     QPushButton* m_saveMaterialBtn = nullptr;
     QPushButton* m_deleteMaterialBtn = nullptr;
     cfdUi::MaterialLibrary m_materialLib;
@@ -115,9 +113,6 @@ private:
     QLineEdit* m_cp = nullptr;
     QLineEdit* m_conductivity = nullptr;
 
-    QLabel* m_iterValue = nullptr;
-    QLabel* m_contValue = nullptr;
-    QLabel* m_momValue = nullptr;
 
     QPushButton* m_bcEditBtn = nullptr;
     QPushButton* m_advancedBtn = nullptr;

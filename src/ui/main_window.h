@@ -48,11 +48,40 @@ namespace Ui {
     class MainWindow;
 }
 
+// What dataset contents a sidebar page needs. Always pages are usable with
+// whatever is loaded; every other page is a visualizer that needs specific
+// dataset contents and shows a reason banner when they are absent.
+enum class NavCapability {
+    Always,
+    ScalarData,      // surface coloring by a scalar field
+    VectorData,      // arrow glyphs / surface LIC
+    StreamlineData,  // point vectors only (integration walks the grid)
+    VolumeData,      // 3D grid + scalar field
+    IsosurfaceData,  // 3D grid + scalar field, marching cubes
+    PlotData,        // a mesh with scalar data to histogram
+    SequenceData,    // a loaded .pvd time-series
+};
+
+// One registered sidebar page. `id` is the stable slug used for lookup and
+// navigation; `title` is the nav label. `unavailableReason` is deliberately
+// per-page rather than per-capability (Volume and Plane Section both need a
+// 3D grid, but only one of them is volume rendering).
+struct PageSpec {
+    const char* id;
+    const char* title;
+    NavCapability capability;
+    const char* unavailableReason; // null when always available
+};
+
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
+
+    // Test scaffolding: render every registered sidebar page at responsive
+    // inspector widths and report (not fix) layout contract violations.
+    int runSidebarLayoutSweep();
 
 private slots:
     void openMesh();
@@ -128,7 +157,7 @@ private:
     sidebar::StreamlinesPage* m_streamlinesPage = nullptr;
     int m_activeSection = -1;
     bool m_sidebarExpanded = false;
-    static constexpr int kSidebarWidth = 240;
+    static constexpr int kSidebarWidth = 300; // keep in sync with sb::kSidebarWidth
     static constexpr int kNavWidth = 140;
 
     // Navigation list (replaces icon strip)
@@ -136,6 +165,7 @@ private:
     QVector<int> m_navRowToSection;   // maps list row -> nav section index (-1 for group headers)
     QVector<int> m_navSectionToRow;   // maps nav section index -> list row
     int m_navWidth = 140; // Dynamic width calculated from text content
+    int m_lastExpandedSidebarWidth = m_navWidth + kSidebarWidth; // total dock width when expanded
 
     // Availability badges: a nav section whose backing data is missing gets a
     // warning glyph shown on the right edge of its nav label. `m_sectionBanners` holds the
@@ -144,8 +174,12 @@ private:
     QString sectionUnavailableReason(int section) const;
     void addSectionPage(int section, QWidget* page);
     // Lazy section construction: factories run on first navigation instead
-    // of building all 15 pages (and their widget trees) at launch.
+    // of building all pages (and their widget trees) at launch.
     void registerSectionFactory(int section, std::function<sidebar::SidebarPage*()> factory);
+    void registerPageById(const QString& id, std::function<sidebar::SidebarPage*()> factory);
+    int registerPage(PageSpec spec, std::function<sidebar::SidebarPage*()> factory);
+    int findSectionById(const QString& id) const;
+    void setSidebarSectionById(const QString& id);
     void ensureSectionPage(int section);
     sidebar::CfdCasePage* ensureCfdPage();
     // Toolbar "Update: ..." control: label follows the controller's result
@@ -162,6 +196,7 @@ private:
     QVector<QLabel*> m_sectionBanners;                  // indexed by section
     std::vector<std::function<sidebar::SidebarPage*()>> m_sectionFactories;
     std::vector<char> m_sectionBuilt;
+    std::vector<PageSpec> m_pageSpecs;                  // indexed by section, registration order
 
     // Panel header
     QWidget* m_panelHeader = nullptr;

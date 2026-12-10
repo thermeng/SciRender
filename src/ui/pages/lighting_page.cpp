@@ -1,6 +1,7 @@
 #include "lighting_page.h"
 
 #include <QCheckBox>
+#include <QFormLayout>
 #include <QLabel>
 #include <QLayout>
 #include <QSlider>
@@ -110,23 +111,24 @@ LightingPage::LightingPage(RenderSettings* settings, QWidget* parent)
     m_dirTabs.resize(4);
     for (int i = 0; i < 4; ++i) {
         auto* tab = new QWidget;
-        auto* tabLayout = new QVBoxLayout(tab);
-        tabLayout->setContentsMargins(4, 4, 4, 4);
+        sb::InspectorBuilder tabBuilder(tab);
+        if (QLayout* tabLayout = tab->layout())
+            tabLayout->setContentsMargins(4, 4, 4, 4);
         {
-            auto row = sb::createLightSlider("Azimuth", (s->*azGetters[i])(), -180, 180, 1, 0,
-                [s, i, azSetters](double v) { (s->*azSetters[i])(v); });
+            auto row = tabBuilder.sliderRow("azimuthLabel", tr("Azimuth"),
+                (s->*azGetters[i])(), -180, 180, 0,
+                [s, i, azSetters](double v) { (s->*azSetters[i])(v); }, 1.0);
             m_dirTabs[i].azimuthSlider = row.slider;
             m_dirTabs[i].azimuthValue = row.valueLabel;
-            tabLayout->addWidget(row.slider->parentWidget());
         }
         {
-            auto row = sb::createLightSlider("Elevation", (s->*elGetters[i])(), -90, 90, 1, 0,
-                [s, i, elSetters](double v) { (s->*elSetters[i])(v); });
+            auto row = tabBuilder.sliderRow("elevationLabel", tr("Elevation"),
+                (s->*elGetters[i])(), -90, 90, 0,
+                [s, i, elSetters](double v) { (s->*elSetters[i])(v); }, 1.0);
             m_dirTabs[i].elevationSlider = row.slider;
             m_dirTabs[i].elevationValue = row.valueLabel;
-            tabLayout->addWidget(row.slider->parentWidget());
         }
-        tabLayout->addStretch();
+        tabBuilder.addStretch();
         tabWidget->addTab(tab, QString::fromUtf8(lightNames[i]));
     }
     m_directionTabs = tabWidget;

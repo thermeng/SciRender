@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
  <class>ProbePage</class>
  <widget class="QWidget" name="ProbePage">
@@ -11,120 +11,181 @@
    </rect>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
-   <property name="spacing"><number>4</number></property>
-   <property name="leftMargin"><number>10</number></property>
-   <property name="topMargin"><number>8</number></property>
-   <property name="rightMargin"><number>10</number></property>
-   <property name="bottomMargin"><number>8</number></property>
+   <property name="spacing">
+    <number>4</number>
+   </property>
+   <property name="leftMargin">
+    <number>10</number>
+   </property>
+   <property name="topMargin">
+    <number>8</number>
+   </property>
+   <property name="rightMargin">
+    <number>10</number>
+   </property>
+   <property name="bottomMargin">
+    <number>8</number>
+   </property>
    <item>
     <widget class="QCheckBox" name="enableCb">
-     <property name="text"><string>Show Probe Point</string></property>
+     <property name="text">
+      <string>Show Probe Point</string>
+     </property>
     </widget>
    </item>
    <item>
     <widget class="QWidget" name="optionsGroup" native="true">
      <layout class="QVBoxLayout" name="optionsLayout">
-      <property name="spacing"><number>4</number></property>
-      <property name="leftMargin"><number>0</number></property>
-      <property name="topMargin"><number>0</number></property>
-      <property name="rightMargin"><number>0</number></property>
-      <property name="bottomMargin"><number>0</number></property>
+      <property name="spacing">
+       <number>4</number>
+      </property>
+      <property name="leftMargin">
+       <number>0</number>
+      </property>
+      <property name="topMargin">
+       <number>0</number>
+      </property>
+      <property name="rightMargin">
+       <number>0</number>
+      </property>
+      <property name="bottomMargin">
+       <number>0</number>
+      </property>
       <item>
-       <layout class="QHBoxLayout" name="xRow">
-        <property name="spacing"><number>6</number></property>
-        <item>
+       <layout class="QFormLayout" name="xRow">
+        <property name="spacing">
+         <number>6</number>
+        </property>
+        <item row="0" column="0">
          <widget class="QLabel" name="xLabel">
-          <property name="minimumSize"><size><width>16</width><height>0</height></size></property>
-          <property name="text"><string>X</string></property>
-          <property name="alignment"><set>Qt::AlignLeading|Qt::AlignLeft|Qt::AlignVCenter</set></property>
+          <property name="text">
+           <string>X</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignLeading|Qt::AlignLeft|Qt::AlignVCenter</set>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
          </widget>
         </item>
-        <item>
+        <item row="0" column="1">
          <widget class="QDoubleSpinBox" name="xSpin">
-          <property name="decimals"><number>4</number></property>
-          <property name="minimum"><double>-1000000.000000</double></property>
-          <property name="maximum"><double>1000000.000000</double></property>
+          <property name="decimals">
+           <number>4</number>
+          </property>
+          <property name="minimum">
+           <double>-1000000.000000</double>
+          </property>
+          <property name="maximum">
+           <double>1000000.000000</double>
+          </property>
          </widget>
         </item>
-       </layout>
-      </item>
-      <item>
-       <layout class="QHBoxLayout" name="yRow">
-        <property name="spacing"><number>6</number></property>
-        <item>
+        <item row="1" column="0">
          <widget class="QLabel" name="yLabel">
-          <property name="minimumSize"><size><width>16</width><height>0</height></size></property>
-          <property name="text"><string>Y</string></property>
+          <property name="text">
+           <string>Y</string>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
          </widget>
         </item>
-        <item>
+        <item row="1" column="1">
          <widget class="QDoubleSpinBox" name="ySpin">
-          <property name="decimals"><number>4</number></property>
-          <property name="minimum"><double>-1000000.000000</double></property>
-          <property name="maximum"><double>1000000.000000</double></property>
+          <property name="decimals">
+           <number>4</number>
+          </property>
+          <property name="minimum">
+           <double>-1000000.000000</double>
+          </property>
+          <property name="maximum">
+           <double>1000000.000000</double>
+          </property>
          </widget>
         </item>
-       </layout>
-      </item>
-      <item>
-       <layout class="QHBoxLayout" name="zRow">
-        <property name="spacing"><number>6</number></property>
-        <item>
+        <item row="2" column="0">
          <widget class="QLabel" name="zLabel">
-          <property name="minimumSize"><size><width>16</width><height>0</height></size></property>
-          <property name="text"><string>Z</string></property>
+          <property name="text">
+           <string>Z</string>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
          </widget>
         </item>
-        <item>
+        <item row="2" column="1">
          <widget class="QDoubleSpinBox" name="zSpin">
-          <property name="decimals"><number>4</number></property>
-          <property name="minimum"><double>-1000000.000000</double></property>
-          <property name="maximum"><double>1000000.000000</double></property>
+          <property name="decimals">
+           <number>4</number>
+          </property>
+          <property name="minimum">
+           <double>-1000000.000000</double>
+          </property>
+          <property name="maximum">
+           <double>1000000.000000</double>
+          </property>
          </widget>
         </item>
-       </layout>
-      </item>
-      <item>
-       <layout class="QHBoxLayout" name="formatRow">
-        <property name="spacing"><number>6</number></property>
-        <item>
+        <item row="3" column="0">
          <widget class="QLabel" name="formatLabel">
-          <property name="minimumSize"><size><width>56</width><height>0</height></size></property>
-          <property name="text"><string>Format</string></property>
+          <property name="text">
+           <string>Format</string>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
          </widget>
         </item>
-        <item>
-         <widget class="QComboBox" name="formatCombo"/>
+        <item row="3" column="1">
+         <widget class="QComboBox" name="formatCombo" />
+        </item>
+        <item row="4" column="0">
+         <widget class="QLabel" name="placementLabel">
+          <property name="text">
+           <string>Sample</string>
+          </property>
+          <property name="wordWrap">
+           <bool>true</bool>
+          </property>
+         </widget>
+        </item>
+        <item row="4" column="1">
+         <widget class="QComboBox" name="placementCombo" />
         </item>
        </layout>
       </item>
       <item>
-       <layout class="QHBoxLayout" name="placementRow">
-        <property name="spacing"><number>6</number></property>
-        <item>
-         <widget class="QLabel" name="placementLabel">
-          <property name="minimumSize"><size><width>56</width><height>0</height></size></property>
-          <property name="text"><string>Sample</string></property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QComboBox" name="placementCombo"/>
-        </item>
-       </layout>
+       <widget class="QTableWidget" name="valueTable">
+        <property name="minimumSize">
+         <size>
+          <width>0</width>
+          <height>160</height>
+         </size>
+        </property>
+        <property name="editTriggers">
+         <set>QAbstractItemView::NoEditTriggers</set>
+        </property>
+        <property name="selectionMode">
+         <enum>QAbstractItemView::NoSelection</enum>
+        </property>
+        <property name="showGrid">
+         <bool>true</bool>
+        </property>
+       </widget>
       </item>
-       <item>
-        <widget class="QTableWidget" name="valueTable">
-         <property name="minimumSize"><size><width>0</width><height>160</height></size></property>
-         <property name="editTriggers"><set>QAbstractItemView::NoEditTriggers</set></property>
-         <property name="selectionMode"><enum>QAbstractItemView::NoSelection</enum></property>
-         <property name="showGrid"><bool>true</bool></property>
-        </widget>
-       </item>
       <item>
        <widget class="QLabel" name="hintLabel">
-        <property name="text"><string>* Outside = probe is not inside the mesh volume</string></property>
-        <property name="styleSheet"><string notr="true">color: palette(placeholderText); font-size: 11px;</string></property>
-        <property name="wordWrap"><bool>true</bool></property>
+        <property name="text">
+         <string>* Outside = probe is not inside the mesh volume</string>
+        </property>
+        <property name="styleSheet">
+         <string notr="true">color: palette(placeholderText); font-size: 11px;</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
        </widget>
       </item>
      </layout>
@@ -132,14 +193,19 @@
    </item>
    <item>
     <spacer name="bottomSpacer">
-     <property name="orientation"><enum>Qt::Vertical</enum></property>
+     <property name="orientation">
+      <enum>Qt::Vertical</enum>
+     </property>
      <property name="sizeHint" stdset="0">
-      <size><width>20</width><height>20</height></size>
+      <size>
+       <width>20</width>
+       <height>20</height>
+      </size>
      </property>
     </spacer>
    </item>
   </layout>
  </widget>
- <resources/>
- <connections/>
+ <resources />
+ <connections />
 </ui>

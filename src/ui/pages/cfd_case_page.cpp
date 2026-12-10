@@ -23,6 +23,7 @@
 #include <iostream>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QInputDialog>
 #include <QLabel>
@@ -36,20 +37,6 @@
 namespace sidebar {
 
 namespace {
-
-// Read-only boxes (status, solve monitor) use palette roles so they stay
-// legible in both light and dark themes. palette(base)/palette(text) is the
-// standard text-area pairing; palette(mid) matches the section dividers.
-QString readoutStyle() {
-    return "background: palette(base); color: palette(text);"
-           "border: 1px solid palette(mid); border-radius: 4px;";
-}
-
-// Numeric telemetry uses the shared mono face so digits do not wander as values
-// change width.
-QFont telemetryFont() {
-    return uikit::mono();
-}
 
 // Plain numeric fields need an explicit parse; invalid text falls back to the
 // previous setting instead of poisoning a run.
@@ -68,6 +55,9 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     Ui::CfdCasePage cfdUi;
     cfdUi.setupUi(content);
     sb::fixLayoutOverflow(content);
+    uikit::makeCollapsibleSections(cfdUi.verticalLayout,
+        {"turbulenceHeader", "energyHeader", "timeHeader", "physicsHeader",
+         "solverHeader", "runHeader"});
 
     m_ctrl = new CfdController(this);
     connect(m_ctrl, &CfdController::meshLoaded, this, &CfdCasePage::onMeshLoaded);
@@ -91,9 +81,6 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     connect(m_ctrl, &CfdController::failed, this, &CfdCasePage::onFailed);
 
     // ── Widgets ──────────────────────────────────────────────────────────────
-    m_iterValue = cfdUi.iterValue;
-    m_contValue = cfdUi.contValue;
-    m_momValue = cfdUi.momValue;
 
     m_bcEditBtn = cfdUi.bcEditBtn;
     m_advancedBtn = cfdUi.advancedBtn;
@@ -104,11 +91,15 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_cancelBtn = cfdUi.cancelBtn;
     m_pauseBtn = cfdUi.pauseBtn;
     m_stepBtn = cfdUi.stepBtn;
+    // Shared kit sizing for the run-control row buttons.
+    for (auto* b : {m_runBtn, m_cancelBtn, m_pauseBtn, m_stepBtn}) {
+        b->setFixedHeight(sb::kControlHeight);
+        b->setMinimumWidth(0);
+    }
 
     m_rho = cfdUi.rhoSpin;
     m_mu = cfdUi.muSpin;
     m_materialCombo = cfdUi.materialCombo;
-    m_nuValue = cfdUi.nuValue;
     m_saveMaterialBtn = cfdUi.saveMaterialBtn;
     m_deleteMaterialBtn = cfdUi.deleteMaterialBtn;
     // Constrain density and viscosity to finite positive numbers.
@@ -119,8 +110,6 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     refreshMaterialCombo(QStringLiteral("Custom"));
     connect(m_materialCombo, &QComboBox::currentTextChanged,
             this, &CfdCasePage::onMaterialSelected);
-    connect(m_rho, &QLineEdit::textEdited, this, [this](const QString&) { updateNuDisplay(); });
-    connect(m_mu, &QLineEdit::textEdited, this, [this](const QString&) { updateNuDisplay(); });
     connect(m_saveMaterialBtn, &QPushButton::clicked, this, &CfdCasePage::onSaveMaterial);
     connect(m_deleteMaterialBtn, &QPushButton::clicked, this, &CfdCasePage::onDeleteMaterial);
     m_alphaU = cfdUi.alphaUSpin;
@@ -179,16 +168,21 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
 
     // tEnd and maxOuterCorrectors now live exclusively in the Stopping
     // Criteria dialog (D1); hide their rows here so they are not edited in
-    // two places.
-    cfdUi.tEndRow->setVisible(false);
-    cfdUi.outerCorrectorsRow->setVisible(false);
+    // two places. (Rows merged into shared section forms in Task 5/8;
+    // hide by form row instead of by wrapper widget.)
+    auto hideFormRow = [](QWidget* field) {
+        if (!field || !field->parentWidget()) return;
+        if (auto* form = qobject_cast<QFormLayout*>(field->parentWidget()->layout()))
+            form->setRowVisible(field, false);
+    };
+    hideFormRow(m_tEndSpin);
+    hideFormRow(m_outerCorrectorsSpin);
 
     // ── Physics defaults ─────────────────────────────────────────────────────
     // Custom with the historical generic values; picking Air/Water fills in
     // the reference properties.
     m_rho->setText("1.0");
     m_mu->setText("0.01");
-    updateNuDisplay();
     // ── Solver defaults ──────────────────────────────────────────────────────
     m_alphaU->setRange(0.01, 1.0); m_alphaU->setDecimals(2); m_alphaU->setValue(0.7);
     auto* thermalVal = new QDoubleValidator(0.0, 1e12, 10, m_cp);
@@ -323,18 +317,6 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     // hard-coded index 0. applySettings() is also called from onCaseLoaded()
     // when a saved case overrides these defaults.
     applySettings(m_ctrl->settings());
-    // ── Read-out boxes ───────────────────────────────────────────────────────
-    QWidget* monitor = cfdUi.solveMonitor;
-    monitor->setAttribute(Qt::WA_StyledBackground, true);
-    monitor->setStyleSheet(QString("#solveMonitor { %1 }").arg(readoutStyle()));
-    if (auto* grid = qobject_cast<QGridLayout*>(monitor->layout())) {
-        grid->setColumnStretch(0, 1);
-        grid->setColumnStretch(1, 0);
-    }
-    for (QLabel* value : {m_iterValue, m_contValue, m_momValue}) {
-        value->setFont(telemetryFont());
-    }
-
     // ── Signals ──────────────────────────────────────────────────────────────
     connect(m_bcEditBtn, &QPushButton::clicked, this, &CfdCasePage::onEditBCs);
     connect(m_runBtn, &QPushButton::clicked, this, &CfdCasePage::onRun);
@@ -467,7 +449,6 @@ void CfdCasePage::onMaterialSelected(const QString& name) {
             isUser = true;
     }
     m_deleteMaterialBtn->setEnabled(isUser);
-    updateNuDisplay();
 }
 
 void CfdCasePage::onSaveMaterial() {
@@ -512,16 +493,6 @@ void CfdCasePage::onDeleteMaterial() {
     onMaterialSelected(QStringLiteral("Custom"));
 }
 
-void CfdCasePage::updateNuDisplay() {
-    bool okRho, okMu;
-    const double rho = m_rho->text().toDouble(&okRho);
-    const double mu = m_mu->text().toDouble(&okMu);
-    if (okRho && okMu && rho > 0.0 && mu > 0.0)
-        m_nuValue->setText(QString::number(mu / rho, 'g', 6));
-    else
-        m_nuValue->setText(QStringLiteral("—"));
-}
-
 void CfdCasePage::log(const QString& msg) {
     std::cout << msg.toStdString() << std::endl;
 }
@@ -547,7 +518,6 @@ void CfdCasePage::applySettings(const cfd::CaseSettings& s) {
         m_rho->setReadOnly(false);
         m_mu->setReadOnly(false);
     }
-    updateNuDisplay();
     m_alphaU->setValue(s.alphaU);
     if (m_alphaK) m_alphaK->setValue(s.alphaK);
     if (m_alphaW) m_alphaW->setValue(s.alphaOmega);
@@ -749,11 +719,6 @@ void CfdCasePage::startRunFlow(bool continueFromState, bool stepOnce) {
         return;
     }
     setRunning(true);
-    m_iterValue->setText(QString::number(m_ctrl->currentStep()));
-    if (!continueFromState) {
-        m_contValue->setText("--");
-        m_momValue->setText("--");
-    }
     // Frames are published for both transient (per time step) and steady
     // (per iteration) runs; poll the frame bus so the UI picks up each
     // published visualization frame regardless of solver mode.
@@ -871,9 +836,6 @@ void CfdCasePage::onInitialize() {
     m_canStep = true;
     m_canContinue = false;
     if (m_runBtn) m_runBtn->setText("Run");
-    m_iterValue->setText("0");
-    m_contValue->setText("--");
-    m_momValue->setText("--");
 }
 
 void CfdCasePage::onExport() {
@@ -964,27 +926,12 @@ void CfdCasePage::onCaseLoaded() {
     if (s.transient.enabled) {
         const int step = m_ctrl->currentStep();
         const double t = m_ctrl->currentTime();
-        m_iterValue->setText(QString::number(step));
         if (step > 0 || t > 0.0) {
             log(QString("Loaded step %1, t = %2 s (Solver continues from here, if not initialized)").arg(step).arg(t, 0, 'g', 8));
         } else {
             log("Loaded case (fresh transient start at t = 0).");
         }
     } else {
-        // Steady restore: show where the saved run stopped, from its
-        // restored monitor history (the fresh session itself is at 0).
-        const auto hist = m_ctrl->monitorHistorySnapshot();
-        if (!hist.empty()) {
-            const auto& last = hist.back();
-            m_iterValue->setText(QString::number(last.iteration));
-            m_contValue->setText(QString::number(last.continuity, 'e', 3));
-            m_momValue->setText(QString::number(
-                std::max({last.momU, last.momV, last.momW})));
-        } else {
-            m_iterValue->setText("0");
-            m_contValue->setText("--");
-            m_momValue->setText("--");
-        }
         log(QString("Loaded case: %1").arg(m_meshName));
     }
     emit monitorHistoryRestored();
@@ -992,9 +939,6 @@ void CfdCasePage::onCaseLoaded() {
 }
 
 void CfdCasePage::onProgress(int iteration, double continuity, double momentum) {
-    m_iterValue->setText(QString::number(iteration));
-    m_contValue->setText(QString::number(continuity, 'e', 3));
-    m_momValue->setText(QString::number(momentum, 'e', 3));
     emit residualPoint(iteration, continuity, momentum);
     // Also refresh the pause/step button state on each iteration boundary so the
     // UI stays in sync with the solver's paused/settled state.
@@ -1011,7 +955,6 @@ void CfdCasePage::onTransientFrame(std::shared_ptr<const RenderMesh> mesh, int s
     // Light per-frame publish: keeps the camera and the user's field selection.
     S()->onAnimationFrame(mesh, step, time);
     S()->setMeshUseScalarColor(hadScalarColor);
-    m_iterValue->setText(QString::number(step));
 }
 
 void CfdCasePage::onPauseSettled() {
@@ -1024,7 +967,6 @@ void CfdCasePage::onPauseSettled() {
     const double t = m_ctrl->currentTime();
 
     if (m_ctrl->settings().transient.enabled) {
-        m_iterValue->setText(QString::number(step));
         log(QString("Paused at step %1, t = %2 s").arg(step).arg(t, 0, 'g', 8));
         if (auto slot = m_ctrl->latestFrameSlot()) {
             if (slot->mesh && slot->mesh != m_lastFrame) {
@@ -1039,8 +981,7 @@ void CfdCasePage::onPauseSettled() {
             if (rm) S()->applyLoadedMesh(rm, "cfd_solution", false);
         }
     } else {
-        m_iterValue->setText(QString::number(step));
-        log(QString("Paused at iteration %1").arg(m_iterValue->text()));
+        log(QString("Paused at iteration %1").arg(step));
         auto rm = m_ctrl->resultMesh();
         if (rm) S()->applyLoadedMesh(rm, "cfd_solution", false);
     }
@@ -1061,7 +1002,6 @@ void CfdCasePage::onFinished(const QString& summary) {
         const int step = m_ctrl->currentStep();
         const double t = m_ctrl->currentTime();
         if (step > 0 || t > 0.0) {
-            m_iterValue->setText(QString::number(step));
             log(QString("%1 — step %2, t = %3 s").arg(summary).arg(step).arg(t, 0, 'g', 8));
         } else {
             log(summary);

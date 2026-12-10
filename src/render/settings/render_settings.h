@@ -554,6 +554,7 @@ public:
     Q_INVOKABLE void dolly(double factor) { cancelCameraTransition(); m_state.camera.dolly(factor); m_renderer.markCameraMoving(); markStateDirty(); emit viewChanged(ChangeFlag::Camera); }
 
     Q_INVOKABLE void setSidebarWidth(float w) { sidebarWidth = w; }
+    Q_INVOKABLE float getSidebarWidth() const { return sidebarWidth; }
 
     // ---- post-field extraction handoff (GUI thread only) -------------------
     // Immutable copy of the extraction settings. Taken on the GUI thread and

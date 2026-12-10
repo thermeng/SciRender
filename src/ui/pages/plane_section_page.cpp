@@ -4,6 +4,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QEvent>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -78,13 +79,12 @@ PlaneSectionPage::PlaneSectionPage(RenderSettings* settings, QWidget* parent)
     m_presetCombo->addItems({ "X", "Y", "Z", "Custom" });
     sb::addCtlRow(detailLay, "planeDetailPresetLabel", "Preset", m_presetCombo, 1);
 
-    m_originEdit = new QLineEdit;
+    sb::InspectorBuilder detailBuilder(detailLay);
+    m_originEdit = detailBuilder.lineEditRow("planeDetailOriginLabel", "Origin");
     m_originEdit->setPlaceholderText("[x, y, z]");
-    sb::addCtlRow(detailLay, "planeDetailOriginLabel", "Origin", m_originEdit, 1);
 
-    m_normalEdit = new QLineEdit;
+    m_normalEdit = detailBuilder.lineEditRow("planeDetailNormalLabel", "Normal");
     m_normalEdit->setPlaceholderText("[x, y, z]");
-    sb::addCtlRow(detailLay, "planeDetailNormalLabel", "Normal", m_normalEdit, 1);
 
     m_fieldCombo = new QComboBox;
     m_fieldCombo->setMinimumWidth(0);
@@ -94,7 +94,7 @@ PlaneSectionPage::PlaneSectionPage(RenderSettings* settings, QWidget* parent)
     m_opacitySlider->setRange(0, 100);
     m_opacitySlider->setMinimumWidth(0);
     m_opacityVal = new QLabel("100%");
-    m_opacityVal->setMinimumWidth(36);
+    m_opacityVal->setMinimumWidth(0);
     m_opacityVal->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     auto* opRow = new QWidget;
     auto* opLay = new QHBoxLayout(opRow);
@@ -119,16 +119,12 @@ PlaneSectionPage::PlaneSectionPage(RenderSettings* settings, QWidget* parent)
     optLayout->addWidget(m_detailPanel);
 
     // --- Manage list row: label + Add button ---
-    auto* manageRow = new QWidget;
-    auto* manageLay = new QHBoxLayout(manageRow);
-    manageLay->setContentsMargins(0, 0, 0, 0);
-    manageLay->setSpacing(6);
-    auto* manageLabel = new QLabel("Manage List");
-    manageLabel->setObjectName("planeManageLabel");
-    manageLay->addWidget(manageLabel, 1);
     m_addBtn = new QPushButton("Add Plane Section");
-    manageLay->addWidget(m_addBtn);
-    optLayout->addWidget(manageRow);
+    auto* manageForm = new QFormLayout;
+    manageForm->setContentsMargins(0, 0, 0, 0);
+    manageForm->setSpacing(6);
+    optLayout->addLayout(manageForm);
+    sb::addCtlRow(manageForm, "planeManageLabel", "Manage List", m_addBtn);
 
     // --- List (last so it stretches to fill remaining space) ---
     m_list = new QListWidget;

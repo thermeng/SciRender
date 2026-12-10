@@ -1,11 +1,13 @@
 #include "reports_page.h"
 
 #include "ui/controllers/cfd_controller.h"
+#include "ui/panel_helpers.h"
 #include "ui/widgets/plot_window.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -55,7 +57,7 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
     : SidebarPage(settings, parent), m_ctrl(controller), m_plotWindow(plotWindow) {
     auto* content = new QWidget;
     auto* lay = new QVBoxLayout(content);
-    lay->setContentsMargins(4, 4, 4, 4);
+    lay->setContentsMargins(10, 8, 10, 8); // shared page margins (see sweep contract)
     lay->setSpacing(4);
 
     auto* header = new QLabel(tr("Boundary Reports"));
@@ -93,12 +95,12 @@ ReportsPage::ReportsPage(RenderSettings* settings, CfdController* controller,
         {"Rho ref", m_rhoSpin}, {"U ref", m_uRefSpin},
         {"A ref", m_aRefSpin}, {"L ref", m_lRefSpin},
     };
-    for (const auto& [label, spin] : refs) {
-        auto* row = new QHBoxLayout;
-        row->addWidget(new QLabel(QString::fromUtf8(label)));
-        row->addWidget(spin, 1);
-        refLay->addLayout(row);
-    }
+    auto* refForm = new QFormLayout;
+    refForm->setContentsMargins(0, 0, 0, 0);
+    refForm->setSpacing(6);
+    refLay->addLayout(refForm);
+    for (const auto& [label, spin] : refs)
+        sb::addCtlRow(refForm, QString(), QString::fromUtf8(label), spin);
     lay->addWidget(m_refGroup);
 
     m_addBtn = new QPushButton(tr("Add Report"));

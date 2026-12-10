@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
  <class>IsosurfacePage</class>
  <widget class="QWidget" name="IsosurfacePage">
@@ -10,10 +10,10 @@
     <height>400</height>
    </rect>
   </property>
-   <layout class="QVBoxLayout" name="verticalLayout">
-    <property name="spacing">
-     <number>4</number>
-    </property>
+  <layout class="QVBoxLayout" name="verticalLayout">
+   <property name="spacing">
+    <number>4</number>
+   </property>
    <property name="leftMargin">
     <number>10</number>
    </property>
@@ -28,17 +28,20 @@
    </property>
    <item>
     <widget class="QCheckBox" name="enableCb">
-     <property name="text">
+     <property name="toolTip">
       <string>Extract Isosurface</string>
+     </property>
+     <property name="text">
+      <string>Enable</string>
      </property>
     </widget>
    </item>
    <item>
     <widget class="QWidget" name="optionsGroup" native="true">
-      <layout class="QVBoxLayout" name="optionsLayout">
-       <property name="spacing">
-        <number>4</number>
-       </property>
+     <layout class="QVBoxLayout" name="optionsLayout">
+      <property name="spacing">
+       <number>4</number>
+      </property>
       <property name="leftMargin">
        <number>0</number>
       </property>
@@ -51,80 +54,84 @@
       <property name="bottomMargin">
        <number>0</number>
       </property>
-        <item>
-         <widget class="QLabel" name="fieldHeader">
-          <property name="text">
-           <string>Field</string>
-          </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QComboBox" name="fieldCombo"/>
-        </item>
-        <item>
-         <widget class="QLabel" name="valueHeader">
-          <property name="text">
-           <string>Isovalue</string>
-          </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QPushButton" name="isoColorBtn">
-          <property name="text">
-           <string>Color</string>
-          </property>
-         </widget>
-        </item>
-        <item>
-         <widget class="QWidget" name="placementRow" native="true">
-          <layout class="QHBoxLayout" name="placementLayout">
-           <property name="spacing"><number>6</number></property>
-           <property name="leftMargin"><number>0</number></property>
-           <property name="topMargin"><number>0</number></property>
-           <property name="rightMargin"><number>0</number></property>
-           <property name="bottomMargin"><number>0</number></property>
-           <item>
-            <widget class="QLabel" name="placementLabel">
-             <property name="text"><string>Placement</string></property>
-             <property name="minimumSize"><size><width>72</width><height>0</height></size></property>
-             <property name="maximumSize"><size><width>72</width><height>16777215</height></size></property>
-             <property name="alignment"><set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set></property>
-            </widget>
-           </item>
-           <item>
-            <widget class="QComboBox" name="placementCombo"/>
-           </item>
-          </layout>
-         </widget>
-        </item>
-        <item>
-         <layout class="QHBoxLayout" name="valueRow">
+      <item>
+       <widget class="QLabel" name="fieldHeader">
+        <property name="text">
+         <string>Field</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QComboBox" name="fieldCombo" />
+      </item>
+      <item>
+       <widget class="QLabel" name="valueHeader">
+        <property name="text">
+         <string>Isovalue</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QPushButton" name="isoColorBtn">
+        <property name="text">
+         <string>Color</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QWidget" name="placementRow" native="true">
+        <layout class="QFormLayout" name="placementLayout">
          <property name="spacing">
           <number>6</number>
          </property>
-         <item>
+         <property name="leftMargin">
+          <number>0</number>
+         </property>
+         <property name="topMargin">
+          <number>0</number>
+         </property>
+         <property name="rightMargin">
+          <number>0</number>
+         </property>
+         <property name="bottomMargin">
+          <number>0</number>
+         </property>
+         <item row="0" column="0">
+          <widget class="QLabel" name="placementLabel">
+           <property name="text">
+            <string>Placement</string>
+           </property>
+           <property name="alignment">
+            <set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set>
+           </property>
+           <property name="wordWrap">
+            <bool>true</bool>
+           </property>
+          </widget>
+         </item>
+         <item row="0" column="1">
+          <widget class="QComboBox" name="placementCombo" />
+         </item>
+         <item row="1" column="0">
           <widget class="QLabel" name="valueRowLabel">
-           <property name="minimumSize">
-            <size>
-             <width>72</width>
-             <height>0</height>
-            </size>
-           </property>
-           <property name="maximumSize">
-            <size>
-             <width>72</width>
-             <height>16777215</height>
-            </size>
-           </property>
            <property name="text">
             <string>Value</string>
            </property>
            <property name="alignment">
             <set>Qt::AlignmentFlag::AlignLeading|Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set>
            </property>
+           <property name="wordWrap">
+            <bool>true</bool>
+           </property>
           </widget>
          </item>
-         <item>
+         <item row="1" column="1">
           <widget class="QDoubleSpinBox" name="valueSpin">
            <property name="decimals">
             <number>4</number>
@@ -138,6 +145,7 @@
           </widget>
          </item>
         </layout>
+       </widget>
       </item>
      </layout>
     </widget>
@@ -157,6 +165,6 @@
    </item>
   </layout>
  </widget>
- <resources/>
- <connections/>
+ <resources />
+ <connections />
 </ui>

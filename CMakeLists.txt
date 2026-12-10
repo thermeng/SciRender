@@ -364,6 +364,7 @@ if(SCIRENDER_BUILD_APP)
         src/ui/animation_export_dialog.h
         src/ui/main_window.cpp
         src/ui/main_window.h
+        src/ui/sidebar_layout_sweep.cpp
         src/ui/solver_output_sink.cpp
         src/ui/solver_output_sink.h
         src/ui/forms/main_window.ui

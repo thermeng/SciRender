@@ -51,7 +51,6 @@ VolumePage::VolumePage(RenderSettings* settings, QWidget* parent)
     }
 
     m_fieldCombo = volumeUi.volumeFieldCombo;
-    m_fieldCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     connect(m_fieldCombo, &QComboBox::activated, s, [this, s](int idx) {
         if (idx < 0 || idx >= m_fieldCombo->count()) return;
         const QString field = m_fieldCombo->itemText(idx);
@@ -160,18 +159,13 @@ VolumePage::VolumePage(RenderSettings* settings, QWidget* parent)
     // the divider too. On the root layout the divider sat outside the disabled
     // set and stayed bright above a greyed header.
     auto* tfGroup = new QWidget;
-    auto* tfLayout = new QVBoxLayout(tfGroup);
-    tfLayout->setSpacing(4);
-    tfLayout->setContentsMargins(0, 0, 0, 0);
+    sb::InspectorBuilder tfBuilder(tfGroup);
 
-    auto* tfHeader = new QLabel("Transfer Function (Opacity)");
-    tfHeader->setObjectName("tfHeader");
-    tfLayout->addWidget(tfHeader);
-    m_tfEnableCb = new QCheckBox("Enable TF");
-    m_tfEnableCb->setChecked(s->getVolumeTFEnabled());
+    tfBuilder.addHeader("tfHeader", tr("Transfer Function (Opacity)"));
+    m_tfEnableCb = tfBuilder.checkRow("tfEnableCb", tr("Enable TF"), s->getVolumeTFEnabled());
     connect(m_tfEnableCb, &QCheckBox::toggled, s, &RenderSettings::setVolumeTFEnabled);
-    tfLayout->addWidget(m_tfEnableCb);
     m_tfWidget = new TransferFunctionWidget;
+    sb::setFullWidth(m_tfWidget); // custom wide canvas: explicit FullWidth exception
     {
         auto curve = s->getVolumeTFCurve();
         m_tfWidget->setCurve(tf::deserialize(curve.toStdString()));
@@ -188,23 +182,14 @@ VolumePage::VolumePage(RenderSettings* settings, QWidget* parent)
         // let the checkbox visibly tick rather than leave the user hunting.
         if (!m_tfEnableCb->isChecked()) m_tfEnableCb->setChecked(true);
     });
-    tfLayout->addWidget(m_tfWidget);
+    tfBuilder.addFullWidth(m_tfWidget);
     // Preset row. The combo applies on selection, so it needs no commit button —
     // the curve it edits has been applying live on every drag frame all along,
     // and a button labelled "Apply" under it described an action that was
     // already continuous rather than the one it actually performed (loading the
     // preset). A label is what makes the combo read as an action.
-    auto* tfPresetLabel = new QLabel("Preset");
-    tfPresetLabel->setObjectName("tfPresetLabel"); // applyPanelStyling: 10px muted
-    auto* tfPresetCombo = new QComboBox;
-    tfPresetCombo->addItems({"Linear", "Step", "Low"});
-    auto* tfPresetRow = new QWidget;
-    auto* tfPresetRowLay = new QHBoxLayout(tfPresetRow);
-    tfPresetRowLay->setContentsMargins(0, 0, 0, 0);
-    tfPresetRowLay->setSpacing(6);
-    tfPresetRowLay->addWidget(tfPresetLabel);
-    tfPresetRowLay->addWidget(tfPresetCombo, 1);
-    tfLayout->addWidget(tfPresetRow);
+    auto* tfPresetCombo = tfBuilder.comboRow("tfPresetLabel", tr("Preset"),
+                                             {QStringLiteral("Linear"), QStringLiteral("Step"), QStringLiteral("Low")});
     // Connected after addItems so populating the combo does not fire a preset
     // change during construction. No explicit setCurve here (or on Reset): both
     // setVolumeTransferPreset and resetVolumeTransferFunction emit
@@ -227,7 +212,7 @@ VolumePage::VolumePage(RenderSettings* settings, QWidget* parent)
         tfPresetCombo->setCurrentIndex(0);
         tfPresetCombo->blockSignals(false);
     });
-    tfLayout->addWidget(tfResetBtn);
+    tfBuilder.addWidget(tfResetBtn);
 
     content->layout()->addWidget(tfGroup);
     // One entry gates the header, its divider, the checkbox, the curve editor

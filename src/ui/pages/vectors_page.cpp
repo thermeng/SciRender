@@ -30,7 +30,6 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     m_vectorVisModeCombo = visModeCombo;
     visModeCombo->addItems({"Off", "Glyph", "Surface LIC"});
     visModeCombo->setCurrentIndex(s->getVectorVisMode());
-    visModeCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     visModeCombo->setEnabled(!s->getAvailableVectors().isEmpty());
     connect(visModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, &RenderSettings::setVectorVisMode);
@@ -44,7 +43,6 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     m_vectorCombo = vectorsUi.vectorCombo;
     m_vectorCombo->addItems(s->getAvailableVectors());
     m_vectorCombo->setCurrentText(s->getVectorField());
-    m_vectorCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     connect(m_vectorCombo, &QComboBox::activated, s, [this, s](int) {
         s->setActiveVectorField(m_vectorCombo->currentText());
     });
@@ -172,7 +170,6 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     auto* colorModeCombo = new QComboBox;
     colorModeCombo->addItems({"Solid Color", "Magnitude", "X Component", "Y Component", "Z Component"});
     colorModeCombo->setCurrentIndex(s->getVectorColorMode());
-    colorModeCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     connect(colorModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, &RenderSettings::setVectorColorMode);
     vectorsUi.optionsGroup->layout()->replaceWidget(vectorsUi.vectorColorModeCombo, colorModeCombo);

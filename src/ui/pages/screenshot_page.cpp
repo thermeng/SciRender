@@ -28,13 +28,11 @@ ScreenshotPage::ScreenshotPage(RenderSettings* settings, QWidget* parent)
     connect(ssUi.transCb, &QCheckBox::toggled, s, &RenderSettings::setScreenshotTransparent);
 
     auto* resCombo = ssUi.resCombo;
-    resCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     resCombo->setCurrentIndex(s->getScreenshotResolution());
     connect(resCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, &RenderSettings::setScreenshotResolution);
 
     auto* aaCombo = ssUi.aaCombo;
-    aaCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     aaCombo->setCurrentIndex(s->getScreenshotAASamples() <= 0 ? 0 : s->getScreenshotAASamples() <= 2 ? 1 : 2);
     connect(aaCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, [s](int idx) {

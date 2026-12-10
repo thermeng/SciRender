@@ -10,6 +10,7 @@
 #include <functional>
 
 class QCheckBox;
+class QListWidget;
 class QPushButton;
 class QDialog;
 class QDialogButtonBox;
@@ -17,6 +18,7 @@ class QFormLayout;
 class QFrame;
 class QGroupBox;
 class QLabel;
+class QVBoxLayout;
 
 // One place for the visual rules shared by every dialog and code-built sidebar
 // page. Fusion supplies the chrome; these helpers only normalize the parts the
@@ -37,6 +39,14 @@ inline constexpr int kGroupSpacing = 4;
 // The only non-default face in the app: fixed-pitch digits so residual and
 // coefficient columns do not wander as values change width.
 QFont mono(int pixelSize = 11);
+
+// Turn the QLabel section captions named in `headerNames` into collapsible
+// grouped sections: the header button and the layout items that follow it
+// (until the next header) are moved into a bordered group frame, with the
+// items indented inside a body widget owned by the header. Toggling the
+// header shows/hides the body as a whole, so per-row visibility driven by
+// other logic (e.g. mode-dependent option groups) is preserved untouched.
+void makeCollapsibleSections(QVBoxLayout* layout, const QStringList& headerNames);
 
 // Section caption inside a group or dialog: 11 px, medium, slight tracking.
 QLabel* header(const QString& text, QWidget* parent = nullptr);
@@ -105,6 +115,12 @@ QIcon themedIcon(const QString& path);
 // set labels/tooltips and their own callbacks. The eye checkbox is checkable.
 QWidget* listRow(const QString& label, QCheckBox** outEye = nullptr,
                  QPushButton** outDel = nullptr, QWidget* parent = nullptr);
+
+// Paint listRow selection with native palette roles (Highlight background +
+// HighlightedText label), so custom row widgets follow the OS light/dark
+// theme exactly like native item text. Call after (re)building rows and on
+// currentRowChanged.
+void refreshListSelection(QListWidget* list);
 
 // Toolbar icon button with a popup menu. Native QToolButton chrome and
 // MenuButtonPopup behaviour; the icon toggles the mode, the arrow opens the

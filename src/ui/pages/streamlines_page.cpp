@@ -4,6 +4,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
@@ -174,9 +175,15 @@ void StreamlinesPage::buildContent() {
             s, &RenderSettings::setStreamlineArrowSpacingFrac);
     sb::addCtlRow(flowLay, "arrowSpacingLabel", tr("Spacing"), arrowSpacingSpin, 1);
 
-    sb::addSliderRow(s, flowLay, "arrowSizeLabel", tr("Size"),
-                     s->getStreamlineArrowSize(), 0.01, 0.2, 2,
-                     &RenderSettings::setStreamlineArrowSize);
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        flowLay->addLayout(form);
+        sb::sliderRow(form, "arrowSizeLabel", tr("Size"),
+                      s->getStreamlineArrowSize(), 0.01, 0.2, 2,
+                      [s](double v) { s->setStreamlineArrowSize(v); });
+    }
 
     flowLay->addStretch();
     m_structuralControls.push_back(flowTab);
@@ -253,17 +260,22 @@ void StreamlinesPage::buildContent() {
     connect(m_seedOriginEdit, &QLineEdit::editingFinished, this, applyPlaneFields);
     connect(m_seedNormalEdit, &QLineEdit::editingFinished, this, applyPlaneFields);
 
-    auto posRow = sb::createLightSlider(tr("Plane Position"), 0.5, 0.0, 1.0, 0.001, 3,
-        [s](double v) {
-            glm::vec3 bmin, bmax;
-            if (!meshBounds(s, bmin, bmax)) return;
-            s->setSeedPlane({plane_geometry::originAtOffset(s->getSeedPlaneNormal(), bmin, bmax,
-                                                           static_cast<float>(v)),
-                             s->getSeedPlaneNormal()});
-        }, "planePosLabel");
-    m_seedPlanePosSlider = posRow.slider;
-    m_seedPlanePosValue = posRow.valueLabel;
-    planeLay->addWidget(posRow.slider->parentWidget());
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        planeLay->addLayout(form);
+        auto posRow = sb::sliderRow(form, "planePosLabel", tr("Plane Position"), 0.5, 0.0, 1.0, 3,
+            [s](double v) {
+                glm::vec3 bmin, bmax;
+                if (!meshBounds(s, bmin, bmax)) return;
+                s->setSeedPlane({plane_geometry::originAtOffset(s->getSeedPlaneNormal(), bmin, bmax,
+                                                               static_cast<float>(v)),
+                                 s->getSeedPlaneNormal()});
+            });
+        m_seedPlanePosSlider = posRow.slider;
+        m_seedPlanePosValue = posRow.valueLabel;
+    }
 
     m_seedGridU = uikit::sidebarNumeric(new QSpinBox);
     m_seedGridU->setRange(1, 200);
@@ -287,9 +299,15 @@ void StreamlinesPage::buildContent() {
 
     seedsLay->addWidget(m_planeSeedGroup);
 
-    sb::addSliderRow(s, seedsLay, "jitterLabel", tr("Jitter"),
-                     s->getSeedJitter(), 0.0, 1.0, 2,
-                     &RenderSettings::setSeedJitter);
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        seedsLay->addLayout(form);
+        sb::sliderRow(form, "jitterLabel", tr("Jitter"),
+                      s->getSeedJitter(), 0.0, 1.0, 2,
+                      [s](double v) { s->setSeedJitter(v); });
+    }
 
     auto* markerHeader = new QLabel(tr("Seed Markers"));
     markerHeader->setObjectName("seedMarkersHeader");
@@ -300,9 +318,15 @@ void StreamlinesPage::buildContent() {
     connect(m_showSeedsCb, &QCheckBox::toggled, s, &RenderSettings::setShowSeeds);
     seedsLay->addWidget(m_showSeedsCb);
 
-    sb::addSliderRow(s, seedsLay, "seedSizeLabel", tr("Size"),
-                     s->getSeedPointSize(), 1.0, 20.0, 1,
-                     &RenderSettings::setSeedPointSize);
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        seedsLay->addLayout(form);
+        sb::sliderRow(form, "seedSizeLabel", tr("Size"),
+                      s->getSeedPointSize(), 1.0, 20.0, 1,
+                      [s](double v) { s->setSeedPointSize(v); });
+    }
 
     auto* seedBtn = sb::createSwatchButton(tr("Seed Color"), s->getSeedPointColorQml(), nullptr);
     connect(seedBtn, &QPushButton::clicked, this, [seedBtn, s]() {
@@ -352,9 +376,15 @@ void StreamlinesPage::buildContent() {
             s, &RenderSettings::setStreamlineColorMode);
     sb::addCtlRow(lookLay, "slColorByLabel", tr("Color By"), slColorModeCombo, 1);
 
-    sb::addSliderRow(s, lookLay, "opacityLabel", tr("Opacity"),
-                     s->getStreamlineOpacity(), 0.0, 1.0, 2,
-                     &RenderSettings::setStreamlineOpacity);
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        lookLay->addLayout(form);
+        sb::sliderRow(form, "opacityLabel", tr("Opacity"),
+                      s->getStreamlineOpacity(), 0.0, 1.0, 2,
+                      [s](double v) { s->setStreamlineOpacity(v); });
+    }
 
     auto* styleCombo = new QComboBox;
     styleCombo->addItems({"Line", "Tube", "Ribbon"});
@@ -379,12 +409,18 @@ void StreamlinesPage::buildContent() {
     sb::addCtlRow(lookLay, "streamlineStyleLabel", tr("Style"), styleCombo, 1);
     m_structuralControls.push_back(styleCombo);
 
-    sb::addSliderRow(s, lookLay, "ribbonWidthLabel", tr("Ribbon Width"),
-                     s->getStreamlineRibbonWidth(), 0.0001, 0.01, 4,
-                     &RenderSettings::setStreamlineRibbonWidth);
-    sb::addSliderRow(s, lookLay, "taperFactorLabel", tr("Taper Factor"),
-                     s->getStreamlineTaperFactor(), 0.0, 0.8, 2,
-                     &RenderSettings::setStreamlineTaperFactor);
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        lookLay->addLayout(form);
+        sb::sliderRow(form, "ribbonWidthLabel", tr("Ribbon Width"),
+                      s->getStreamlineRibbonWidth(), 0.0001, 0.01, 4,
+                      [s](double v) { s->setStreamlineRibbonWidth(v); });
+        sb::sliderRow(form, "taperFactorLabel", tr("Taper Factor"),
+                      s->getStreamlineTaperFactor(), 0.0, 0.8, 2,
+                      [s](double v) { s->setStreamlineTaperFactor(v); });
+    }
 
     auto* rangeHeader = new QLabel(tr("Color Range"));
     rangeHeader->setObjectName("colorRangeHeader");
@@ -424,24 +460,30 @@ void StreamlinesPage::buildContent() {
     particlesLay->setContentsMargins(0, 0, 0, 0);
     particlesLay->setSpacing(4);
 
-    auto countRow = sb::createLightSlider(tr("Particle Count"), s->getParticleCount(),
-        10.0, 1000.0, 1.0, 0,
-        [s](double v) { s->setParticleCount(static_cast<int>(v)); }, "particleCountLabel");
-    particlesLay->addWidget(countRow.slider->parentWidget());
-    syncParticleSlider(countRow.slider, countRow.valueLabel, 0,
-                       [s] { return static_cast<double>(s->getParticleCount()); });
+    {
+        auto* form = new QFormLayout;
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setSpacing(6);
+        particlesLay->addLayout(form);
 
-    auto speedRow = sb::createLightSlider(tr("Particle Speed"), s->getParticleSpeed(),
-        0.1, 10.0, 0.001, 2, [s](double v) { s->setParticleSpeed(v); }, "particleSpeedLabel");
-    particlesLay->addWidget(speedRow.slider->parentWidget());
-    syncParticleSlider(speedRow.slider, speedRow.valueLabel, 2,
-                       [s] { return static_cast<double>(s->getParticleSpeed()); });
+        auto countRow = sb::sliderRow(form, "particleCountLabel", tr("Particle Count"),
+            s->getParticleCount(), 10.0, 1000.0, 0,
+            [s](double v) { s->setParticleCount(static_cast<int>(v)); }, 1.0);
+        syncParticleSlider(countRow.slider, countRow.valueLabel, 0,
+                           [s] { return static_cast<double>(s->getParticleCount()); });
 
-    auto sizeRow = sb::createLightSlider(tr("Particle Size"), s->getParticleSize(),
-        1.0, 20.0, 0.1, 1, [s](double v) { s->setParticleSize(v); }, "particleSizeLabel");
-    particlesLay->addWidget(sizeRow.slider->parentWidget());
-    syncParticleSlider(sizeRow.slider, sizeRow.valueLabel, 1,
-                       [s] { return static_cast<double>(s->getParticleSize()); });
+        auto speedRow = sb::sliderRow(form, "particleSpeedLabel", tr("Particle Speed"),
+            s->getParticleSpeed(), 0.1, 10.0, 2,
+            [s](double v) { s->setParticleSpeed(v); });
+        syncParticleSlider(speedRow.slider, speedRow.valueLabel, 2,
+                           [s] { return static_cast<double>(s->getParticleSpeed()); });
+
+        auto sizeRow = sb::sliderRow(form, "particleSizeLabel", tr("Particle Size"),
+            s->getParticleSize(), 1.0, 20.0, 1,
+            [s](double v) { s->setParticleSize(v); }, 0.1);
+        syncParticleSlider(sizeRow.slider, sizeRow.valueLabel, 1,
+                           [s] { return static_cast<double>(s->getParticleSize()); });
+    }
 
     auto* particleAdditiveCb = new QCheckBox(tr("Additive Glow"));
     particleAdditiveCb->setChecked(s->getParticleAdditive());

@@ -8,6 +8,7 @@
 #include <QLayout>
 #include <QListWidget>
 #include <QPushButton>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
 
@@ -41,7 +42,6 @@ IsosurfacePage::IsosurfacePage(RenderSettings* settings, QWidget* parent)
     m_fieldCombo->addItems(s->getAvailableScalars());
     m_fieldCombo->setCurrentText(s->getIsosurfaceFieldQml());
     m_fieldCombo->setEnabled(s->hasMeshScalars());
-    m_fieldCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     connect(m_fieldCombo, &QComboBox::activated, s, [this, s](int idx) {
         s->setIsosurfaceField(m_fieldCombo->itemText(idx));
     });
@@ -77,14 +77,12 @@ IsosurfacePage::IsosurfacePage(RenderSettings* settings, QWidget* parent)
     connect(m_list, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem*) {
         if (m_valueSpin) m_valueSpin->setFocus();
     });
-    auto* isoBtnRow = new QWidget;
-    auto* isoBtnLay = new QHBoxLayout(isoBtnRow);
-    isoBtnLay->setContentsMargins(0, 0, 0, 0);
     auto* addBtn = new QPushButton("Add");
     m_removeBtn = new QPushButton("Remove");
-    isoBtnLay->addWidget(addBtn);
-    isoBtnLay->addWidget(m_removeBtn);
-    isoUi.optionsGroup->layout()->addWidget(isoBtnRow);
+    {
+        sb::InspectorBuilder isoBuilder(qobject_cast<QVBoxLayout*>(isoUi.optionsGroup->layout()));
+        isoBuilder.addButtonRow({addBtn, m_removeBtn});
+    }
     connect(addBtn, &QPushButton::clicked, this, [this, addBtn]() {
         double v = m_valueSpin ? m_valueSpin->value() : 0;
         auto [lo, hi] = S()->isosurfaceFieldRange();

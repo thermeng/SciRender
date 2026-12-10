@@ -263,9 +263,9 @@ void MainWindow::setupMenus() {
 
     // View menu
     auto* viewMenu = ui->menuView;
-    viewMenu->addAction("&Mesh Info", this, [this]() { setSidebarSection(0); });
-    viewMenu->addAction("&Lighting", this, [this]() { setSidebarSection(1); });
-    viewMenu->addAction("&Clipping", this, [this]() { setSidebarSection(2); });
+    viewMenu->addAction("&Mesh Info", this, [this]() { setSidebarSectionById("mesh-info"); });
+    viewMenu->addAction("&Lighting", this, [this]() { setSidebarSectionById("lighting"); });
+    viewMenu->addAction("&Clipping", this, [this]() { setSidebarSectionById("clipping"); });
     viewMenu->addSeparator();
 
     auto* cullGroup = new QActionGroup(this);
@@ -422,59 +422,46 @@ void MainWindow::setupMenus() {
 // and still describe it in their own terms Ã¢â‚¬â€ Volume and Slice Plane both need a
 // 3D grid with a scalar field, but only one of them is volume rendering, and
 // showing the wrong feature name on a page reads as a bug.
-enum class NavCapability {
-    Always,
-    ScalarData,      // surface coloring by a scalar field
-    VectorData,      // arrow glyphs / surface LIC
-    StreamlineData,  // point vectors only (integration walks the grid)
-    VolumeData,      // 3D grid + scalar field
-    IsosurfaceData,  // 3D grid + scalar field, marching cubes
-    PlotData,        // a mesh with scalar data to histogram
-    SequenceData,    // a loaded .pvd time-series
-};
+// NavCapability + PageSpec are declared in main_window.h.
 
-struct NavSection {
-    const char* name;
-    NavCapability capability;
-    const char* unavailableReason; // null when always available
-};
-
-static const NavSection navSections[] = {
-    { "Mesh Info",       NavCapability::Always,        nullptr },
-    { "Lighting",        NavCapability::Always,        nullptr },
-    { "Clipping",        NavCapability::Always,        nullptr },
-    { "Scalar",          NavCapability::ScalarData,
+// Seeded pages in original order. Runtime indices follow this order and are
+// preserved; stable ids are the durable handles for lookup/navigation.
+static const PageSpec kSeedPageSpecs[] = {
+    { "mesh-info",       "Mesh Info",       NavCapability::Always,        nullptr },
+    { "lighting",        "Lighting",        NavCapability::Always,        nullptr },
+    { "clipping",        "Clipping",        NavCapability::Always,        nullptr },
+    { "scalar",          "Scalar",          NavCapability::ScalarData,
       QT_TRANSLATE_NOOP("MainWindow", "Coloring by scalar needs a scalar field. "
                                       "Load a mesh with point or cell scalars.") },
-    { "Probe",           NavCapability::Always,        nullptr },
-    { "Vectors",         NavCapability::VectorData,
+    { "probe",           "Probe",           NavCapability::Always,        nullptr },
+    { "vectors",         "Vectors",         NavCapability::VectorData,
       QT_TRANSLATE_NOOP("MainWindow", "Arrow glyphs and Surface LIC need a vector field. "
                                       "Load a mesh with point or cell vectors.") },
-    { "Streamlines",     NavCapability::StreamlineData,
+    { "streamlines",     "Streamlines",     NavCapability::StreamlineData,
       QT_TRANSLATE_NOOP("MainWindow", "Streamlines need a 3D mesh with node-based vectors. "
                                       "Load a .vtu with a 3D velocity field.") },
-    { "Volume",          NavCapability::VolumeData,
+    { "volume",          "Volume",          NavCapability::VolumeData,
       QT_TRANSLATE_NOOP("MainWindow", "Volume rendering needs a 3D grid with a scalar field. "
                                       "Load a .vtu, .vts or .vti volume dataset.") },
-    { "Plane Section",   NavCapability::VolumeData,
+    { "plane-section",   "Plane Section",   NavCapability::VolumeData,
       QT_TRANSLATE_NOOP("MainWindow", "Plane sections need a 3D volume mesh with a scalar field. "
                                       "Load a CFD case or a .vtu with 3D cells.") },
-    { "Isosurface",      NavCapability::IsosurfaceData,
+    { "isosurface",      "Isosurface",      NavCapability::IsosurfaceData,
       QT_TRANSLATE_NOOP("MainWindow", "Isosurface extraction needs a 3D grid with a scalar "
                                       "field to contour. Load a .vtu, .vts or .vti "
                                       "volume dataset.") },
-    { "Post Processing", NavCapability::Always,        nullptr },
-    { "Screenshot",      NavCapability::Always,        nullptr },
-    { "Animation",       NavCapability::SequenceData,
+    { "post-processing", "Post Processing", NavCapability::Always,        nullptr },
+    { "screenshot",      "Screenshot",      NavCapability::Always,        nullptr },
+    { "animation",       "Animation",       NavCapability::SequenceData,
       QT_TRANSLATE_NOOP("MainWindow", "No time-series sequence loaded. "
                                       "Open a .pvd collection to animate frames.") },
-    { "Plots",           NavCapability::PlotData,
+    { "plots",           "Plots",           NavCapability::PlotData,
       QT_TRANSLATE_NOOP("MainWindow", "Histograms need a mesh with scalar data. "
                                       "Load a mesh with scalars, for example a .vtu.") },
-    { "CFD",             NavCapability::Always,        nullptr },
-    { "Reports",         NavCapability::Always,        nullptr },
+    { "cfd",             "CFD",             NavCapability::Always,        nullptr },
+    { "reports",         "Reports",         NavCapability::Always,        nullptr },
 };
-static constexpr int kNavSectionCount = int(sizeof(navSections) / sizeof(navSections[0]));
+
 
 // U+26A0 WARNING SIGN, drawn by NavListDelegate on the right edge of the rail.
 
@@ -511,22 +498,25 @@ void MainWindow::setupSidebar() {
     m_navList->setFocusPolicy(Qt::NoFocus);
     m_navList->setItemDelegate(new NavListDelegate(m_navList));
 
+    m_pageSpecs.assign(kSeedPageSpecs, kSeedPageSpecs + int(sizeof(kSeedPageSpecs) / sizeof(kSeedPageSpecs[0])));
+
     // Calculate width dynamically based on longest text + padding. The warning
     // suffix is always reserved, so a badge appearing later never re-measures
     // (which would reflow the dock and jump the user's sidebar under the cursor).
     QFontMetrics fm(m_navList->font());
     int maxTextWidth = 0;
-    for (const auto& section : navSections) {
-        maxTextWidth = qMax(maxTextWidth, fm.horizontalAdvance(QString::fromUtf8(section.name)));
+    for (const auto& section : m_pageSpecs) {
+        maxTextWidth = qMax(maxTextWidth, fm.horizontalAdvance(QString::fromUtf8(section.title)));
     }
     const int badgeWidth = fm.horizontalAdvance(QString::fromUtf8("\u26A0"));
     m_navWidth = maxTextWidth + badgeWidth + 24; // 12px padding each side
 
-    for (const auto& section : navSections) {
-        const QString name = QString::fromUtf8(section.name);
+    for (const auto& section : m_pageSpecs) {
+        const QString name = QString::fromUtf8(section.title);
         auto* item = new QListWidgetItem(name, m_navList);
         item->setData(Qt::UserRole, name); // pristine label, for badge toggling
         item->setData(Qt::UserRole + 1, true); // availability badge state
+        item->setData(Qt::UserRole + 2, QString::fromUtf8(section.id)); // stable id
         item->setSizeHint(QSize(m_navWidth, 36));
     }
     m_navList->setFixedWidth(m_navWidth);
@@ -549,35 +539,35 @@ void MainWindow::setupSidebar() {
     // each one gets the availability banner prepended in a single place, rather
     // than each build*Page() repeating the wrapper it already builds internally.
     m_sectionStack = new QStackedWidget;
-    m_sectionBanners.resize(kNavSectionCount);
-    m_sectionFactories.assign(kNavSectionCount, nullptr);
-    m_sectionBuilt.assign(kNavSectionCount, 0);
+    m_sectionBanners.resize(int(m_pageSpecs.size()));
+    m_sectionFactories.assign(m_pageSpecs.size(), nullptr);
+    m_sectionBuilt.assign(m_pageSpecs.size(), 0);
 
     // Lazy pages: factories run on first navigation instead of building
     // all section widget trees at launch (~30 MB saved; see ensureSectionPage).
-    registerSectionFactory(0, [this]() -> sidebar::SidebarPage* { return new sidebar::MeshInfoPage(m_settings); });
-    registerSectionFactory(1, [this]() -> sidebar::SidebarPage* { return new sidebar::LightingPage(m_settings); });
-    registerSectionFactory(2, [this]() -> sidebar::SidebarPage* { return new sidebar::ClippingPage(m_settings); });
-    registerSectionFactory(3, [this]() -> sidebar::SidebarPage* { return new sidebar::ScalarPage(m_settings); });
-    registerSectionFactory(4, [this]() -> sidebar::SidebarPage* { return new sidebar::ProbePage(m_settings); });
-    registerSectionFactory(5, [this]() -> sidebar::SidebarPage* { return new sidebar::VectorsPage(m_settings); });
-    registerSectionFactory(6, [this]() -> sidebar::SidebarPage* {
+    registerPageById("mesh-info", [this]() -> sidebar::SidebarPage* { return new sidebar::MeshInfoPage(m_settings); });
+    registerPageById("lighting", [this]() -> sidebar::SidebarPage* { return new sidebar::LightingPage(m_settings); });
+    registerPageById("clipping", [this]() -> sidebar::SidebarPage* { return new sidebar::ClippingPage(m_settings); });
+    registerPageById("scalar", [this]() -> sidebar::SidebarPage* { return new sidebar::ScalarPage(m_settings); });
+    registerPageById("probe", [this]() -> sidebar::SidebarPage* { return new sidebar::ProbePage(m_settings); });
+    registerPageById("vectors", [this]() -> sidebar::SidebarPage* { return new sidebar::VectorsPage(m_settings); });
+    registerPageById("streamlines", [this]() -> sidebar::SidebarPage* {
         auto* slPage = new sidebar::StreamlinesPage(m_settings);
         // The page marks the backend dirty itself; MainWindow only wakes the viewport.
         connect(slPage, &sidebar::StreamlinesPage::viewportUpdateRequested,
                 this, [this] { if (m_viewport) m_viewport->update(); });
         return slPage;
     });
-    registerSectionFactory(7, [this]() -> sidebar::SidebarPage* { return new sidebar::VolumePage(m_settings); });
-    registerSectionFactory(8, [this]() -> sidebar::SidebarPage* { return new sidebar::PlaneSectionPage(m_settings); });
-    registerSectionFactory(9, [this]() -> sidebar::SidebarPage* { return new sidebar::IsosurfacePage(m_settings); });
-    registerSectionFactory(10, [this]() -> sidebar::SidebarPage* { return new sidebar::PostProcPage(m_settings); });
-    registerSectionFactory(11, [this]() -> sidebar::SidebarPage* {
+    registerPageById("volume", [this]() -> sidebar::SidebarPage* { return new sidebar::VolumePage(m_settings); });
+    registerPageById("plane-section", [this]() -> sidebar::SidebarPage* { return new sidebar::PlaneSectionPage(m_settings); });
+    registerPageById("isosurface", [this]() -> sidebar::SidebarPage* { return new sidebar::IsosurfacePage(m_settings); });
+    registerPageById("post-processing", [this]() -> sidebar::SidebarPage* { return new sidebar::PostProcPage(m_settings); });
+    registerPageById("screenshot", [this]() -> sidebar::SidebarPage* {
         auto* ssPage = new sidebar::ScreenshotPage(m_settings);
         connect(ssPage, &sidebar::ScreenshotPage::saveRequested, this, &MainWindow::saveScreenshot);
         return ssPage;
     });
-    registerSectionFactory(12, [this]() -> sidebar::SidebarPage* {
+    registerPageById("animation", [this]() -> sidebar::SidebarPage* {
         auto* animPage = new sidebar::AnimationPage(m_settings);
         connect(animPage, &sidebar::AnimationPage::exportRequested, this, &MainWindow::exportAnimation);
         return animPage;
@@ -585,7 +575,7 @@ void MainWindow::setupSidebar() {
     // Animation badge re-evaluates on stateChanged regardless of page build state.
     connect(m_settings->anim(), &AnimationController::stateChanged,
             this, &MainWindow::refreshSidebarCapabilityBadges);
-    registerSectionFactory(13, [this]() -> sidebar::SidebarPage* {
+    registerPageById("plots", [this]() -> sidebar::SidebarPage* {
         auto* plotsPage = new sidebar::PlotsPage(m_settings, ensurePlotWindow(), m_histogramVisible);
         connect(plotsPage, &sidebar::PlotsPage::viewportToggleRequested, this, &MainWindow::setHistogramVisible);
         if (m_plotDock)
@@ -593,8 +583,8 @@ void MainWindow::setupSidebar() {
                     [plotsPage](bool v) { plotsPage->setViewportVisible(v); });
         return plotsPage;
     });
-    registerSectionFactory(14, [this]() -> sidebar::SidebarPage* { return ensureCfdPage(); });
-    registerSectionFactory(15, [this]() -> sidebar::SidebarPage* {
+    registerPageById("cfd", [this]() -> sidebar::SidebarPage* { return ensureCfdPage(); });
+    registerPageById("reports", [this]() -> sidebar::SidebarPage* {
         // Reports read the CFD controller's mesh and solution state and feed
         // the shared Monitor Plot (no private chart in the page).
         auto* page = new sidebar::ReportsPage(m_settings, ensureCfdPage()->controller(),
@@ -613,17 +603,17 @@ void MainWindow::setupSidebar() {
             QTextStream ts(&dump);
             ts << "navWidth=" << m_navWidth << " sidebarWidth=" << kSidebarWidth
                << " usableContent=" << (kSidebarWidth - 20) << "\n";
-            const char* names[] = {"MeshInfo","Lighting","Clipping","Scalar",
-                                   "Probe","Vectors","Streamlines","Volume","PlaneSection",
-                                   "Isosurface","PostProc","Screenshot","Animation","Plots","CFD","Reports"};
             for (int i = 0; i < m_sectionStack->count(); ++i) {
+                const QString pageName = (i >= 0 && i < int(m_pageSpecs.size()))
+                                             ? QString::fromUtf8(m_pageSpecs[i].id)
+                                             : QStringLiteral("section-%1").arg(i);
                 QWidget* page = m_sectionStack->widget(i);
                 QScrollArea* sa = page->findChild<QScrollArea*>();
-                if (!sa) { ts << names[i] << ": no scrollarea\n"; continue; }
+                if (!sa) { ts << pageName << ": no scrollarea\n"; continue; }
                  QWidget* c = sa->widget();
                  int need = c->minimumSizeHint().width();
                  ts << QString("%1 %2 need=%3 over=%4\n")
-                       .arg(names[i], -13).arg(need > (kSidebarWidth - 20) ? "OVERFLOW" : "ok     ")
+                       .arg(pageName, -13).arg(need > (kSidebarWidth - 20) ? "OVERFLOW" : "ok     ")
                        .arg(need, 4).arg(qMax(0, need - (kSidebarWidth - 20)), 4);
                  if (need > (kSidebarWidth - 40)) {
                     ts << "   -- breakdown --\n";
@@ -644,10 +634,10 @@ void MainWindow::setupSidebar() {
 
     m_sidebarDock->setWidget(m_sidebarWidget);
     m_sidebarDock->setMinimumWidth(m_navWidth);
-    m_sidebarDock->setMaximumWidth(m_navWidth + kSidebarWidth);
+    m_lastExpandedSidebarWidth = m_navWidth + kSidebarWidth;
     addDockWidget(Qt::LeftDockWidgetArea, m_sidebarDock);
 
-    setSidebarSection(0);
+    setSidebarSectionById("mesh-info");
     refreshSidebarCapabilityBadges();
 }
 
@@ -704,10 +694,11 @@ void MainWindow::addSectionPage(int section, QWidget* page) {
 }
 
 void MainWindow::registerSectionFactory(int section, std::function<sidebar::SidebarPage*()> factory) {
-    if (section < 0 || section >= kNavSectionCount) return;
-    if ((int)m_sectionFactories.size() != kNavSectionCount) {
-        m_sectionFactories.assign(kNavSectionCount, nullptr);
-        m_sectionBuilt.assign(kNavSectionCount, 0);
+    const int count = int(m_pageSpecs.size());
+    if (section < 0 || section >= count) return;
+    if ((int)m_sectionFactories.size() != count) {
+        m_sectionFactories.assign(m_pageSpecs.size(), nullptr);
+        m_sectionBuilt.assign(m_pageSpecs.size(), 0);
     }
     m_sectionFactories[section] = std::move(factory);
     // Eager placeholder (banner + spacer only); the real page is built on
@@ -715,16 +706,56 @@ void MainWindow::registerSectionFactory(int section, std::function<sidebar::Side
     addSectionPage(section, nullptr);
 }
 
+void MainWindow::registerPageById(const QString& id,
+                                  std::function<sidebar::SidebarPage*()> factory) {
+    const int section = findSectionById(id);
+    if (section >= 0) registerSectionFactory(section, std::move(factory));
+}
+
+// shortcut: append path is unexercised until the first post-seed page is
+// registered; upgrade with a synthetic append test at that point.
+int MainWindow::registerPage(PageSpec spec, std::function<sidebar::SidebarPage*()> factory) {
+    const int section = int(m_pageSpecs.size());
+    m_pageSpecs.push_back(spec);
+    m_sectionFactories.push_back(std::move(factory));
+    m_sectionBuilt.push_back(0);
+    m_sectionBanners.push_back(nullptr);
+    addSectionPage(section, nullptr);
+    if (m_navList) {
+        const QString name = QString::fromUtf8(spec.title);
+        auto* item = new QListWidgetItem(name, m_navList);
+        item->setData(Qt::UserRole, name);
+        item->setData(Qt::UserRole + 1, true);
+        item->setData(Qt::UserRole + 2, QString::fromUtf8(spec.id));
+        item->setSizeHint(QSize(m_navWidth, 36));
+    }
+    return section;
+}
+
+int MainWindow::findSectionById(const QString& id) const {
+    for (int i = 0; i < int(m_pageSpecs.size()); ++i) {
+        if (QString::fromUtf8(m_pageSpecs[i].id) == id) return i;
+    }
+    return -1;
+}
+
+void MainWindow::setSidebarSectionById(const QString& id) {
+    const int section = findSectionById(id);
+    if (section >= 0) setSidebarSection(section);
+}
+
 void MainWindow::ensureSectionPage(int section) {
-    if (section < 0 || section >= kNavSectionCount) return;
-    if ((int)m_sectionBuilt.size() != kNavSectionCount || m_sectionBuilt[section]) return;
+    const int count = int(m_pageSpecs.size());
+    if (section < 0 || section >= count) return;
+    if ((int)m_sectionBuilt.size() != count || m_sectionBuilt[section]) return;
     if (!m_sectionFactories[section]) return;
     m_sectionBuilt[section] = 1; // mark first: factory may re-enter navigation
     auto* page = m_sectionFactories[section]();
     if (!page) return;
-    if (section == 8) m_planeSectionPage = static_cast<sidebar::PlaneSectionPage*>(page);
-    if (section == 6) m_streamlinesPage = static_cast<sidebar::StreamlinesPage*>(page);
-    if (section == 14) m_cfdPage = static_cast<sidebar::CfdCasePage*>(page);
+    const QString id = QString::fromUtf8(m_pageSpecs[section].id);
+    if (id == QStringLiteral("plane-section")) m_planeSectionPage = static_cast<sidebar::PlaneSectionPage*>(page);
+    if (id == QStringLiteral("streamlines")) m_streamlinesPage = static_cast<sidebar::StreamlinesPage*>(page);
+    if (id == QStringLiteral("cfd")) m_cfdPage = static_cast<sidebar::CfdCasePage*>(page);
     QWidget* wrapper = m_sectionStack->widget(section);
     if (auto* lay = qobject_cast<QVBoxLayout*>(wrapper->layout())) {
         // Replace the placeholder spacer with the real page.
@@ -799,9 +830,9 @@ void MainWindow::wireCfdMonitor() {
 
 sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
     if (m_cfdPage) return m_cfdPage;
-    ensureSectionPage(14);
+    ensureSectionPage(findSectionById("cfd"));
     if (!m_cfdPage) {
-        // Fallback if section 15 factory was not registered (should not happen).
+        // Fallback if the cfd factory was not registered (should not happen).
         m_cfdPage = new sidebar::CfdCasePage(m_settings);
     }
     // Wire residual history into the plot window once both exist. The plot
@@ -829,7 +860,7 @@ sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
 // Is this section's backing data present? Empty reason means supported.
 
 QString MainWindow::sectionUnavailableReason(int section) const {
-    const NavSection& s = navSections[section];
+    const PageSpec& s = m_pageSpecs[section];
 
     // The predicate and the wording are separate concerns: the capability says
     // what data is needed, the table says how this page describes it.
@@ -893,7 +924,7 @@ QString MainWindow::sectionUnavailableReason(int section) const {
 void MainWindow::refreshSidebarCapabilityBadges() {
     if (!m_navList) return;
 
-    for (int section = 0; section < kNavSectionCount; ++section) {
+    for (int section = 0; section < int(m_pageSpecs.size()); ++section) {
         auto* item = m_navList->item(section);
         if (!item) continue;
 
@@ -926,13 +957,23 @@ void MainWindow::refreshSidebarCapabilityBadges() {
 // Sidebar section switching
 
 void MainWindow::setSidebarSection(int section) {
-    if (section < 0 || section >= kNavSectionCount) return;
+    if (section < 0 || section >= int(m_pageSpecs.size())) return;
+
+    const bool wasExpanded = m_sidebarExpanded;
+    const int expandedMinimumWidth = m_navWidth + sb::kInspectorMinWidth;
+
     if (m_activeSection == section && m_sidebarExpanded) {
+        // expanded -> collapsed: remember the current expanded width.
+        m_lastExpandedSidebarWidth = std::max(m_sidebarDock->width(), expandedMinimumWidth);
         m_activeSection = -1;
         m_sidebarExpanded = false;
         m_sectionStack->setVisible(false);
         m_navList->clearSelection();
         m_navList->setCurrentRow(-1);
+
+        // Collapsed rail stays at exactly the nav width.
+        m_sidebarDock->setFixedWidth(m_navWidth); // collapsed rail may stay fixed
+        m_sidebarDock->resize(m_navWidth, m_sidebarDock->height());
     } else if (section >= 0) {
         ensureSectionPage(section);
         m_sidebarExpanded = true;
@@ -942,9 +983,19 @@ void MainWindow::setSidebarSection(int section) {
         m_navList->setCurrentRow(section, QItemSelectionModel::ClearAndSelect);
         m_navList->blockSignals(false);
         m_activeSection = section;
+
+        if (!wasExpanded) {
+            // collapsed -> expanded: restore last expanded width. Unbounded
+            // maximum first, so the minimum never exceeds the maximum.
+            m_sidebarDock->setMaximumWidth(QWIDGETSIZE_MAX);
+            m_sidebarDock->setMinimumWidth(expandedMinimumWidth);
+            const int restoreWidth = std::max(m_lastExpandedSidebarWidth, expandedMinimumWidth);
+            m_sidebarDock->resize(restoreWidth, m_sidebarDock->height());
+            resizeDocks(QList<QDockWidget*>{m_sidebarDock}, QList<int>{restoreWidth}, Qt::Horizontal);
+        }
+        // expanded -> expanded page changes leave width untouched.
     }
-    m_settings->setSidebarWidth(m_sidebarExpanded ? m_navWidth + kSidebarWidth : m_navWidth);
-    m_sidebarDock->setFixedWidth(m_sidebarExpanded ? m_navWidth + kSidebarWidth : m_navWidth);
+    m_settings->setSidebarWidth(m_sidebarExpanded ? m_sidebarDock->width() : m_navWidth);
     updatePlaneManipulatorTarget();
 }
 
@@ -1589,8 +1640,8 @@ void MainWindow::updatePlaneManipulatorTarget() {
     if (!m_viewport) return;
     sidebar::PlaneManipulatorTarget* target = nullptr;
     if (m_sidebarExpanded) {
-        if (m_activeSection == 6) target = m_streamlinesPage;
-        else if (m_activeSection == 8) target = m_planeSectionPage;
+        if (m_activeSection == findSectionById("streamlines")) target = m_streamlinesPage;
+        else if (m_activeSection == findSectionById("plane-section")) target = m_planeSectionPage;
     }
     m_viewport->setPlaneManipulatorTarget(target, target != nullptr);
 }

@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version='1.0' encoding='UTF-8'?>
 <ui version="4.0">
  <class>StreamlinesPage</class>
  <widget class="QWidget" name="StreamlinesPage">
@@ -52,12 +52,15 @@
        <number>0</number>
       </property>
       <item>
-       <widget class="QTabWidget" name="slTabs"/>
+       <widget class="QTabWidget" name="slTabs" />
       </item>
       <item>
        <widget class="QLabel" name="animateHeader">
         <property name="text">
          <string>Animate</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
         </property>
        </widget>
       </item>
@@ -66,6 +69,6 @@
    </item>
   </layout>
  </widget>
- <resources/>
- <connections/>
+ <resources />
+ <connections />
 </ui>

@@ -158,3 +158,42 @@ scirender_add_test_suite(scirender_cfd_tests
         CoreLib
     REGISTRIES
         "${CMAKE_CURRENT_SOURCE_DIR}/cfd/known_failures.txt")
+
+# ---------------------------------------------------------------------------
+# responsive inspector layout scaffolding (Qt Widgets app-enabled checks)
+# ---------------------------------------------------------------------------
+if(SCIRENDER_BUILD_APP)
+    # One rendered app sweep over every registered page. Internal check names
+    # are namespaced render.sidebar_shell.*, render.sidebar_page.*,
+    # render.sidebar_full_width.*, render.sidebar_registration.*, and
+    # render.sidebar_layout.*; they are not separate CTest rows.
+    add_test(NAME render.sidebar_layout COMMAND SciRender)
+    set_tests_properties(render.sidebar_layout PROPERTIES
+        ENVIRONMENT "SCIRENDER_UI_LAYOUT_TEST=1;QT_QPA_PLATFORM=offscreen"
+        WORKING_DIRECTORY "$<TARGET_FILE_DIR:SciRender>")
+
+    # Real independent checks for reusable SidebarPage scaffolding, not a
+    # placeholder and not a duplicate of the all-page app sweep.
+    add_executable(scirender_sidebar_layout_tests
+        render/sidebar_layout_test.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/panel_helpers.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/pages/sidebar_page.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/uikit.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/widgets/range_editor.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/widgets/wheel_guard.h)
+    target_include_directories(scirender_sidebar_layout_tests PRIVATE
+        "${PROJECT_SOURCE_DIR}/src"
+        "${PROJECT_SOURCE_DIR}/src/ui")
+    target_compile_features(scirender_sidebar_layout_tests PRIVATE cxx_std_20)
+    target_link_libraries(scirender_sidebar_layout_tests PRIVATE
+        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg RenderLib)
+    add_test(NAME render.sidebar_page COMMAND scirender_sidebar_layout_tests)
+    set_tests_properties(render.sidebar_page PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    # Static source contract (no Qt runtime needed).
+    add_test(NAME render.sidebar_layout.static
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${PROJECT_SOURCE_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/render/sidebar_layout_contract.cmake)
+endif()

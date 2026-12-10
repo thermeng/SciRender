@@ -4,7 +4,6 @@
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFileDialog>
-#include <QFontMetrics>
 #include <QLabel>
 #include <QProgressBar>
 #include <QPushButton>
@@ -20,12 +19,6 @@
 #include "ui/panel_helpers.h"
 
 namespace sidebar {
-
-namespace {
-// Chrome overhead (arrow + frame): drawn by the style, not part of the text,
-// so any combo width computed from font metrics must add this back.
-inline constexpr int kComboChromeWidth = 28;
-} // namespace
 
 AnimationPage::AnimationPage(RenderSettings* settings, QWidget* parent)
     : SidebarPage(settings, parent) {
@@ -70,18 +63,9 @@ AnimationPage::AnimationPage(RenderSettings* settings, QWidget* parent)
     m_frameCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_frameCombo->setMinimumContentsLength(12);
 
-    // scaleCombo shares its row with the "Colormap scale" label, so the layout
-    // hands it only the leftover width and "Whole sequence" ran under the arrow.
-    // Reserve the widest item plus the arrow explicitly instead of letting the
-    // row squeeze it.
-    {
-        QFontMetrics fm(m_scaleCombo->font());
-        int widest = 0;
-        for (int i = 0; i < m_scaleCombo->count(); ++i)
-            widest = qMax(widest, fm.horizontalAdvance(m_scaleCombo->itemText(i)));
-        m_scaleCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-        m_scaleCombo->setMinimumWidth(widest + kComboChromeWidth);
-    }
+    // scaleCombo shares its row with the "Colormap scale" label; content-sized
+    // adjustment keeps the widest item (and arrow) visible next to the label.
+    m_scaleCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
 
     // Transport and time-seek row sizing. These two rows overflow the ~220px
     // content width of the 240px sidebar: stepBack(80)+play(80)+stepFwd(80) and
@@ -91,9 +75,20 @@ AnimationPage::AnimationPage(RenderSettings* settings, QWidget* parent)
     // widget to share the space instead of pushing the page too wide.
     m_stepBackBtn->setText(QChar(0x25C0));
     m_stepFwdBtn->setText(QChar(0x25B6));
+    // No spin arrows: their width inflates row minimums past the narrow
+    // inspector; values are typed (jump) or stepped via transport (loop).
+    for (auto* sp : {m_jumpTimeSpin, m_fpsSpin})
+        sp->setButtonSymbols(QAbstractSpinBox::NoButtons);
+    for (auto* sp : {m_loopFromSpin, m_loopToSpin})
+        sp->setButtonSymbols(QAbstractSpinBox::NoButtons);
     for (auto* b : { m_stepBackBtn, m_playBtn, m_stepFwdBtn, m_jumpTimeBtn })
-        b->setMinimumWidth(64);
-    m_jumpTimeSpin->setMinimumWidth(60);
+        b->setMinimumWidth(0);
+    // Transport trio: minimumWidth(0) does not lower the layout minimum —
+    // QPushButton's ~80px hint still drives the row past the 240px panel.
+    // Ignored policy lets the three buttons share the available width.
+    for (auto* b : { m_stepBackBtn, m_playBtn, m_stepFwdBtn })
+        b->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    m_jumpTimeSpin->setMinimumWidth(0);
 
     // Transport
     connect(m_playBtn, &QPushButton::clicked, ctrl, &AnimationController::togglePlay);

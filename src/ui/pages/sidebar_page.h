@@ -9,9 +9,10 @@ namespace sidebar {
 
 // Common scaffolding for the sidebar section pages: each page is a QWidget
 // holding a single no-frame, widget-resizable QScrollArea. Subclasses build
-// their content widget and hand it to setContent(), which applies the shared
-// panel styling as well. Pages self-wire to RenderSettings signals in their
-// constructors; MainWindow only constructs them and fans out mesh updates.
+// their content widget and hand it to setContent(), which owns overflow
+// normalization, responsive-form configuration, and shared panel styling.
+// Pages self-wire to RenderSettings signals in their constructors;
+// MainWindow only constructs them and fans out mesh updates.
 class SidebarPage : public QWidget {
     Q_OBJECT
 public:
@@ -20,8 +21,10 @@ public:
 
 protected:
     RenderSettings* S() const { return s; }
-    // Put `content` into the scroll area; when styled, run applyPanelStyling
-    // on it (headers/dividers/parameter labels).
+    // Put `content` into the scroll area after applying the shared
+    // normalization (fixLayoutOverflow), responsive-form policy, and panel
+    // styling (headers/dividers/parameter labels). The `styled` flag is
+    // retained for call compatibility; normalization and styling always run.
     void setContent(QWidget* content, bool styled = true);
 
 private:

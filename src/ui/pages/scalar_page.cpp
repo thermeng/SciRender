@@ -35,7 +35,6 @@ ScalarPage::ScalarPage(RenderSettings* settings, QWidget* parent)
     m_scalarCombo->addItems(s->getAvailableScalars());
     m_scalarCombo->setCurrentText(s->getActiveScalarNameQml());
     m_scalarCombo->setEnabled(s->hasMeshScalars());
-    m_scalarCombo->setMinimumWidth(sb::kSidebarWidth - sb::kNavWidthApprox - 20);
     connect(m_scalarCombo, &QComboBox::activated, s, [this, s](int idx) {
         s->setActiveScalarField(m_scalarCombo->itemText(idx));
     });

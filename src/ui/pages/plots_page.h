@@ -9,6 +9,7 @@ class QCheckBox;
 class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QPushButton;
@@ -57,12 +58,8 @@ private:
     QComboBox* m_lineFieldCombo = nullptr;
     QComboBox* m_linePlacementCombo = nullptr;
     QSpinBox* m_samplesSpin = nullptr;
-    QDoubleSpinBox* m_p0x = nullptr;
-    QDoubleSpinBox* m_p0y = nullptr;
-    QDoubleSpinBox* m_p0z = nullptr;
-    QDoubleSpinBox* m_p1x = nullptr;
-    QDoubleSpinBox* m_p1y = nullptr;
-    QDoubleSpinBox* m_p1z = nullptr;
+    QLineEdit* m_p0Edit = nullptr; // "[x, y, z]" vector text (plane-section style)
+    QLineEdit* m_p1Edit = nullptr;
     QCheckBox* m_showLineCb = nullptr;
     QCheckBox* m_compareCb = nullptr;
     QCheckBox* m_lineAutoBoundsCb = nullptr;
