@@ -1648,7 +1648,12 @@ void Renderer::renderFrame() {
                           handleScale, m_planeManipHover, m_planeManipActive, view, proj,
                           effectiveDeviceH());
     }
-    m_bbox.draw(m_state, view, proj, meshManager.hasMeshes());
+    {
+        const float bboxPps = deviceH > 0
+            ? std::tan(m_state.fovY * 0.5f) * 2.0f / static_cast<float>(deviceH) : 0.0f;
+        m_bbox.draw(m_state, view, proj, meshManager.hasMeshes(), bboxPps,
+                    static_cast<float>(devicePixelRatio));
+    }
     m_lineProbe.draw(m_state, view, proj);
     m_probe.draw(m_state, view, proj);
 

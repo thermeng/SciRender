@@ -9,7 +9,11 @@ struct ShaderSources;
 class BBoxOverlay {
 public:
     void init(const ShaderSources& sources);
-    void draw(const RenderRenderState& state, const glm::mat4& view, const glm::mat4& proj, bool hasMeshes);
+    // pixelFootprintScale = world units per device pixel at unit depth
+    // (2*tan(fovY/2)/deviceH); dpr = device pixel ratio. Together they
+    // give gizmo-identical constant screen-size labels (20 logical px).
+    void draw(const RenderRenderState& state, const glm::mat4& view, const glm::mat4& proj,
+              bool hasMeshes, float pixelFootprintScale = 0.0f, float dpr = 1.0f);
     void shutdown();
 
 private:
@@ -18,6 +22,15 @@ private:
     GLint m_colorLoc = -1;
     GlVao m_vao;
     GlBuffer m_vbo;
+
+    // SDF stroke-text pass (manual atlas, no Qt rasterization).
+    GlProgram m_textProgram;
+    GLint m_textMvpLoc = -1;
+    GLint m_textTexLoc = -1;
+    GLint m_textHalfLoc = -1;
+    GlVao m_textVao;
+    GlBuffer m_textVbo;
+    GlTexture m_textTex;
 };
 
 

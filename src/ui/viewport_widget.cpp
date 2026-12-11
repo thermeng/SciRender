@@ -216,6 +216,8 @@ void ViewportWidget::loadShaders() {
     sources.glyphFrag       = loadShader(":/src/shaders/glyph.frag");
     sources.bboxVert        = loadShader(":/src/shaders/bbox.vert");
     sources.bboxFrag        = loadShader(":/src/shaders/bbox.frag");
+    sources.bboxTextVert    = loadShader(":/src/shaders/bbox_text.vert");
+    sources.bboxTextFrag    = loadShader(":/src/shaders/bbox_text.frag");
     sources.streamlineVert  = loadShader(":/src/shaders/streamline.vert");
     sources.streamlineFrag  = loadShader(":/src/shaders/streamline.frag");
     sources.seedVert        = loadShader(":/src/shaders/seed.vert");

@@ -311,6 +311,15 @@ if(SCIRENDER_BUILD_APP)
     )
     target_link_libraries(RenderLib PUBLIC CoreLib RenderCore glad OpenGL::GL
         Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGLWidgets)
+    # Bundled FreeType (bbox SDF atlas glyph outlines); optional module —
+    # the overlay falls back to stroke glyphs when it is unavailable.
+    find_package(Qt6 COMPONENTS BundledFreetype QUIET)
+    if(TARGET Qt6::BundledFreetype)
+        target_link_libraries(RenderLib PRIVATE Qt6::BundledFreetype)
+        # The bundled target carries no INTERFACE include directories;
+        # BBoxOverlay needs <ft2build.h> from Qt's QtFreetype headers.
+        target_include_directories(RenderLib PRIVATE "${Qt6_DIR}/../../../include/QtFreetype")
+    endif()
 
     # -----------------------------------------------------------------------
     # 5. Main Application Target
@@ -451,6 +460,8 @@ if(SCIRENDER_BUILD_APP)
         src/shaders/glyph.frag
         src/shaders/bbox.vert
         src/shaders/bbox.frag
+        src/shaders/bbox_text.vert
+        src/shaders/bbox_text.frag
         src/shaders/streamline.vert
         src/shaders/streamline.frag
         src/shaders/seed.vert
@@ -499,6 +510,14 @@ if(SCIRENDER_BUILD_APP)
             src/resources/icons/ortho_pz.svg
             src/resources/icons/ortho_nz.svg
             src/resources/icons/reset.svg
+    )
+
+    # Bundled font for the bbox SDF atlas (DejaVu Sans, OFL — see
+    # src/resources/fonts/LICENSE-DejaVu.txt).
+    qt_add_resources(SciRender "fonts"
+        PREFIX "/"
+        FILES
+            src/resources/fonts/DejaVuSans.ttf
     )
 
     # -----------------------------------------------------------------------

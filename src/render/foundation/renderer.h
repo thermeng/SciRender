@@ -82,6 +82,8 @@ struct ShaderSources {
     std::string glyphFrag;
     std::string bboxVert;
     std::string bboxFrag;
+    std::string bboxTextVert;
+    std::string bboxTextFrag;
     std::string streamlineVert;
     std::string streamlineFrag;
     std::string seedVert;

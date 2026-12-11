@@ -22,6 +22,7 @@
 
 #include <iostream>
 
+#include "render/overlays/bbox_ticks.h"
 #include "render/settings/render_settings.h"
 #include "ui/panel_helpers.h"
 #include "ui/pages/sidebar_page.h"
@@ -371,6 +372,39 @@ int main(int argc, char** argv) {
                   QStringLiteral("render.sidebar_layout.shared_alignment"),
                   QStringLiteral("merged form labels must share one column x"));
         }
+    }
+
+    // Bounding-box cage tick helpers (pure, GL-free).
+    {
+        using bbox_detail::formatTickValue;
+        using bbox_detail::niceTicks;
+        const auto ticks010 = niceTicks(0.0, 10.0);
+        check(ticks010 == std::vector<double>({0, 2, 4, 6, 8, 10}),
+              QStringLiteral("render.bbox_ticks.nice_step"),
+              QStringLiteral("niceTicks(0,10) must be {0,2,4,6,8,10}"));
+        const auto ticksHalf = niceTicks(-0.5, 0.5);
+        bool halfOk = ticksHalf.size() == 5;
+        if (halfOk) {
+            for (std::size_t i = 1; i < ticksHalf.size(); ++i)
+                halfOk = halfOk && std::abs((ticksHalf[i] - ticksHalf[i - 1]) - 0.2) < 1e-9;
+            halfOk = halfOk && std::abs(ticksHalf.front() + 0.4) < 1e-9
+                     && std::abs(ticksHalf.back() - 0.4) < 1e-9;
+        }
+        check(halfOk, QStringLiteral("render.bbox_ticks.nice_step"),
+              QStringLiteral("niceTicks(-0.5,0.5) must step 0.2 across the range"));
+        check(niceTicks(3.0, 3.0) == std::vector<double>({3.0}),
+              QStringLiteral("render.bbox_ticks.flat_axis"),
+              QStringLiteral("niceTicks(3,3) must be the single tick {3}"));
+        check(niceTicks(5.0, 1.0).empty(), QStringLiteral("render.bbox_ticks.inverted"),
+              QStringLiteral("niceTicks(5,1) must be empty"));
+        check(formatTickValue(-0.0) == "0", QStringLiteral("render.bbox_ticks.format"),
+              QStringLiteral("formatTickValue(-0) must be \"0\""));
+        check(formatTickValue(2.5000001) == "2.5", QStringLiteral("render.bbox_ticks.format"),
+              QStringLiteral("formatTickValue(2.5000001) must trim to \"2.5\""));
+        check(formatTickValue(0.00012) == "0.00012", QStringLiteral("render.bbox_ticks.format"),
+              QStringLiteral("formatTickValue(0.00012) must not use exponent notation"));
+        check(formatTickValue(-456.7) == "-456.7", QStringLiteral("render.bbox_ticks.format"),
+              QStringLiteral("formatTickValue(-456.7) must be \"-456.7\""));
     }
 
     std::cout << "render.sidebar_page shared checks run; violations=" << violations << "\n";
