@@ -212,6 +212,7 @@ private:
     std::atomic<bool>* cancelFlag() { return &cancelRequested_; }
 
     const Field<Dim>& zeroSource_() const;
+    void refreshBuoyancySources_();
 
     // The compiled boundary view is owned by the BC spec; callers never cache it.
     const BCDiscretization& bcDiscretization() const { return bc_.discretization(); }
@@ -297,6 +298,8 @@ private:
     Field<Dim> nutOld_;
     std::unique_ptr<SSTModel<Dim>> turbulence_;
     std::unique_ptr<EnergyModel<Dim>> energy_;
+    std::array<Field<Dim>, 3> buoyancySources_;
+    bool buoyancyActive_ = false;
 
     // --- residual bookkeeping shared by both drivers ---
     double lastContResid_ = 0.0;

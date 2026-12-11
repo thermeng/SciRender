@@ -1,4 +1,5 @@
 #include "fvm/CFDSolver.h"
+#include "fvm/Buoyancy.h"
 #include "fvm/EnergyModel.h"
 #include "fvm/FacePressureCorrection.h"
 #include "fvm/SSTConstants.h"
@@ -644,6 +645,7 @@ void CFDSolver<Dim>::performIteration_(VectorField<Dim>& velocity, Field<Dim>& p
     computeProvisionalFaceFlux_();
     useProvisionalFlux_ = true;
     const std::vector<double>* provisionalFlux = &faceVolFlux_;
+    refreshBuoyancySources_();
     for (std::size_t d = 0; d < Dim; ++d)
         solveMomentumComponent_(d, uStar_, velocityOld_, pressureGrad_, provisionalFlux);
     steadyMomentumSeconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - tMomentum).count();
@@ -905,6 +907,24 @@ template<std::size_t Dim>
 const EnergyModel<Dim>* CFDSolver<Dim>::energy() const { return energy_.get(); }
 
 template<std::size_t Dim>
+void CFDSolver<Dim>::refreshBuoyancySources_() {
+    buoyancyActive_ = config_.buoyancy && energy_ && config_.beta != 0.0;
+    if (!buoyancyActive_) return;
+    const std::size_t n = mesh_.nCells();
+    for (int d = 0; d < 3; ++d) {
+        auto& f = buoyancySources_[static_cast<std::size_t>(d)];
+        if (f.size() != n) f = Field<Dim>(mesh_, 0.0);
+    }
+    double* ptrs[3] = {buoyancySources_[0].values().data(),
+                       buoyancySources_[1].values().data(),
+                       buoyancySources_[2].values().data()};
+    const double* tPtr = energy_->temperature().values().data();
+    computeBuoyancySources(rho_, config_.beta, config_.tRef,
+                           {config_.gravityX, config_.gravityY, config_.gravityZ},
+                           tPtr, n, ptrs);
+}
+
+template<std::size_t Dim>
 const Field<Dim>& CFDSolver<Dim>::zeroSource_() const {
     if (!zeroSourceInitialized_ || zeroSourceCache_.size() != mesh_.nCells()) {
         zeroSourceCache_ = Field<Dim>(mesh_, 0.0);
@@ -1024,7 +1044,7 @@ void CFDSolver<Dim>::solveMomentumComponent_(std::size_t d, VectorField<Dim>& uS
     momBCs.faceBC = &bcDiscretization().faceBCs();
 
     momentum_.assembleWithConvection(d, boundVelocity(), pressureGrad,
-                                     zeroSource_(),
+                                     buoyancyActive_ ? buoyancySources_[d] : zeroSource_(),
                                      bcDiscretization().dirichletMask(d), bcDiscretization().dirichletVals(d),
                                      momA, momB, momDiag_,
                                      config_.convectionScheme,

@@ -123,6 +123,13 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_energyCheck = cfdUi.energyCheck;
     m_cp = cfdUi.cpSpin;
     m_conductivity = cfdUi.conductivitySpin;
+    m_buoyancyCheck = cfdUi.buoyancyCheck;
+    m_gravityPreset = cfdUi.gravityPresetCombo;
+    m_gravityX = cfdUi.gravityXEdit;
+    m_gravityY = cfdUi.gravityYEdit;
+    m_gravityZ = cfdUi.gravityZEdit;
+    m_beta = cfdUi.betaEdit;
+    m_tRef = cfdUi.tRefEdit;
 
     m_alphaK = cfdUi.alphaKSpin;
     m_alphaW = cfdUi.alphaWSpin;
@@ -193,6 +200,50 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     condVal->setNotation(QDoubleValidator::StandardNotation);
     m_conductivity->setValidator(condVal);
     m_conductivity->setText("0.026");
+    // Boussinesq buoyancy controls (energy-gated).
+    if (m_gravityPreset) {
+        m_gravityPreset->addItems({tr("-Y (down)"), tr("-Z"), tr("+Y"), tr("+Z"), tr("Custom")});
+        m_gravityPreset->setCurrentIndex(0);
+    }
+    auto* gravVal = new QDoubleValidator(-1e5, 1e5, 10, this);
+    gravVal->setNotation(QDoubleValidator::StandardNotation);
+    for (auto* e : {m_gravityX, m_gravityY, m_gravityZ}) {
+        if (e) e->setValidator(gravVal);
+    }
+    if (m_gravityX) m_gravityX->setText("0");
+    if (m_gravityY) m_gravityY->setText("-9.81");
+    if (m_gravityZ) m_gravityZ->setText("0");
+    auto* betaVal = new QDoubleValidator(0.0, 1e12, 10, this);
+    betaVal->setNotation(QDoubleValidator::StandardNotation);
+    if (m_beta) { m_beta->setValidator(betaVal); m_beta->setText("0"); }
+    auto* tRefVal = new QDoubleValidator(0.0, 1e12, 10, this);
+    tRefVal->setNotation(QDoubleValidator::StandardNotation);
+    if (m_tRef) { m_tRef->setValidator(tRefVal); m_tRef->setText("300"); }
+    if (m_gravityPreset) {
+        connect(m_gravityPreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int idx) {
+                    static constexpr double kPresets[4][3] = {
+                        {0.0, -9.81, 0.0}, {0.0, 0.0, -9.81},
+                        {0.0, 9.81, 0.0}, {0.0, 0.0, 9.81}};
+                    if (idx >= 0 && idx < 4) {
+                        if (m_gravityX) m_gravityX->setText(QString::number(kPresets[idx][0], 'g', 10));
+                        if (m_gravityY) m_gravityY->setText(QString::number(kPresets[idx][1], 'g', 10));
+                        if (m_gravityZ) m_gravityZ->setText(QString::number(kPresets[idx][2], 'g', 10));
+                    }
+                    syncBuoyancyControls();
+                    emit settingsChanged();
+                });
+    }
+    if (m_buoyancyCheck) {
+        connect(m_buoyancyCheck, &QCheckBox::toggled, this, [this](bool) {
+            syncBuoyancyControls();
+            emit settingsChanged();
+        });
+    }
+    if (m_energyCheck) {
+        connect(m_energyCheck, &QCheckBox::toggled, this, [this](bool) { syncBuoyancyControls(); });
+    }
+    syncBuoyancyControls();
     m_alphaP->setRange(0.01, 1.0); m_alphaP->setDecimals(2); m_alphaP->setValue(0.3);
     m_scheme->addItems({"Upwind", "Central", "Second-Order Upwind"});
     m_scheme->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -331,6 +382,19 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     qobject_cast<QVBoxLayout*>(content->layout())->addStretch();
     installWheelGuard(content);
     setContent(content, true);
+}
+
+void CfdCasePage::syncBuoyancyControls() {
+    const bool energyOn = m_energyCheck && m_energyCheck->isChecked();
+    const bool buoyOn = energyOn && m_buoyancyCheck && m_buoyancyCheck->isChecked();
+    if (m_buoyancyCheck) m_buoyancyCheck->setEnabled(energyOn);
+    if (m_gravityPreset) m_gravityPreset->setEnabled(buoyOn);
+    if (m_beta) m_beta->setEnabled(buoyOn);
+    if (m_tRef) m_tRef->setEnabled(buoyOn);
+    const bool custom = m_gravityPreset && m_gravityPreset->currentIndex() == 4;
+    for (auto* e : {m_gravityX, m_gravityY, m_gravityZ}) {
+        if (e) e->setEnabled(buoyOn && custom);
+    }
 }
 
 void CfdCasePage::syncTimeDependencies() {
@@ -538,6 +602,29 @@ void CfdCasePage::applySettings(const cfd::CaseSettings& s) {
             mat && mat->conductivity > 0.0 ? mat->conductivity : s.conductivity, 'g', 10));
         m_conductivity->setReadOnly(mat && mat->conductivity > 0.0);
     }
+    if (m_buoyancyCheck) m_buoyancyCheck->setChecked(s.buoyancy);
+    if (m_beta) m_beta->setText(QString::number(s.beta, 'g', 10));
+    if (m_tRef) m_tRef->setText(QString::number(s.tRef, 'g', 10));
+    if (m_gravityX) m_gravityX->setText(QString::number(s.gravityX, 'g', 10));
+    if (m_gravityY) m_gravityY->setText(QString::number(s.gravityY, 'g', 10));
+    if (m_gravityZ) m_gravityZ->setText(QString::number(s.gravityZ, 'g', 10));
+    if (m_gravityPreset) {
+        static constexpr double kPresets[4][3] = {
+            {0.0, -9.81, 0.0}, {0.0, 0.0, -9.81}, {0.0, 9.81, 0.0}, {0.0, 0.0, 9.81}};
+        int preset = 4; // Custom
+        for (int i = 0; i < 4; ++i) {
+            if (std::abs(s.gravityX - kPresets[i][0]) < 1e-9
+                && std::abs(s.gravityY - kPresets[i][1]) < 1e-9
+                && std::abs(s.gravityZ - kPresets[i][2]) < 1e-9) {
+                preset = i;
+                break;
+            }
+        }
+        // Block signals so applying a preset does not rewrite the edits.
+        const QSignalBlocker blocker(m_gravityPreset);
+        m_gravityPreset->setCurrentIndex(preset);
+    }
+    syncBuoyancyControls();
 
     m_advancedDlg->setSettings(s);
 
@@ -650,6 +737,15 @@ void CfdCasePage::collectSettings() {
         if (okCp && cpVal > 0.0) s.cp = cpVal;
         if (okK && kVal >= 0.0) s.conductivity = kVal;
     }
+    s.buoyancy = s.energy && m_buoyancyCheck && m_buoyancyCheck->isChecked();
+    if (m_beta) {
+        const double v = readNumeric(m_beta, s.beta);
+        s.beta = v >= 0.0 ? v : 0.0;
+    }
+    if (m_tRef) s.tRef = readNumeric(m_tRef, s.tRef);
+    if (m_gravityX) s.gravityX = readNumeric(m_gravityX, s.gravityX);
+    if (m_gravityY) s.gravityY = readNumeric(m_gravityY, s.gravityY);
+    if (m_gravityZ) s.gravityZ = readNumeric(m_gravityZ, s.gravityZ);
 
     // Advanced dialog owns these fields.
     m_advancedDlg->collectInto(s);

@@ -76,6 +76,7 @@ private:
     // is the only place that spells it out.
     void refreshRunControls();
     void syncTimeDependencies();
+    void syncBuoyancyControls();
     void rebuildPatchTable();
     void collectSettings();
     void applySettings(const cfd::CaseSettings& s);
@@ -112,6 +113,13 @@ private:
     QCheckBox* m_energyCheck = nullptr;
     QLineEdit* m_cp = nullptr;
     QLineEdit* m_conductivity = nullptr;
+    QCheckBox* m_buoyancyCheck = nullptr;
+    QComboBox* m_gravityPreset = nullptr;
+    QLineEdit* m_gravityX = nullptr;
+    QLineEdit* m_gravityY = nullptr;
+    QLineEdit* m_gravityZ = nullptr;
+    QLineEdit* m_beta = nullptr;
+    QLineEdit* m_tRef = nullptr;
 
 
     QPushButton* m_bcEditBtn = nullptr;

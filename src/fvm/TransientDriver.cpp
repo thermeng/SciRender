@@ -19,6 +19,7 @@ using cfd::ResolvedStoppingPolicy;
 
 template<std::size_t Dim>
 void TransientDriver<Dim>::solveMomentumTransient_(VectorField<Dim>& uStar, const VectorField<Dim>& velocityOld) {
+    solver_.refreshBuoyancySources_();
     // Must use the same gradient operator as the pressure correction.
     solver_.pressureGradientCalc_->compute(solver_.boundPressure(), solver_.pressureGrad_);
     if constexpr (Dim == 2) {

@@ -156,13 +156,20 @@ struct CaseSettings {
     // material is selected they carry its properties. Empty or "Custom"
     // means hand-typed values (also the behaviour of pre-material case files).
     std::string materialName;
-    // Passive energy equation: temperature transported by the flow with
-    // constant properties; no buoyancy feedback into momentum.
+    // Energy equation: temperature transported by the flow with
+    // constant properties; optional Boussinesq buoyancy feedback into
+    // momentum (see buoyancy fields below).
     // alpha = conductivity / (rho * cp); turbulent part adds nut / 0.85.
     bool energy = false;
     double cp = 1005.0;          // J/(kg.K)
     double conductivity = 0.026; // W/(m.K)
     double alphaT = 0.9;         // temperature under-relaxation
+    // Boussinesq buoyancy (requires energy): momentum source
+    // -rho*beta*(T-tRef)*gravity. beta = 0 (or buoyancy off) is a no-op.
+    bool buoyancy = false;
+    double gravityX = 0.0, gravityY = -9.81, gravityZ = 0.0; // m/s^2
+    double beta = 0.0;  // thermal expansion coefficient (1/K)
+    double tRef = 300.0; // reference temperature (K)
     StoppingCriteria stopping = defaultStoppingCriteria();
     bool normalizeResiduals = true;
     std::size_t residualNormalizationIterations = 5;

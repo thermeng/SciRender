@@ -95,6 +95,8 @@ scirender_add_test_suite(scirender_fvm_tests
         fvm/cavity_msh_test.cpp
         fvm/energy_solve_test.cpp
         fvm/skewed_tet_solve_test.cpp
+        fvm/buoyancy_test.cpp
+        fvm/thermal_cavity_test.cpp
     LIBRARIES
         FvmCore
         CfdLib
@@ -158,6 +160,12 @@ scirender_add_test_suite(scirender_cfd_tests
         CoreLib
     REGISTRIES
         "${CMAKE_CURRENT_SOURCE_DIR}/cfd/known_failures.txt")
+# Case codec is Qt-dependent; link QtCore when available (app builds).
+# The codec test case is __has_include-guarded so the Qt-free tests
+# preset still builds (case excluded there).
+if(TARGET Qt6::Core)
+    target_link_libraries(scirender_cfd_tests PRIVATE Qt6::Core)
+endif()
 
 # ---------------------------------------------------------------------------
 # responsive inspector layout scaffolding (Qt Widgets app-enabled checks)
