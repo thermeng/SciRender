@@ -24,9 +24,9 @@
 
 Qt 6 + OpenGL 4.6 scientific rendering application. Loads VTK XML (`.vtu`, `.vts`, `.vti`, `.vtp`, `.vtr`, `.vtm` multi-block), VTK legacy (`.vtk`), STL, and OBJ meshes, plus `.pvd` time-series collections. Maps scalar data to surface colormaps, draws instanced vector-field arrow glyphs, integrates streamlines, renders particle traces, Line Integral Convolution (LIC), volume ray-marching, and isosurface extraction via marching cubes. Streams `.pvd` animations and exports them to MJPEG AVI video or PNG frame sequences.
 
-Includes a CFD module: a steady/transient finite-volume (SIMPLE/PISO) solver with k-omega SST turbulence, 2D/3D unstructured mesh support, boundary conditions (velocity inlet, pressure outlet, walls, symmetry), transient restart, and `.scfd` case save/load with full field and clock preservation.
+Includes a CFD module: a steady/transient finite-volume (SIMPLE/PISO) solver with k-omega SST turbulence, an energy equation with optional Boussinesq buoyancy (gravity vector, thermal expansion coefficient, reference temperature), 2D/3D unstructured mesh support, boundary conditions (velocity inlet, pressure outlet, walls, symmetry), transient restart, and `.scfd` case save/load with full field and clock preservation.
 
-Features include a 5-direction PBR-calibrated lighting kit, axis triad overlay with pole-view handling, axis-aligned clipping and slice planes, wireframe overlay, GPU-compute level-of-detail (LOD), depth-peel order-independent transparency (1–8 layers), orthographic/perspective projection, screenshot export, and a rich Qt Widgets sidebar with per-page control panels.
+Features include a 5-direction PBR-calibrated lighting kit, axis triad overlay with pole-view handling, a coordinate bounding-box grid with shaded far planes and per-axis tick labels, axis-aligned clipping and slice planes, wireframe overlay, GPU-compute level-of-detail (LOD), depth-peel order-independent transparency (1–8 layers), orthographic/perspective projection, screenshot export, and a responsive Qt Widgets inspector sidebar (resizable, wrapping form rows, collapsible grouped sections) with 16 per-page control panels.
 
 ## Download (no build needed)
 
@@ -39,7 +39,7 @@ Then drag-drop a `.vtu`/`.vts`/`.vti`/`.vtp`/`.vtr`/`.vtm`/`.vtk`/`.stl`/`.obj`/
 
 ## Build (for developers)
 
-Requires **Qt 6** (Core, Gui, Widgets, OpenGLWidgets), **OpenGL 4.6**, a C++20 compiler, CMake ≥ 3.19, and **ZLIB** (system-installed or auto-detected via `ZLIB_ROOT`). GLAD, GLM, pugixml, LZ4, and LZMA are vendored under `vendor/`, no install needed.
+Requires **Qt 6** (Core, Gui, Widgets, OpenGLWidgets), **OpenGL 4.6**, a C++20 compiler, CMake ≥ 3.19, and **ZLIB** (system-installed or auto-detected via `ZLIB_ROOT`). GLAD, GLM, pugixml, LZ4, and LZMA are vendored under `vendor/`, no install needed; CGNS/HDF5 are fetched on demand by `python tools/build_vendored_deps.py` (the bbox label atlas also uses Qt's bundled FreeType, no extra install).
 
 ```bash
 cmake -G Ninja -S . -B build -DCMAKE_PREFIX_PATH="<path-to-Qt6>"
@@ -73,7 +73,8 @@ C:/Qt/6.11.1/mingw_64/bin/windeployqt.exe --release --compiler-runtime package/S
 - Isosurface extraction via marching cubes (debounced async computation) shaded by the colormap LUT with PBR lighting; participates in depth-peel transparency and LOD.
 - Colorbar legend overlay (GPU-composited) with tick count, fixed-range window, palette/reverse/bands; independent colorbars per field.
 - Clipping (axis-aligned planes), slicing (textured quads), scalar threshold filter, wireframe overlay, flat/smooth shading, cull modes, surface/point toggles, point/line width, surface opacity, orthographic/perspective projection, auto-rotate.
-- Axis triad overlay with pole-view handling; bounding-box wireframe; quality overlays (degenerate triangle, open-edge, non-manifold edge).
+- Axis triad overlay with pole-view handling; coordinate bounding-box grid: expanded room-corner frame with shaded far planes, grid lines, thick plane-intersection edges, and FreeType SDF tick labels (bundled DejaVu Sans, gizmo-sized, per-axis colored) bound to the grid planes; quality overlays (degenerate triangle, open-edge, non-manifold edge).
+- Responsive inspector sidebar: drag-resizable (240 px minimum, width preserved per page), shared wrapping form rows that reflow label-above-field when narrow, collapsible sections that own their items in bordered groups, and a rendered layout sweep + static contract guarding every page at 240/300/480 px.
 - Screenshot export (PNG/JPEG/BMP, 5 resolution levels, 3 AA presets) capturing colorbar and gizmo.
 - Recent files (MRU capped at 8) and Clear Mesh.
 
@@ -96,6 +97,8 @@ SciRender includes a finite-volume CFD solver for steady and transient incompres
 - Momentum convection schemes: upwind, central, second-order upwind.
 - Pressure correction with optional AMG or ILU/BiCGSTAB linear solvers; Rhie-Chow collocated interpolation; SIMPLEC option.
 - k-omega SST turbulence model with wall functions optional; turbulence intensity and inlet k/omega per velocity-inlet patch.
+- Passive energy equation (temperature transport with material cp/conductivity and fixed-temperature/adiabatic wall BCs), with optional **Boussinesq buoyancy**: gravity vector (presets −Y/−Z/+Y/+Z or custom), thermal expansion coefficient β and reference temperature; coupled into momentum in both SIMPLE and transient loops. Validated on the thermally driven cavity (de Vahl Davis Nusselt numbers).
+- Material library (Air, Water, user-defined) supplying density/viscosity/cp/conductivity presets.
 - Transient: backward-Euler or BDF2 time stepping, adaptive CFL-limited dt, PISO outer correctors, non-orthogonal correctors, `.pvd`/`.vtu` per-step output.
 
 **Boundary conditions**
@@ -119,7 +122,8 @@ SciRender includes a finite-volume CFD solver for steady and transient incompres
 | `src/field/` | Cell fields (`Field`, `VectorField`) with aligned buffers |
 | `src/render/` | OpenGL renderer: lighting (5-dir kit), mesh/LOD upload, vector glyphs, streamlines, particles, volume pass, LIC, colormap manager, colorbar, axis triad, overlays, depth-peel, screenshot, animation playback + AVI/PNG exporter |
 | `src/shaders/` | GLSL vertex/fragment/geometry/compute shaders and LOD compute shaders |
-| `src/ui/` | Qt Widgets main window, 12 sidebar pages (including CFD case page), animation export dialog, viewport widget, colorbar style dialog |
+| `src/ui/` | Qt Widgets main window, 16 sidebar pages (including CFD case page), animation export dialog, viewport widget, colorbar style dialog |
+| `src/resources/fonts/` | Bundled DejaVu Sans (OFL) for the bbox SDF label atlas |
 | `tests/` | Regression suite (doctest + CTest) against `CoreLib`/`FvmCore`/`CfdLib`/`RenderCore`; no Qt or OpenGL needed |
 | `tools/` | Developer CLI diagnostics (not part of the test suite) |
 | `samples/` | VTK/STL fixtures and `.scfd`/`.msh` CFD samples |
