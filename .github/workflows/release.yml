@@ -28,25 +28,31 @@ jobs:
       - name: Install matching MinGW toolchain
         shell: pwsh
         run: |
+          # The runner image ships the MinGW toolchain that Qt was built with
+          # (aqtinstall pulls it in as part of the desktop package), so it is
+          # already present at Qt's Tools directory. Installing it a second
+          # time via aqt install-tool is not needed and fails on the current
+          # aqt build: 'qt.tools.win64_mingw1310' is not a registered tool
+          # variant name. Point every step at the toolchain Qt actually ships.
           $qtRoot = Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent
-          if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
-            Write-Error "python not on PATH; install-qt-action did not provide it"
-            exit 1
-          }
-          python -m aqt install-tool -O $qtRoot windows desktop tools_mingw qt.tools.win64_mingw1310
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $mingwBin = Join-Path $qtRoot 'Tools/mingw1310_64/bin'
           if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) {
             Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"
+            Write-Error "qtRoot=$qtRoot"
             exit 1
           }
+          & (Join-Path $mingwBin 'g++.exe') --version | Select-Object -First 1
 
       - name: Build vendored CGNS/HDF5 stack
         shell: pwsh
         run: |
           $qtBin = Join-Path $env:QT_ROOT_DIR 'bin'
           $mingwBin = Join-Path (Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent) 'Tools/mingw1310_64/bin'
-          if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) { Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"; exit 1 }
+          if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) {
+            Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"
+            Write-Error "qtRoot=$($env:QT_ROOT_DIR)"
+            exit 1
+          }
           "$qtBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "$mingwBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           $env:PATH = "$qtBin;$mingwBin;$env:PATH"
