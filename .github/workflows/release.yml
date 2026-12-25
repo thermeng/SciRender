@@ -25,19 +25,33 @@ jobs:
       - name: Install Ninja
         run: choco install ninja -y
 
+      - name: Install matching MinGW toolchain
+        shell: pwsh
+        run: |
+          $qtRoot = Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent
+          if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
+            Write-Error "python not on PATH; install-qt-action did not provide it"
+            exit 1
+          }
+          python -m aqt install-tool -O $qtRoot windows desktop tools_mingw qt.tools.win64_mingw1310
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $mingwBin = Join-Path $qtRoot 'Tools/mingw1310_64/bin'
+          if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) {
+            Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"
+            exit 1
+          }
+
       - name: Build vendored CGNS/HDF5 stack
         shell: pwsh
         run: |
           $qtBin = Join-Path $env:QT_ROOT_DIR 'bin'
           $mingwBin = Join-Path (Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent) 'Tools/mingw1310_64/bin'
-          if (-not (Test-Path $mingwBin)) {
-            $found = Get-Command g++ -ErrorAction SilentlyContinue
-            if ($found) { $mingwBin = Split-Path $found.Source -Parent }
-          }
-          if (-not (Test-Path $mingwBin)) { Write-Error "MinGW compiler not found for vendored build"; exit 1 }
+          if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) { Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"; exit 1 }
           "$qtBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           "$mingwBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           $env:PATH = "$qtBin;$mingwBin;$env:PATH"
+          $env:CC = Join-Path $mingwBin 'gcc.exe'
+          $env:CXX = Join-Path $mingwBin 'g++.exe'
           python tools/build_vendored_deps.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -48,15 +62,21 @@ jobs:
         # MinGW runtime from a different toolchain than the one Qt was built
         # with and the executable dies at load time (0xc0000139). Tests belong
         # in their own job, not in the packaging path.
+        # The matched compilers are passed explicitly so configure and the final
+        # link both use the Qt-matched MinGW runtime instead of a stray g++.
         shell: pwsh
         run: |
           $prefix = "${{ github.workspace }}/build-vendored-lib/install"
           $qtRoot = $env:QT_ROOT_DIR.Replace('\','/')
+          $mingwBin = Join-Path (Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent) 'Tools/mingw1310_64/bin'
+          if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) { Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"; exit 1 }
           cmake -G Ninja -S . -B build-release `
             -DCMAKE_BUILD_TYPE=Release `
             -DSCIRENDER_BUILD_TESTS=OFF `
             "-DCMAKE_PREFIX_PATH=$prefix;$qtRoot" `
-            "-DZLIB_ROOT=$prefix" 2>&1 | Tee-Object -FilePath configure.log
+            "-DZLIB_ROOT=$prefix" `
+            "-DCMAKE_C_COMPILER=$mingwBin\gcc.exe" `
+            "-DCMAKE_CXX_COMPILER=$mingwBin\g++.exe" 2>&1 | Tee-Object -FilePath configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not (Select-String -Path configure.log -Pattern 'CGNS mesh import ENABLED')) {
             Write-Error 'CGNS support did not enable in the release configure'
@@ -79,9 +99,8 @@ jobs:
       - name: Copy correct MinGW runtime DLLs
         run: |
           $packageDir = "package"
-          $mingwBin = Split-Path (Get-Command g++ -ErrorAction SilentlyContinue).Source -Parent
-          if (-not $mingwBin) { $mingwBin = "$env:QT_ROOT_DIR\..\..\Tools\mingw1310_64\bin" }
-          if (-not (Test-Path $mingwBin)) { Write-Error "Cannot find MinGW bin directory"; exit 1 }
+          $mingwBin = Join-Path (Split-Path (Split-Path $env:QT_ROOT_DIR -Parent) -Parent) 'Tools\mingw1310_64\bin'
+          if (-not (Test-Path (Join-Path $mingwBin 'g++.exe'))) { Write-Error "MinGW 13.1.0 toolchain not found at $mingwBin"; exit 1 }
           foreach ($dll in @("libstdc++-6.dll", "libgcc_s_seh-1.dll", "libwinpthread-1.dll", "libgomp-1.dll")) {
             $src = Join-Path $mingwBin $dll
             if (Test-Path $src) { Copy-Item $src $packageDir -Force } else { Write-Warning "Missing: $src" }
