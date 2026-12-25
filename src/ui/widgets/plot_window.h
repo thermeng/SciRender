@@ -12,7 +12,7 @@
 #include "line_plot_widget.h"
 #include "monitor_plot_widget.h"
 #include "monitor_panel.h"
-#include "render/settings/render_settings.h" // complete type: updateMonitorDisplay names PlotMonitorDisplay
+#include "ui/render_settings.h" // complete type: updateMonitorDisplay names PlotMonitorDisplay
 class QComboBox;
 class QPushButton;
 class QStackedWidget;

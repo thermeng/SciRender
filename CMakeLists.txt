@@ -16,6 +16,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # ---------------------------------------------------------------------------
 option(SCIRENDER_BUILD_APP   "Build the SciRender application"   ON)
 option(SCIRENDER_BUILD_TESTS "Build the test suite"               ON)
+option(SCIRENDER_BUILD_RENDERLIB "Build the Qt-free RenderLib"    ON)
 
 # MinGW workaround for Qt exception handling
 if(MINGW)
@@ -66,6 +67,10 @@ if(SCIRENDER_ENABLE_CGNS)
     endif()
 endif()
 
+if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_RENDERLIB)
+    find_package(OpenGL REQUIRED)
+endif()
+
 if(SCIRENDER_BUILD_APP)
     set(CMAKE_AUTOMOC ON)
     set(CMAKE_AUTORCC ON)
@@ -73,10 +78,9 @@ if(SCIRENDER_BUILD_APP)
     set(CMAKE_AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/forms")
 
     find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGLWidgets Svg Concurrent)
-    find_package(OpenGL REQUIRED)
 endif()
 
-if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
+if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
     # -----------------------------------------------------------------------
     # 2. Vendor Libraries
     # -----------------------------------------------------------------------
@@ -296,25 +300,35 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/render/streamlines/domain/Sampling.cpp
         src/render/streamlines/integrate/Integration.cpp
         src/render/streamlines/geometry/GeometryBuilder.cpp
+        src/render/foundation/host_services.cpp
+        src/render/foundation/colorbar_store.cpp
         src/render/foundation/gl_raii.cpp
         src/render/passes/VectorTextureCache.cpp
+        src/render/overlays/AviMjpegWriter.cpp
+        src/render/foundation/TextRaster.cpp
+        src/render/foundation/stb_impl.cpp
+        src/render/overlays/gizmo.cpp
+        src/render/overlays/screenshot_capture.cpp
+        src/render/settings/async_task.cpp
+        src/render/settings/animation_controller.cpp
+        src/render/settings/animation_exporter_core.cpp
     )
     target_link_libraries(RenderCore PUBLIC CoreLib glad)
+    target_include_directories(RenderCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/stb")
 endif()
 
-if(SCIRENDER_BUILD_APP)
+if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_RENDERLIB)
     # -----------------------------------------------------------------------
     # 4. RenderLib — renderer, GL managers, streamlines, glyphs, overlays
+    #    (Qt-free: links only CoreLib/RenderCore/glad/OpenGL)
     # -----------------------------------------------------------------------
     add_library(RenderLib STATIC
         src/render/foundation/renderer.cpp
-        src/render/settings/render_settings.cpp
-        src/render/settings/render_settings_apply.cpp
+        src/render/settings/render_settings_core.cpp
         src/render/settings/isosurface_controller.cpp
         src/render/settings/plane_section_controller.cpp
         src/render/settings/derived_volume_controller.cpp
-        src/render/settings/animation_controller.cpp
-        src/render/settings/AnimationExporter.cpp
+
         src/render/foundation/LightingModel.cpp
         src/render/passes/ColormapManager.cpp
         src/render/passes/MeshGLManager.cpp
@@ -329,7 +343,6 @@ if(SCIRENDER_BUILD_APP)
         src/render/passes/DepthPeelPass.cpp
         src/render/passes/LodScheduler.cpp
         src/render/passes/PlotKernel.cpp
-        src/render/overlays/gizmo.cpp
         src/render/overlays/light_markers.cpp
         src/render/overlays/colorbar_overlay.cpp
         src/render/overlays/BBoxOverlay.cpp
@@ -338,21 +351,13 @@ if(SCIRENDER_BUILD_APP)
         src/render/overlays/LineProbeOverlay.cpp
         src/render/overlays/ProbeOverlay.cpp
         src/render/streamlines/StreamlineController.cpp
-        src/render/overlays/screenshot_capture.cpp
-        src/render/overlays/AviMjpegWriter.cpp
     )
-    target_link_libraries(RenderLib PUBLIC CoreLib RenderCore glad OpenGL::GL
-        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGLWidgets)
-    # Bundled FreeType (bbox SDF atlas glyph outlines); optional module —
-    # the overlay falls back to stroke glyphs when it is unavailable.
-    find_package(Qt6 COMPONENTS BundledFreetype QUIET)
-    if(TARGET Qt6::BundledFreetype)
-        target_link_libraries(RenderLib PRIVATE Qt6::BundledFreetype)
-        # The bundled target carries no INTERFACE include directories;
-        # BBoxOverlay needs <ft2build.h> from Qt's QtFreetype headers.
-        target_include_directories(RenderLib PRIVATE "${Qt6_DIR}/../../../include/QtFreetype")
-    endif()
+    target_link_libraries(RenderLib PUBLIC CoreLib RenderCore glad OpenGL::GL)
+    set_target_properties(RenderLib PROPERTIES AUTOMOC OFF)
 
+endif()
+
+if(SCIRENDER_BUILD_APP)
     # -----------------------------------------------------------------------
     # 5. Main Application Target
     # -----------------------------------------------------------------------
@@ -365,6 +370,11 @@ if(SCIRENDER_BUILD_APP)
         src/app/cli_runner.h
         src/ui/viewport_widget.cpp
         src/ui/viewport_widget.h
+        src/ui/render_settings.cpp
+        src/ui/render_settings.h
+        src/ui/render_settings_apply.cpp
+        src/ui/animation_exporter.cpp
+        src/ui/animation_exporter.h
         src/ui/colorbar_style_dialog.cpp
         src/ui/colorbar_style_dialog.h
         src/ui/uikit.cpp
@@ -474,7 +484,8 @@ if(SCIRENDER_BUILD_APP)
         APP_ICON_SRC="${APP_ICON_PATH}"
     )
 
-    target_link_libraries(SciRender PRIVATE CoreLib RenderLib CfdLib Qt6::Svg)
+    target_link_libraries(SciRender PRIVATE CoreLib RenderLib CfdLib
+        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGLWidgets Qt6::Concurrent Qt6::Svg)
 
     # Standard Qt6 Project Setup (Handles deployment dynamic copying)
     qt_standard_project_setup()

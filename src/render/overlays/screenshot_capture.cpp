@@ -1,12 +1,83 @@
 #include "render/overlays/screenshot_capture.h"
 
-#include <QImage>
-#include <QFileInfo>
-#include <QDebug>
+#include "render/foundation/host_services.h"
+
+#include <stb_image_write.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <fstream>
 #include <cstring>
 #include <vector>
 
-#include "render/foundation/renderer.h"
+namespace {
+
+bool endsWithCI(const std::string& s, const char* suffix) {
+    const std::size_t n = std::strlen(suffix);
+    if (s.size() < n) return false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const unsigned char a = static_cast<unsigned char>(s[s.size() - n + i]);
+        const unsigned char b = static_cast<unsigned char>(suffix[i]);
+        if (std::tolower(a) != std::tolower(b)) return false;
+    }
+    return true;
+}
+
+std::string hex32(unsigned int v) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%x", v);
+    return buf;
+}
+
+} // namespace
+
+bool saveImageFile(const std::string& path, const PixelBuffer& img, int jpegQuality) {
+    if (path.empty() || img.width <= 0 || img.height <= 0) return false;
+    if (img.channels != 3 && img.channels != 4) return false;
+    const std::size_t need = static_cast<std::size_t>(img.width) * img.height * img.channels;
+    if (img.pixels.size() < need) return false;
+
+    // Encode to memory, then write via a UTF-8 path (stb's filename APIs
+    // are ANSI on Windows and would mangle non-ASCII names).
+    struct MemWriter { std::vector<uint8_t> bytes; };
+    MemWriter mw;
+    auto writeFn = [](void* ctx, void* data, int size) {
+        auto* m = static_cast<MemWriter*>(ctx);
+        auto* b = static_cast<const uint8_t*>(data);
+        m->bytes.insert(m->bytes.end(), b, b + size);
+    };
+
+    int ok = 0;
+    if (endsWithCI(path, ".png")) {
+        ok = stbi_write_png_to_func(writeFn, &mw, img.width, img.height, img.channels,
+                                    img.pixels.data(), img.width * img.channels);
+    } else if (endsWithCI(path, ".jpg") || endsWithCI(path, ".jpeg")) {
+        if (img.channels == 4) {
+            std::vector<uint8_t> rgb(static_cast<std::size_t>(img.width) * img.height * 3);
+            for (std::size_t i = 0, o = 0; i + 3 < img.pixels.size() && o + 2 < rgb.size(); i += 4, o += 3) {
+                rgb[o] = img.pixels[i];
+                rgb[o + 1] = img.pixels[i + 1];
+                rgb[o + 2] = img.pixels[i + 2];
+            }
+            ok = stbi_write_jpg_to_func(writeFn, &mw, img.width, img.height, 3, rgb.data(), jpegQuality);
+        } else {
+            ok = stbi_write_jpg_to_func(writeFn, &mw, img.width, img.height, 3, img.pixels.data(), jpegQuality);
+        }
+    } else if (endsWithCI(path, ".bmp")) {
+        ok = stbi_write_bmp_to_func(writeFn, &mw, img.width, img.height, img.channels,
+                                    img.pixels.data());
+    } else {
+        return false;
+    }
+    if (ok != 1 || mw.bytes.empty()) return false;
+
+    std::ofstream out(utf8Path(path), std::ios::binary | std::ios::trunc);
+    if (!out) return false;
+    out.write(reinterpret_cast<const char*>(mw.bytes.data()),
+              static_cast<std::streamsize>(mw.bytes.size()));
+    return out.good();
+}
 
 // ---------------------------------------------------------------------------
 // Persistent FBO helpers
@@ -55,7 +126,7 @@ void ScreenshotCapture::ensureDisplayFbo(int w, int h, int samples) {
 
     const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
-        qWarning() << "Display FBO incomplete: 0x" << Qt::hex << status;
+        logMsg(LogLevel::Warning, "Display FBO incomplete: " + hex32(status));
         m_displayFbo.reset();
         m_displayColor.reset();
         m_displayDepth.reset();
@@ -103,7 +174,7 @@ void ScreenshotCapture::ensureScreenshotFbo(int w, int h, int samples) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, m_screenshotDepth);
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        qWarning() << "Screenshot FBO incomplete: 0x" << Qt::hex << glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        logMsg(LogLevel::Warning, "Screenshot FBO incomplete: " + hex32(glCheckFramebufferStatus(GL_FRAMEBUFFER)));
         m_screenshotFbo.reset();
         m_screenshotColor.reset();
         m_screenshotDepth.reset();
@@ -135,7 +206,7 @@ void ScreenshotCapture::ensureResolveFbo(int w, int h) {
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_resolveColor);
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-        qWarning() << "Resolve FBO incomplete: 0x" << Qt::hex << glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        logMsg(LogLevel::Warning, "Resolve FBO incomplete: " + hex32(glCheckFramebufferStatus(GL_FRAMEBUFFER)));
         m_resolveFbo.reset();
         m_resolveColor.reset();
     }
@@ -240,9 +311,10 @@ void ScreenshotCapture::restoreState(const GlState& s) {
 // ---------------------------------------------------------------------------
 // Main readback + save
 // ---------------------------------------------------------------------------
-QImage ScreenshotCapture::readFboToImage(GLuint fboId, int w, int h, int samples,
-                                         bool transparent) {
-    if (fboId == 0 || w <= 0 || h <= 0) return QImage();
+PixelBuffer ScreenshotCapture::readFboToPixels(GLuint fboId, int w, int h, int samples,
+                                               bool transparent) {
+    PixelBuffer out;
+    if (fboId == 0 || w <= 0 || h <= 0) return out;
 
     const bool readTransparent = transparent;
     const int channels = readTransparent ? 4 : 3;
@@ -276,45 +348,44 @@ QImage ScreenshotCapture::readFboToImage(GLuint fboId, int w, int h, int samples
     // --- Restore GL state ---
     restoreState(state);
 
-    // --- Flip vertically (GL origin is bottom-left) ---
-    const size_t stride = (rawRow + 3) & ~size_t(3);
-    std::vector<unsigned char> flipped(stride * static_cast<size_t>(h), 0);
+    // --- Flip vertically (GL origin is bottom-left), tightly packed ---
+    out.width = w;
+    out.height = h;
+    out.channels = channels;
+    out.pixels.assign(rawRow * static_cast<std::size_t>(h), 0);
     for (int y = 0; y < h; ++y) {
-        std::memcpy(flipped.data() + static_cast<size_t>(y) * stride,
-                    raw.data() + static_cast<size_t>(h - 1 - y) * rawRow, rawRow);
+        std::memcpy(out.pixels.data() + static_cast<std::size_t>(y) * rawRow,
+                    raw.data() + static_cast<std::size_t>(h - 1 - y) * rawRow, rawRow);
     }
-
-    QImage::Format qf = readTransparent ? QImage::Format_RGBA8888 : QImage::Format_RGB888;
-    return QImage(flipped.data(), w, h, static_cast<int>(stride), qf).copy();
+    return out;
 }
 
 ScreenshotCapture::Result ScreenshotCapture::readFboAndSave(
     GLuint fboId, int w, int h, int samples,
-    bool transparent, const QString& path) {
+    bool transparent, const std::string& path) {
 
     Result result;
     result.savedPath = path;
 
-    if (fboId == 0 || path.isEmpty() || w <= 0 || h <= 0)
+    if (fboId == 0 || path.empty() || w <= 0 || h <= 0)
         return result;
 
-    const bool isPng  = path.endsWith(".png", Qt::CaseInsensitive);
-    const bool isJpeg = path.endsWith(".jpg", Qt::CaseInsensitive) || path.endsWith(".jpeg", Qt::CaseInsensitive);
-    const bool isBmp  = path.endsWith(".bmp", Qt::CaseInsensitive);
+    const bool isPng  = endsWithCI(path, ".png");
+    const bool isJpeg = endsWithCI(path, ".jpg") || endsWithCI(path, ".jpeg");
+    const bool isBmp  = endsWithCI(path, ".bmp");
     if (!isPng && !isJpeg && !isBmp) {
-        qWarning() << "Screenshot unsupported format:" << path;
+        logMsg(LogLevel::Warning, "Screenshot unsupported format: " + path);
         return result;
     }
 
     const bool readTransparent = isPng && transparent;
 
-    QImage img = readFboToImage(fboId, w, h, samples, readTransparent);
-    if (img.isNull()) return result;
+    const PixelBuffer img = readFboToPixels(fboId, w, h, samples, readTransparent);
+    if (img.pixels.empty()) return result;
 
-    const char* token = isPng ? "PNG" : (isBmp ? "BMP" : "JPEG");
-    result.success = img.save(path, token, -1);
+    result.success = saveImageFile(path, img);
     if (!result.success) {
-        qWarning() << "Screenshot save failed:" << path;
+        logMsg(LogLevel::Warning, "Screenshot save failed: " + path);
     }
     return result;
 }

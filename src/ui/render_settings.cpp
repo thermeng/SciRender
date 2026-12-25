@@ -1,7 +1,7 @@
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "core/plane_section.h"
 #include "render/foundation/render_config.h"
-#include "render/settings/AnimationExporter.h"
+#include "ui/animation_exporter.h"
 #include "core/Colormaps.h"
 #include "core/FieldStore.h"
 #include "io/mesh_loader.h"
@@ -20,11 +20,83 @@
 #include <QFileInfo>
 #include <QSettings>
 
+namespace {
+
+// QSettings-backed ISettingsStore (GUI thread only — QSettings is not
+// safe for concurrent use from multiple threads).
+class QSettingsStore final : public ISettingsStore {
+public:
+    ~QSettingsStore() override { m_s.sync(); } // flush pending writes (crash safety)
+    bool getFloat(const std::string& k, double& v) const override {
+        const QString key = QString::fromStdString(k);
+        if (!m_s.contains(key)) return false;
+        v = m_s.value(key).toDouble();
+        return true;
+    }
+    void setFloat(const std::string& k, double v) override { m_s.setValue(QString::fromStdString(k), v); }
+    bool getInt(const std::string& k, int& v) const override {
+        const QString key = QString::fromStdString(k);
+        if (!m_s.contains(key)) return false;
+        v = m_s.value(key).toInt();
+        return true;
+    }
+    void setInt(const std::string& k, int v) override { m_s.setValue(QString::fromStdString(k), v); }
+    bool getBool(const std::string& k, bool& v) const override {
+        const QString key = QString::fromStdString(k);
+        if (!m_s.contains(key)) return false;
+        v = m_s.value(key).toBool();
+        return true;
+    }
+    void setBool(const std::string& k, bool v) override { m_s.setValue(QString::fromStdString(k), v); }
+    bool getString(const std::string& k, std::string& v) const override {
+        const QString key = QString::fromStdString(k);
+        if (!m_s.contains(key)) return false;
+        v = m_s.value(key).toString().toStdString();
+        return true;
+    }
+    void setString(const std::string& k, const std::string& v) override {
+        m_s.setValue(QString::fromStdString(k), QString::fromStdString(v));
+    }
+    std::vector<std::string> keysWithPrefix(const std::string& prefix) const override {
+        const QString p = QString::fromStdString(prefix);
+        std::vector<std::string> out;
+        for (const QString& k : m_s.allKeys())
+            if (k.startsWith(p)) out.push_back(k.toStdString());
+        return out;
+    }
+    void remove(const std::string& k) override { m_s.remove(QString::fromStdString(k)); }
+    // Native QSettings list format: reads legacy "recentFiles" lists as-is.
+    bool getStringList(const std::string& k, std::vector<std::string>& values) const override {
+        const QString key = QString::fromStdString(k);
+        if (!m_s.contains(key)) return false;
+        values.clear();
+        for (const QString& s : m_s.value(key).toStringList()) values.push_back(s.toStdString());
+        return true;
+    }
+    void setStringList(const std::string& k, const std::vector<std::string>& values) override {
+        QStringList list;
+        for (const auto& s : values) list << QString::fromStdString(s);
+        m_s.setValue(QString::fromStdString(k), list);
+        m_s.sync();
+    }
+
+private:
+    QSettings m_s;
+};
+
+} // namespace
+
 RenderSettings::RenderSettings(QObject* parent)
     : QObject(parent)
-    , m_isoController(m_renderer, this)
-    , m_derivedVolumeController(m_renderer, this)
-    , m_sectionController(m_renderer, this) {
+    , m_renderer()
+    , m_core(m_renderer)
+    , m_state(m_core.state())
+    , m_isoController(m_core.isoController())
+    , m_derivedVolumeController(m_core.derivedVolumeController())
+    , m_sectionController(m_core.sectionController())
+    , m_animController(m_core.animController()) {
+    m_qsettingsStore = std::make_unique<QSettingsStore>();
+    m_core.setStore(m_qsettingsStore.get());
     loadRecentFromSettings();
 
     m_animationExporter = new AnimationExporter(this);
@@ -35,78 +107,77 @@ RenderSettings::RenderSettings(QObject* parent)
     m_camAnimTimer->setInterval(16);
     connect(m_camAnimTimer, &QTimer::timeout, this, &RenderSettings::tickCameraTransition);
 
+    m_pollTimer = new QTimer(this);
+    m_pollTimer->setInterval(16);
+    connect(m_pollTimer, &QTimer::timeout, this, [this]() {
+        m_core.poll();
+    });
+    m_pollTimer->start();
+
     connect(&m_meshWatcher, &QFutureWatcher<MeshLoadResult>::finished,
             this, &RenderSettings::onMeshParsed);
 
     // PVD animation: frames arrive as immutable shared_ptr meshes; errors go
-    // to the status bar.
-    connect(&m_animController, &AnimationController::frameReady,
-            this, &RenderSettings::onAnimationFrame);
-    connect(&m_animController, &AnimationController::errorOccurred,
-            this, [this](const QString& msg) { setStatus(msg); });
+    // to the status bar. (Qt-free core callbacks, wired here in the adapter.)
+    m_animController.onFrameReady = [this](std::shared_ptr<const RenderMesh> mesh, int frameIndex, double time) {
+        onAnimationFrame(std::move(mesh), frameIndex, time);
+    };
+    m_animController.onErrorOccurred = [this](const std::string& msg) { setStatus(QString::fromStdString(msg)); };
     // Deferred isosurface refresh: while playing we set m_pendingIsosurfaceRefresh
     // instead of launching marching-cubes per frame. On pause/stop flush it.
-    connect(&m_animController, &AnimationController::stateChanged,
-            this, [this]() {
-                if (m_pendingIsosurfaceRefresh && !m_animController.isPlaying()
-                    && m_state.showIsosurface && m_meshData.loadedMesh) {
-                    m_pendingIsosurfaceRefresh = false;
+    m_animController.onStateChanged = [this]() {
+        emit animationStateChanged();
+        if (m_pendingIsosurfaceRefresh && !m_animController.isPlaying()
+            && m_state.showIsosurface && m_meshData.loadedMesh) {
+            m_pendingIsosurfaceRefresh = false;
     m_isoController.setCurrentMesh(m_meshData.loadedMesh, m_state.isosurfaceField, m_state.isosurfacePlacement, m_state.computed);
-                    m_isoController.recompute();
-                }
-            });
+            m_isoController.recompute();
+        }
+    };
 
-    // IsosurfaceController signal -> RenderSettings m_state update + signal.
-    connect(&m_isoController, &IsosurfaceController::showIsosurfaceChanged,
-            this, [this](bool v) {
-                m_state.showIsosurface = v;
-                markStateDirty();
-                emit viewChanged(ChangeFlag::Display);
-            });
-    connect(&m_isoController, &IsosurfaceController::isovalueChanged,
-            this, [this](float v) {
-                m_state.isovalue = v;
-                if (m_state.isovalues.empty()) m_state.isovalues = {v};
-                else if (m_state.isovalues.size()==1) m_state.isovalues[0]=v;
-                emit viewChanged(ChangeFlag::Display);
-            });
-    connect(&m_isoController, &IsosurfaceController::isovaluesChanged,
-            this, [this](const std::vector<float>& vals){
-                m_state.isovalues = vals;
-                if (!vals.empty()) m_state.isovalue = vals.front();
-                emit viewChanged(ChangeFlag::Display);
-            });
-    connect(&m_isoController, &IsosurfaceController::displayDirty,
-            this, [this]() {
-                markStateDirty();
-                emit viewChanged(ChangeFlag::Display);
-            });
-    connect(&m_isoController, &IsosurfaceController::placementChanged,
-            this, [this](int p) {
-                if (m_state.isosurfacePlacement != p) {
-                    m_state.isosurfacePlacement = p;
-                    markStateDirty();
-                    emit viewChanged(ChangeFlag::Display);
-                }
-            });
+    // IsosurfaceController callbacks -> RenderSettings m_state update + signal.
+    m_isoController.onShowIsosurfaceChanged = [this](bool v) {
+        m_state.showIsosurface = v;
+        markStateDirty();
+        emit viewChanged(ChangeFlag::Display);
+    };
+    m_isoController.onIsovalueChanged = [this](float v) {
+        m_state.isovalue = v;
+        if (m_state.isovalues.empty()) m_state.isovalues = {v};
+        else if (m_state.isovalues.size()==1) m_state.isovalues[0]=v;
+        emit viewChanged(ChangeFlag::Display);
+    };
+    m_isoController.onIsovaluesChanged = [this](const std::vector<float>& vals){
+        m_state.isovalues = vals;
+        if (!vals.empty()) m_state.isovalue = vals.front();
+        emit viewChanged(ChangeFlag::Display);
+    };
+    m_isoController.onDisplayDirty = [this]() {
+        markStateDirty();
+        emit viewChanged(ChangeFlag::Display);
+    };
+    m_isoController.onPlacementChanged = [this](int p) {
+        if (m_state.isosurfacePlacement != p) {
+            m_state.isosurfacePlacement = p;
+            markStateDirty();
+            emit viewChanged(ChangeFlag::Display);
+        }
+    };
 
     // The derived voxel grid (unstructured volume/slice) is built off-thread,
     // so repaint when it lands — nothing else marks the viewport dirty then.
-    connect(&m_derivedVolumeController, &DerivedVolumeController::built,
-            this, [this]() {
-                markStateDirty();
-                emit viewChanged(ChangeFlag::Display);
-            });
+    m_derivedVolumeController.onBuilt = [this]() {
+        markStateDirty();
+        emit viewChanged(ChangeFlag::Display);
+    };
 
     // Plane sections: the cut lands asynchronously, so repaint when it does and
     // adopt its exact scalar range for the per-axis colourbar.
-    connect(&m_sectionController, &PlaneSectionController::displayDirty,
-            this, [this]() {
-                markStateDirty();
-                emit viewChanged(ChangeFlag::Display);
-            });
-    connect(&m_sectionController, &PlaneSectionController::rangeChanged,
-            this, [this](int axis, float lo, float hi) {
+    m_sectionController.onDisplayDirty = [this]() {
+        markStateDirty();
+        emit viewChanged(ChangeFlag::Display);
+    };
+    m_sectionController.onRangeChanged = [this](int axis, float lo, float hi) {
                 // axis is the section's position in slicePlanes (index-only
                 // identity); guard against the section count, not the legacy 3.
                 // Guard both slicePlanes and the index-aligned scalar-range
@@ -117,7 +188,7 @@ RenderSettings::RenderSettings(QObject* parent)
                     || axis >= static_cast<int>(m_state.sliceScalarMax.size())) return;
                 m_state.sliceScalarMin[axis] = lo;
                 m_state.sliceScalarMax[axis] = hi;
-            });
+            };
 
     connect(&m_postWatcher, &QFutureWatcher<PostFieldsAsyncResult>::finished,
             this, &RenderSettings::onPostFieldsReady);
@@ -376,28 +447,28 @@ void RenderSettings::resetCameraInstant() {
 }
 
 void RenderSettings::loadRecentFromSettings() {
-    QSettings s;
-    recentFiles = s.value("recentFiles").toStringList();
-    recentFiles.removeAll("");
+    m_core.loadRecent();
+    syncRecentView();
 }
 
 void RenderSettings::saveRecentToSettings() const {
-    QSettings s;
-    s.setValue("recentFiles", recentFiles);
+    m_core.saveRecent();
 }
 
 void RenderSettings::clearRecentFiles() {
-    recentFiles.clear();
-    saveRecentToSettings();
+    m_core.clearRecent();
+    syncRecentView();
 }
 
 void RenderSettings::addRecentFile(const QString& filePath) {
-    if (filePath.isEmpty()) return;
-    QString absPath = QFileInfo(filePath).absoluteFilePath();
-    recentFiles.removeAll(absPath);
-    recentFiles.prepend(absPath);
-    while (recentFiles.size() > 8) recentFiles.removeLast();
-    saveRecentToSettings();
+    m_core.addRecent(filePath.toStdString());
+    syncRecentView();
+}
+
+void RenderSettings::syncRecentView() {
+    recentFiles.clear();
+    for (const std::string& p : m_core.recentFiles())
+        recentFiles << QString::fromStdString(p);
 }
 
 const std::vector<RenderSettings::StateEntry>& RenderSettings::persistenceTable() {
@@ -437,7 +508,7 @@ const std::vector<RenderSettings::StateEntry>& RenderSettings::persistenceTable(
         add("slicePlaneOpacityY",    [](const RenderSettings& r) { return QVariant(r.m_state.slicePlaneOpacity[1]); },          [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlaneOpacity[1] = v.toFloat(); });
         add("slicePlaneOpacityZ",    [](const RenderSettings& r) { return QVariant(r.m_state.slicePlaneOpacity[2]); },          [](RenderSettings& r, const QVariant& v) { r.m_state.slicePlaneOpacity[2] = v.toFloat(); });
         add("vectorScale",         [](const RenderSettings& r) { return QVariant(r.m_state.vectorScale); },                  [](RenderSettings& r, const QVariant& v) { r.m_state.vectorScale = v.toFloat(); });
-        add("colorbarFontFamily",  [](const RenderSettings& r) { return QVariant(r.m_state.colorbarFontFamily); },   [](RenderSettings& r, const QVariant& v) { r.m_state.colorbarFontFamily = v.toString(); });
+        add("colorbarFontFamily",  [](const RenderSettings& r) { return QVariant(QString::fromStdString(r.m_state.colorbarFontFamily)); },   [](RenderSettings& r, const QVariant& v) { r.m_state.colorbarFontFamily = v.toString().toStdString(); });
         add("colorbarFontBold",    [](const RenderSettings& r) { return QVariant(r.m_state.colorbarFontBold); },     [](RenderSettings& r, const QVariant& v) { r.m_state.colorbarFontBold = v.toBool(); });
         add("colorbarFontItalic",  [](const RenderSettings& r) { return QVariant(r.m_state.colorbarFontItalic); },    [](RenderSettings& r, const QVariant& v) { r.m_state.colorbarFontItalic = v.toBool(); });
         add("colorbarFontScale",   [](const RenderSettings& r) { return QVariant(r.m_state.colorbarFontScale); },            [](RenderSettings& r, const QVariant& v) { r.m_state.colorbarFontScale = v.toFloat(); });
@@ -740,15 +811,9 @@ void RenderSettings::loadMesh(const QString& filePath) {
     const QFileInfo pvdInfo(QString::fromStdString(stdPath));
     if (pvdInfo.suffix().compare(QLatin1String("pvd"), Qt::CaseInsensitive) == 0) {
         m_animSequenceActive = false; // fresh sequence re-initializes ranges
-        {
-            QString absPath = pvdInfo.absoluteFilePath();
-            recentFiles.removeAll(absPath);
-            recentFiles.prepend(absPath);
-            while (recentFiles.size() > 8) recentFiles.removeLast();
-            saveRecentToSettings();
-        }
+        addRecentFile(QString::fromStdString(stdPath));
         setStatus(QString("Loading animation %1…").arg(pvdInfo.fileName()));
-        m_animController.loadPvd(QString::fromStdString(stdPath));
+        m_animController.loadPvd(stdPath);
         return;
     }
 
@@ -1033,13 +1098,7 @@ void RenderSettings::onMeshParsed() {
     // here too.
     m_derivedVolumeController.setCurrentMesh(m_meshData.loadedMesh);
 
-    {
-        QString absPath = QFileInfo(QString::fromStdString(m_loadingPath)).absoluteFilePath();
-        recentFiles.removeAll(absPath);
-        recentFiles.prepend(absPath);
-        while (recentFiles.size() > 8) recentFiles.removeLast();
-        saveRecentToSettings();
-    }
+    addRecentFile(QString::fromStdString(m_loadingPath));
 
     emit meshLoadStateChanged();
     markStateDirty(); emit meshDataUpdated();

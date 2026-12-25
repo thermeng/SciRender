@@ -23,7 +23,7 @@
 
 #include "ui_streamlines_page.h"
 #include "io/mesh_loader.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
 #include "ui/plane_geometry_fields.h"
 

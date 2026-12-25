@@ -20,7 +20,7 @@
 #include <QSpinBox>
 #include <algorithm>
 
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/widgets/range_editor.h"
 
 namespace sb {

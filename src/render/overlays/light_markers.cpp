@@ -3,7 +3,7 @@
 #include <glad/gl.h>
 #include "render/foundation/shader_utils.h"
 #include "render/overlays/gizmo.h"
-#include <QOpenGLContext>
+#include "render/foundation/gl_raii.h"
 #include <cstring>
 
 // Simple solid-color shader for light-marker discs.
@@ -52,7 +52,7 @@ bool LightMarkerOverlay::init() {
 }
 
 void LightMarkerOverlay::shutdown() {
-    if (!QOpenGLContext::currentContext()) return;
+    if (!glContextAlive()) return;
     markVAO.reset(); markVBO.reset(); markProgram.reset();
 }
 

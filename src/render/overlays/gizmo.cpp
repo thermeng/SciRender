@@ -5,11 +5,7 @@
 #include <vector>
 #include <algorithm>
 #include <iostream>
-#include <QImage>
-#include <QPainter>
-#include <QFont>
-#include <QString>
-#include <QOpenGLContext>
+#include <string>
 
 // Shaders
 
@@ -118,43 +114,41 @@ Gizmo::Gizmo() = default;
 Gizmo::~Gizmo() { shutdown(); }
 
 // ----------------------------------------------------------------------------
-// Atlas: rasterize 'X','Y','Z' into a 3-cell horizontal strip, white-on-clear.
-// Uploaded AS-IS: QImage row 0 (glyph top) lands at texture v=0. The V flip that
-// makes glyphs upright happens in draw(), not here.
+// Atlas: rasterize 'X','Y','Z','-' into a 4-cell horizontal strip,
+// white-on-transparent. Uploaded AS-IS: row 0 (glyph top) lands at texture
+// v=0. The V flip that makes glyphs upright happens in draw(), not here.
 // ----------------------------------------------------------------------------
-bool Gizmo::buildAtlas() {
+PixelBuffer Gizmo::buildAtlasImage(const TextRaster& text) {
     const char chars[4] = { 'X', 'Y', 'Z', '-' };
+    const int cell = 64;
+    const float px = 44.0f; // ~ old QFont pointSize 33 at 96 dpi
+
+    PixelBuffer img;
+    img.width = cell * 4;
+    img.height = cell;
+    img.channels = 4;
+    img.pixels.assign(static_cast<std::size_t>(img.width) * img.height * 4, 0);
+    for (int i = 0; i < 4; ++i) {
+        const std::string ch(1, chars[i]);
+        const auto ext = text.measure(ch, px);
+        const float x = i * cell + (cell - ext.width) * 0.5f;
+        const float baseline = (cell - (ext.ascent + ext.descent)) * 0.5f + ext.ascent;
+        text.drawText(img, x, baseline, ch, px, Color{1, 1, 1, 1});
+    }
+    return img;
+}
+
+bool Gizmo::buildAtlas() {
     const int cell = 64;
     glyphAtlasW = cell * 4;
     glyphAtlasH = cell;
 
-    QImage img(glyphAtlasW, glyphAtlasH, QImage::Format_ARGB32);
-    img.fill(Qt::transparent);
-    {
-        QPainter p(&img);
-        p.setPen(Qt::white);
-        QFont f;
-        f.setPointSize(33);
-        p.setFont(f);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        p.setRenderHint(QPainter::TextAntialiasing, true);
-        for (int i = 0; i < 4; ++i) {
-            p.drawText(QRect(i * cell, 0, cell, cell), Qt::AlignCenter, QString(chars[i]));
-        }
-    }
-    QImage gl = img.convertToFormat(QImage::Format_RGBA8888);
+    const PixelBuffer img = buildAtlasImage(m_text);
     // NOTE: no vertical mirror here — the atlas already has glyph-top at v=0, and
     // draw() samples v=0 at the quad's top edge, so the glyphs are upright as-is.
-    for (int y = 0; y < gl.height(); ++y) {
-        auto* row = reinterpret_cast<QRgb*>(gl.scanLine(y));
-        for (int x = 0; x < gl.width(); ++x) {
-            if (qAlpha(row[x]) > 0) row[x] = qRgba(255, 255, 255, qAlpha(row[x]));
-        }
-    }
-
     glCreateTextures(GL_TEXTURE_2D, 1, glyphTex.ptr());
     glTextureStorage2D(glyphTex, 1, GL_RGBA8, glyphAtlasW, glyphAtlasH);
-    glTextureSubImage2D(glyphTex, 0, 0, 0, glyphAtlasW, glyphAtlasH, GL_RGBA, GL_UNSIGNED_BYTE, gl.constBits());
+    glTextureSubImage2D(glyphTex, 0, 0, 0, glyphAtlasW, glyphAtlasH, GL_RGBA, GL_UNSIGNED_BYTE, img.pixels.data());
     glTextureParameteri(glyphTex, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTextureParameteri(glyphTex, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTextureParameteri(glyphTex, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -336,7 +330,7 @@ bool Gizmo::init() {
 }
 
 void Gizmo::shutdown() {
-    if (!QOpenGLContext::currentContext()) return;
+    if (!glContextAlive()) return;
     aaLineVAO.reset(); aaLineVBO.reset(); aaLineProgram.reset();
     capVAO.reset(); capVBO.reset(); capProgram.reset();
     originVAO.reset(); originVBO.reset();

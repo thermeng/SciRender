@@ -31,6 +31,7 @@
 #include "render/settings/plane_section_controller.h"
 #include "render/settings/derived_volume_controller.h"
 #include "render/settings/animation_controller.h"
+#include "render/settings/render_settings_core.h"
 #include "render/settings/StateStore.h"
 #include "core/FieldStore.h"
 #include "render/settings/anim_range.h"
@@ -528,6 +529,7 @@ public slots:
     void saveRecentToSettings() const;
     void clearRecentFiles();
     void addRecentFile(const QString& filePath);
+    void syncRecentView(); // rebuild the QStringList view from core recent files
     void saveStateToSettings() const;
     void restoreStateFromSettings();
     Q_INVOKABLE void setActiveScalarField(const QString& fieldName);
@@ -536,6 +538,7 @@ public slots:
 
     signals:
     void viewChanged(ChangeFlags flags = ChangeFlag::All);
+    void animationStateChanged();
     void meshLoadStateChanged();
     void meshDataUpdated();
     // Plots parameters (mode/field/placement/bins/samples) live OUTSIDE the
@@ -1059,7 +1062,9 @@ enum class PlotMode { Histogram = 0, Line = 1, Monitor = 2 };
     void setColorbarTicks(int v) { int c = v < 2 ? 2 : v; if (m_state.colorbarTicks != c) { m_state.colorbarTicks = c; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     STATE_PROP(getShowScalarColorbar, setShowScalarColorbar, bool, m_state.showScalarColorbar, Display)
     STATE_PROP(getMeshUseScalarColor, setMeshUseScalarColor, bool, m_state.meshUseScalarColor, Display)
-    STATE_PROP(getColorbarFontFamily, setColorbarFontFamily, QString, m_state.colorbarFontFamily, Display)
+    // Qt-facing QString accessors over the std::string state field.
+    QString getColorbarFontFamily() const { return QString::fromStdString(m_state.colorbarFontFamily); }
+    void setColorbarFontFamily(const QString& v) { const std::string s = v.toStdString(); if (m_state.colorbarFontFamily != s) { m_state.colorbarFontFamily = s; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
     STATE_PROP(getColorbarFontBold, setColorbarFontBold, bool, m_state.colorbarFontBold, Display)
     STATE_PROP(getColorbarFontItalic, setColorbarFontItalic, bool, m_state.colorbarFontItalic, Display)
     STATE_PROP(getColorbarFontScale, setColorbarFontScale, float, m_state.colorbarFontScale, Display)
@@ -1250,23 +1255,25 @@ enum class PlotMode { Histogram = 0, Line = 1, Monitor = 2 };
 private:
 
 
+    // ---- backend (declared first: core/refs bind to it) ----
+    Renderer m_renderer;
+    RenderSettingsCore m_core;
+    std::unique_ptr<ISettingsStore> m_qsettingsStore; // QSettings-backed store for Renderer
+
     // ---- render-state double buffer ----
-    // m_state is the single source of truth for all render visual/camera state.
-    // publishRenderState() hands a const reference to the Renderer, which
-    // deep-copies it. GUI-thread mutations write directly to m_state.*.
-    RenderRenderState m_state;
+    // m_state aliases core-owned state (single source of truth). GUI-thread
+    // mutations write directly to m_state.* through this reference.
+    RenderRenderState& m_state;
     bool m_stateDirty = true;
     StateStore m_store; // deep seam — snapshot + dirty behind one interface
 
     // ---- camera transition state (GUI thread only) ----
     QTimer* m_camAnimTimer = nullptr;
+    QTimer* m_pollTimer = nullptr; // drives Qt-free core poll() (interim; core owns cadence later)
     QElapsedTimer m_camAnimClock;
     CameraPose m_camAnimFrom{};
     CameraPose m_camAnimTo{};
     bool m_camAnimating = false;
-
-    // ---- backend (render thread) ----
-    Renderer m_renderer;
 
     // ---- GUI-side view / state ----
     float sidebarWidth = 0.0f;
@@ -1342,14 +1349,13 @@ private:
     // Owns the debounced async extraction, stale-task guard, and the
     // zero-copy shared_ptr handoff to the Renderer. RenderSettings delegates
     // the 3 isosurface Q_PROPERTYs to it via thin forwarders.
-    IsosurfaceController m_isoController;
-    DerivedVolumeController m_derivedVolumeController;
-    // Exact plane sections for unstructured 3D volume meshes: debounced async
-    // cuts, stale-task guard, zero-copy handoff. Drives itself from sync().
-    PlaneSectionController m_sectionController;
+    // Aliases to core-owned controllers (declared above with m_core).
+    IsosurfaceController& m_isoController;
+    DerivedVolumeController& m_derivedVolumeController;
+    PlaneSectionController& m_sectionController;
 
     // ---- PVD animation ----
-    AnimationController m_animController;
+    AnimationController& m_animController;
     AnimationExporter* m_animationExporter = nullptr;
     // True while frames are flowing from the CURRENT sequence; reset by
     // loadMesh()/clearMeshes() so a new sequence re-initializes scalar range

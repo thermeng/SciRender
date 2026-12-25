@@ -2,8 +2,9 @@
 #include "render/foundation/renderer.h"
 #include "render/foundation/shader_utils.h"
 #include "render/passes/ColormapManager.h"
-#include <QDebug>
+#include "render/foundation/host_services.h"
 #include <algorithm>
+#include <cstdio>
 
 // ---------------------------------------------------------------------------
 // Dual depth peeling.
@@ -96,7 +97,7 @@ void DepthPeelPass::init(const ShaderSources& sources) {
     }
 
     if (!m_peelProgram.has() && !m_peelClipProgram.has()) {
-        qWarning() << "[DepthPeel] no peel program compiled; renderer will fall back";
+        logMsg(LogLevel::Warning, "[DepthPeel] no peel program compiled; renderer will fall back");
     }
 }
 
@@ -219,8 +220,8 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
     if (transparentMeshes.empty()) return;
     const bool havePeel = m_peelProgram.has() || m_peelClipProgram.has();
     if (!havePeel || !m_blitProgram.has()) {
-        qWarning() << "[DepthPeel] programs unavailable; renderer falls back to "
-                      "inline alpha blending so the surface is never dropped";
+        logMsg(LogLevel::Warning, "[DepthPeel] programs unavailable; renderer falls back to "
+                      "inline alpha blending so the surface is never dropped");
         return;
     }
 
@@ -281,7 +282,7 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
         glNamedFramebufferDrawBuffer(tempFbo, GL_NONE);
         glNamedFramebufferReadBuffer(tempFbo, GL_NONE);
         if (glCheckNamedFramebufferStatus(tempFbo, GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            qWarning() << "Peel tempFBO incomplete";
+            logMsg(LogLevel::Warning, "Peel tempFBO incomplete");
         } else {
             glBindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(prevFbo));
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, tempFbo);
@@ -291,8 +292,10 @@ void DepthPeelPass::renderTransparent(int vpW, int vpH,
             glBlitFramebuffer(0, 0, vpW, vpH, 0, 0, vpW, vpH, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
             const GLenum err = glGetError();
             if (err != GL_NO_ERROR) {
-                qWarning() << "Peel opaque-depth blit failed (0x" << Qt::hex << err << Qt::dec
-                           << ") - transparency will ignore opaque occlusion";
+                char errBuf[16];
+                std::snprintf(errBuf, sizeof(errBuf), "%x", err);
+                logMsg(LogLevel::Warning, std::string("Peel opaque-depth blit failed (0x") + errBuf
+                           + ") - transparency will ignore opaque occlusion");
             }
         }
         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(prevFbo));

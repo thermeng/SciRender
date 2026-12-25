@@ -1,4 +1,4 @@
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 
 void RenderSettings::applyLoadedMesh(const std::shared_ptr<const RenderMesh>& loaded, const QString& name, bool resetCamera) {
     if (!loaded || loaded->vertices.empty()) { setStatus("Could not load result"); return; }

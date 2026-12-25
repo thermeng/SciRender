@@ -24,7 +24,7 @@
 #include <iostream>
 
 #include "render/overlays/bbox_ticks.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/controllers/cfd_controller.h"
 #include "ui/pages/cfd_case_page.h"
 #include "ui/pages/meshing_page.h"

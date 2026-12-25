@@ -1,13 +1,10 @@
 #include "render/settings/derived_volume_controller.h"
 
-#include <QtConcurrent/QtConcurrentRun>
+#include <thread>
+#include <utility>
 
-DerivedVolumeController::DerivedVolumeController(Renderer& renderer, QObject* parent)
-    : QObject(parent)
-    , m_renderer(renderer) {
-    connect(&m_watcher, &QFutureWatcher<BuildResult>::finished,
-            this, &DerivedVolumeController::onBuilt);
-}
+DerivedVolumeController::DerivedVolumeController(Renderer& renderer)
+    : m_renderer(renderer) {}
 
 std::uint64_t DerivedVolumeController::topologySignature(const RenderMesh& mesh) {
     // Everything the grid depends on: geometry, cell connectivity/types and the
@@ -57,37 +54,35 @@ void DerivedVolumeController::setCurrentMesh(std::shared_ptr<const RenderMesh> m
 void DerivedVolumeController::launch() {
     const uint64_t token = ++m_token;
     const auto meshPtr = m_mesh;
-    m_watcher.setFuture(QtConcurrent::run([meshPtr, token]() -> BuildResult {
+    auto queue = m_queue;
+    std::thread([meshPtr, token, queue]() mutable {
         BuildResult result;
         result.token = token;
-        if (!meshPtr) return result;
+        if (!meshPtr) { queue->post(std::move(result)); return; }
         auto grid = std::make_shared<volume::DerivedGrid>();
         volume::BuildOptions options;
         if (volume::build(*meshPtr, options, *grid) && !grid->empty()) {
             result.grid = std::move(grid);
         }
-        return result;
-    }));
+        queue->post(std::move(result));
+    }).detach();
 }
 
-void DerivedVolumeController::onBuilt() {
-    // Guard against an empty/cleared future: clear() bumps the token and
-    // replaces the in-flight future with a default-constructed one, whose
-    // finished() signal can still be delivered to this slot. Calling result()
-    // on such a future dereferences a null result store.
-    const QFuture<BuildResult> future = m_watcher.future();
-    if (!future.isFinished() || future.resultCount() == 0) return;
-    BuildResult result = m_watcher.result();
+void DerivedVolumeController::poll() {
+    for (auto& result : m_queue->drain())
+        handleResult(std::move(result));
+}
+
+void DerivedVolumeController::handleResult(BuildResult&& result) {
     if (result.token != m_token) return; // superseded by a newer mesh / clear
     m_grid = result.grid;
     m_renderer.setPendingDerivedVolume(std::move(result.grid));
-    emit built();
+    if (onBuilt) onBuilt();
 }
 
 void DerivedVolumeController::clear() {
     ++m_token;
-    m_watcher.waitForFinished();
-    m_watcher.setFuture(QFuture<BuildResult>());
+    m_queue->drain();
     m_mesh.reset();
     m_grid.reset();
     m_signature = 0;

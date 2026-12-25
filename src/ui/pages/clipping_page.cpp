@@ -7,7 +7,7 @@
 #include <QVBoxLayout>
 
 #include "ui_clipping_page.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
 
 namespace sidebar {

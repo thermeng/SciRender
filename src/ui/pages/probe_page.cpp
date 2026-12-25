@@ -16,7 +16,7 @@
 #include "ui/widgets/plot_tick_format.h"
 #include "core/FieldStore.h"
 #include "core/field_sampler.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
 
 namespace sidebar {

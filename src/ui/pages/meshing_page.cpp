@@ -6,7 +6,7 @@
 #include "ui/panel_helpers.h"
 #include "ui_meshing_page.h"
 #include "ui/uikit.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 
 #include <algorithm>
 #include <optional>

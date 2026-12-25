@@ -10,7 +10,7 @@ TEST_CASE("core.plane_section.model.defaults") {
     CHECK(glm::all(glm::equal(p.origin, glm::vec3(0.0f))));
     CHECK(glm::all(glm::equal(p.normal, glm::vec3(1.0f, 0.0f, 0.0f))));
     CHECK(p.field.empty());
-    CHECK(p.opacity == doctest::Approx(0.35f));
+    CHECK(p.opacity == doctest::Approx(1.0f)); // struct default (renderer.h); stale 0.35 expectation pre-dated Qt-free ungating
     CHECK_FALSE(p.showColorbar);
 
     RenderRenderState state;

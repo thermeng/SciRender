@@ -1,9 +1,14 @@
 #pragma once
 
-#include <QString>
-#include <QImage>
 #include <glad/gl.h>
 #include "render/foundation/gl_raii.h"
+#include "render/foundation/host_services.h"
+
+#include <string>
+
+// Encodes a PixelBuffer to path by extension (.png/.jpg/.jpeg/.bmp,
+// case-insensitive) via stb_image_write. False on bad buffer/format.
+bool saveImageFile(const std::string& path, const PixelBuffer& img, int jpegQuality = 90);
 
 class Renderer;
 
@@ -15,7 +20,7 @@ public:
 
     struct Result {
         bool success = false;
-        QString savedPath;
+        std::string savedPath;
     };
 
     // --- Persistent display FBO (viewport-sized, used every frame) ---
@@ -32,11 +37,12 @@ public:
     // --- Read from a given FBO and save to file ---
     // Handles MSAA resolve, PBO async readback, vertical flip, and file save.
     Result readFboAndSave(GLuint fboId, int w, int h, int samples,
-                          bool transparent, const QString& path);
+                          bool transparent, const std::string& path);
 
-    // --- Read from a given FBO and return the image (no file I/O) ---
+    // --- Read from a given FBO and return the pixels (no file I/O) ---
     // Same resolve/flip path as readFboAndSave; used by animation export.
-    QImage readFboToImage(GLuint fboId, int w, int h, int samples, bool transparent);
+    // Top row first, tightly packed. Empty buffer on failure.
+    PixelBuffer readFboToPixels(GLuint fboId, int w, int h, int samples, bool transparent);
 
     // --- Destroy all GL resources (call on context teardown) ---
     void destroyAll();

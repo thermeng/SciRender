@@ -8,17 +8,9 @@
 #include <algorithm>
 #include <array>
 
-// FreeType (Qt bundled) must be included OUTSIDE the anonymous
-// namespace below — its headers pull in standard headers.
-#if __has_include(<ft2build.h>)
-#include <ft2build.h>
-#include FT_FREETYPE_H
-#include FT_OUTLINE_H
-#include <QFile>
-#define SCR_HAVE_FREETYPE 1
-#else
-#define SCR_HAVE_FREETYPE 0
-#endif
+#include <stb_truetype.h>
+#include <cstdint>
+#include <span>
 #include <cmath>
 #include <string>
 #include <utility>
@@ -112,129 +104,112 @@ float distToSegment(float px, float py, float ax, float ay, float bx, float by) 
 
 using SegList = std::vector<std::pair<std::pair<float, float>, std::pair<float, float>>>;
 
-#if SCR_HAVE_FREETYPE
-namespace ftcollect {
-struct Collector {
-    std::vector<std::vector<std::pair<float, float>>> contours;
+// Host-supplied font bytes (Renderer forwards its TTF). Empty = stroke fallback.
+std::vector<uint8_t> g_bboxFontBytes;
+void setBBoxFontBytes(std::span<const uint8_t> bytes) {
+    g_bboxFontBytes.assign(bytes.begin(), bytes.end());
+}
+
+bool glyphContours(stbtt_fontinfo& font, char ch,
+                   std::vector<std::vector<std::pair<float, float>>>& contours,
+                   int& advanceUnits) {
+    const int glyph = stbtt_FindGlyphIndex(&font, static_cast<int>(static_cast<unsigned char>(ch)));
+    if (glyph == 0) return false;
+    int adv = 0, lsb = 0;
+    stbtt_GetGlyphHMetrics(&font, glyph, &adv, &lsb);
+    advanceUnits = adv;
+    stbtt_vertex* verts = nullptr;
+    const int n = stbtt_GetGlyphShape(&font, glyph, &verts);
+    if (n <= 0) return false;
     std::vector<std::pair<float, float>> cur;
-    void finish() {
+    auto finish = [&]() {
         if (cur.size() >= 2) contours.push_back(cur);
         cur.clear();
-    }
-};
-inline std::pair<float, float> pt(const FT_Vector* v) {
-    return {v->x / 64.0f, v->y / 64.0f};
-}
-int moveTo(const FT_Vector* to, void* user) {
-    auto* c = static_cast<Collector*>(user);
-    c->finish();
-    c->cur.push_back(pt(to));
-    return 0;
-}
-int lineTo(const FT_Vector* to, void* user) {
-    static_cast<Collector*>(user)->cur.push_back(pt(to));
-    return 0;
-}
-int conicTo(const FT_Vector* ctrl, const FT_Vector* to, void* user) {
-    auto* c = static_cast<Collector*>(user);
-    if (c->cur.empty()) return 0;
-    const auto p0 = c->cur.back();
-    const auto pc = pt(ctrl);
-    const auto p1 = pt(to);
-    for (int i = 1; i <= 16; ++i) {
-        const float t = i / 16.0f;
-        const float mt = 1.0f - t;
-        c->cur.push_back({mt * mt * p0.first + 2.0f * mt * t * pc.first + t * t * p1.first,
-                          mt * mt * p0.second + 2.0f * mt * t * pc.second + t * t * p1.second});
-    }
-    return 0;
-}
-int cubicTo(const FT_Vector*, const FT_Vector*, const FT_Vector* to, void* user) {
-    static_cast<Collector*>(user)->cur.push_back(pt(to));
-    return 0;
-}
-} // namespace ftcollect
-
-// Decompose the bundled DejaVu Sans glyphs into normalized segment
-// lists (cap height 1.0, baseline 0, x shifted so min x = 0). Returns
-// false on any failure; caller falls back to stroke glyphs.
-bool buildFTGlyphs(std::array<SegList, 17>& out) {
-    static FT_Library lib = nullptr;
-    static QByteArray fontBytes;
-    static FT_Face face = nullptr;
-    static bool tried = false;
-    static bool haveFace = false;
-    if (!tried) {
-        tried = true;
-        if (FT_Init_FreeType(&lib) != 0) return false;
-        QFile file(QStringLiteral(":/src/resources/fonts/DejaVuSans.ttf"));
-        if (!file.open(QIODevice::ReadOnly)) return false;
-        fontBytes = file.readAll();
-        if (fontBytes.isEmpty()) return false;
-        if (FT_New_Memory_Face(lib, reinterpret_cast<const FT_Byte*>(fontBytes.constData()),
-                               static_cast<FT_Long>(fontBytes.size()), 0, &face) != 0)
-            return false;
-        if (FT_Set_Pixel_Sizes(face, 0, 128) != 0) return false;
-        haveFace = true;
-    }
-    if (!haveFace) return false;
-
-    // Cap height from the 'H' glyph outline (older bundled FreeType
-    // has no FT_FaceRec.cap_height field).
-    float capPx = 128.0f * 0.73f;
-    {
-        const FT_UInt hIdx = FT_Get_Char_Index(face, static_cast<FT_ULong>('H'));
-        if (hIdx != 0 && FT_Load_Glyph(face, hIdx, FT_LOAD_NO_HINTING) == 0) {
-            ftcollect::Collector hc;
-            FT_Outline_Funcs hfuncs{};
-            hfuncs.move_to = &ftcollect::moveTo;
-            hfuncs.line_to = &ftcollect::lineTo;
-            hfuncs.conic_to = &ftcollect::conicTo;
-            hfuncs.cubic_to = &ftcollect::cubicTo;
-            hfuncs.shift = 0;
-            hfuncs.delta = 0;
-            if (FT_Outline_Decompose(&face->glyph->outline, &hfuncs, &hc) == 0) {
-                float mx = 0.0f;
-                for (const auto& contour : hc.contours)
-                    for (const auto& p : contour) mx = std::max(mx, p.second);
-                if (mx > 0.0f) capPx = mx;
+    };
+    for (int i = 0; i < n; ++i) {
+        const stbtt_vertex& v = verts[i];
+        const float x = static_cast<float>(v.x);
+        const float y = static_cast<float>(v.y);
+        switch (v.type) {
+            case STBTT_vmove:
+                finish();
+                cur.push_back({x, y});
+                break;
+            case STBTT_vline:
+                cur.push_back({x, y});
+                break;
+            case STBTT_vcurve: {
+                if (cur.empty()) break;
+                const auto p0 = cur.back();
+                const float pcx = static_cast<float>(v.cx), pcy = static_cast<float>(v.cy);
+                for (int s = 1; s <= 16; ++s) {
+                    const float tt = s / 16.0f;
+                    const float mt = 1.0f - tt;
+                    cur.push_back({mt * mt * p0.first + 2.0f * mt * tt * pcx + tt * tt * x,
+                                   mt * mt * p0.second + 2.0f * mt * tt * pcy + tt * tt * y});
+                }
+                break;
             }
+            case STBTT_vcubic:
+                cur.push_back({x, y});
+                break;
+            default:
+                break;
         }
     }
-    if (!(capPx > 0.0f)) return false;
-    const float norm = 1.0f / capPx; // px -> cap-normalized units
+    finish();
+    stbtt_FreeShape(&font, verts);
+    return !contours.empty();
+}
+
+// Decompose the bundled DejaVu Sans glyphs (via stb_truetype) into
+// normalized segment lists (cap height 1.0, baseline 0, x shifted so
+// min x = 0). Returns false on any failure; caller falls back to stroke
+// glyphs.
+bool buildSTBGlyphs(std::array<SegList, 17>& out) {
+    // Re-initialize against the CURRENT font bytes on every build:
+    // stbtt_fontinfo points into g_bboxFontBytes, so latching it across a
+    // byte replacement would dangle. Atlas builds are rare (per context).
+    if (g_bboxFontBytes.empty()) return false;
+    stbtt_fontinfo font;
+    if (stbtt_InitFont(&font, g_bboxFontBytes.data(), 0) == 0) return false;
+
+    // Cap height from the 'H' glyph outline, in font units.
+    float capUnits = 0.0f;
+    {
+        std::vector<std::vector<std::pair<float, float>>> hc;
+        int adv = 0;
+        if (glyphContours(font, 'H', hc, adv)) {
+            float mx = 0.0f;
+            for (const auto& contour : hc)
+                for (const auto& pt : contour) mx = std::max(mx, pt.second);
+            if (mx > 0.0f) capUnits = mx;
+        }
+    }
+    if (!(capUnits > 0.0f)) return false;
+    const float norm = 1.0f / capUnits; // font units -> cap-normalized units
 
     for (int i = 0; kGlyphSet[i] != '\0'; ++i) {
-        const FT_UInt idx = FT_Get_Char_Index(face, static_cast<FT_ULong>(static_cast<unsigned char>(kGlyphSet[i])));
-        if (idx == 0) return false;
-        if (FT_Load_Glyph(face, idx, FT_LOAD_NO_HINTING) != 0) return false;
-        ftcollect::Collector col;
-        FT_Outline_Funcs funcs{};
-        funcs.move_to = &ftcollect::moveTo;
-        funcs.line_to = &ftcollect::lineTo;
-        funcs.conic_to = &ftcollect::conicTo;
-        funcs.cubic_to = &ftcollect::cubicTo;
-        funcs.shift = 0;
-        funcs.delta = 0;
-        if (FT_Outline_Decompose(&face->glyph->outline, &funcs, &col) != 0) return false;
-        col.finish();
+        std::vector<std::vector<std::pair<float, float>>> contours;
+        int adv = 0;
+        if (!glyphContours(font, kGlyphSet[i], contours, adv)) return false;
 
         float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
-        for (const auto& contour : col.contours) {
-            for (const auto& p : contour) {
-                minX = std::min(minX, p.first); maxX = std::max(maxX, p.first);
-                minY = std::min(minY, p.second); maxY = std::max(maxY, p.second);
+        for (const auto& contour : contours) {
+            for (const auto& pt : contour) {
+                minX = std::min(minX, pt.first); maxX = std::max(maxX, pt.first);
+                minY = std::min(minY, pt.second); maxY = std::max(maxY, pt.second);
             }
         }
-        if (col.contours.empty() || !(maxX >= minX)) return false;
+        if (contours.empty() || !(maxX >= minX)) return false;
         GlyphMetrics& m = g_metrics[static_cast<std::size_t>(i)];
         m.width = (maxX - minX) * norm;
         m.minY = minY * norm;
         m.maxY = maxY * norm;
-        m.advance = (face->glyph->advance.x / 64.0f) * norm;
+        m.advance = adv * norm;
 
         SegList& segs = out[static_cast<std::size_t>(i)];
-        for (const auto& contour : col.contours) {
+        for (const auto& contour : contours) {
             for (std::size_t s = 1; s < contour.size(); ++s) {
                 segs.push_back({{ (contour[s - 1].first - minX) * norm, contour[s - 1].second * norm },
                                 { (contour[s].first - minX) * norm, contour[s].second * norm }});
@@ -248,17 +223,14 @@ bool buildFTGlyphs(std::array<SegList, 17>& out) {
     }
     return true;
 }
-#else
-bool buildFTGlyphs(std::array<SegList, 17>&) { return false; }
-#endif
 
 bool buildAtlasTexture(GlTexture& tex) {
     std::vector<unsigned char> data(static_cast<size_t>(kAtlasW) * kAtlasH, 0);
 
-    // Segment source: FreeType outlines (signed fill) or, on failure,
+    // Segment source: stb_truetype outlines (signed fill) or, on failure,
     // the hand stroke glyphs (unsigned stroke distance, as before).
     std::array<SegList, 17> sources;
-    bool signedFill = buildFTGlyphs(sources);
+    bool signedFill = buildSTBGlyphs(sources);
     if (!signedFill) {
         for (int i = 0; kGlyphSet[i] != '\0'; ++i) {
             GlyphMetrics& m = g_metrics[static_cast<std::size_t>(i)];
@@ -394,6 +366,10 @@ void glyphUV(char c, float gx, float gy, float& u, float& v) {
 }
 
 } // namespace
+
+void BBoxOverlay::setFontBytes(std::span<const uint8_t> fontBytes) {
+    setBBoxFontBytes(fontBytes);
+}
 
 void BBoxOverlay::init(const ShaderSources& sources) {
     if (sources.bboxVert.empty() || sources.bboxFrag.empty()) return;

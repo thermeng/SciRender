@@ -16,7 +16,7 @@
 #include <QSettings>
 #include <memory>
 #include "render/foundation/renderer.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "render/overlays/screenshot_capture.h"
 #include "render/overlays/colorbar_overlay.h"
 #include "core/plane_manipulator_model.h"

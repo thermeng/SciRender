@@ -4,13 +4,12 @@
 #include "core/Colormaps.h"
 #include "ui/widgets/range_editor.h"
 
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
-#include <QFontComboBox>
 #include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
@@ -43,9 +42,6 @@ ColorbarStyleDialog::ColorbarStyleDialog(RenderSettings* settings, const QString
     setWindowTitle(displaySubtitle.isEmpty() ? QString("Colorbar Style")
                                              : QString("Colorbar Style — %1").arg(displaySubtitle));
 
-    m_initialFontFamily = m_settings->getColorbarFontFamily();
-    m_initialFontBold = m_settings->getColorbarFontBold();
-    m_initialFontItalic = m_settings->getColorbarFontItalic();
     m_initialFontScale = m_settings->getColorbarFontScale();
     m_initialTickFontScale = m_settings->getColorbarTickFontScale();
     m_initialLengthScale = m_settings->getColorbarLengthScale();
@@ -113,21 +109,6 @@ ColorbarStyleDialog::ColorbarStyleDialog(RenderSettings* settings, const QString
     }
 
     auto* form = new QFormLayout;
-
-    m_fontFamily = new QFontComboBox(this);
-    m_fontFamily->setCurrentText(m_initialFontFamily);
-    form->addRow("Font", m_fontFamily);
-
-    auto* styleRow = new QWidget(this);
-    auto* styleLayout = new QHBoxLayout(styleRow);
-    styleLayout->setContentsMargins(0, 0, 0, 0);
-    m_fontBold = new QCheckBox("Bold", styleRow);
-    m_fontBold->setChecked(m_initialFontBold);
-    m_fontItalic = new QCheckBox("Italic", styleRow);
-    m_fontItalic->setChecked(m_initialFontItalic);
-    styleLayout->addWidget(m_fontBold);
-    styleLayout->addWidget(m_fontItalic);
-    form->addRow(QString(), styleRow);
 
     m_fontScale = new QDoubleSpinBox(this);
     m_fontScale->setRange(0.6, 2.5);
@@ -306,12 +287,7 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
     root->addLayout(form);
     root->addWidget(buttons);
 
-    connect(m_fontFamily, &QComboBox::currentTextChanged,
-            m_settings, &RenderSettings::setColorbarFontFamily);
-    connect(m_fontBold, &QCheckBox::toggled,
-            m_settings, &RenderSettings::setColorbarFontBold);
-    connect(m_fontItalic, &QCheckBox::toggled,
-            m_settings, &RenderSettings::setColorbarFontItalic);
+    // Single built-in font (Qt-free); font family/bold/italic controls removed.
     connect(m_fontScale, &QDoubleSpinBox::valueChanged,
             m_settings, &RenderSettings::setColorbarFontScale);
     connect(m_tickFontScale, &QDoubleSpinBox::valueChanged,
@@ -328,9 +304,6 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
         m_settings->setColorbarPanelOpacity(v / 100.0f);
     });
     connect(defaultsBtn, &QPushButton::clicked, this, [this]() {
-        m_fontFamily->setCurrentText(QString());
-        m_fontBold->setChecked(false);
-        m_fontItalic->setChecked(false);
         m_fontScale->setValue(1.0);
         m_tickFontScale->setValue(1.0);
         m_lengthScale->setValue(1.0);
@@ -374,9 +347,6 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
 }
 
 void ColorbarStyleDialog::reject() {
-    m_settings->setColorbarFontFamily(m_initialFontFamily);
-    m_settings->setColorbarFontBold(m_initialFontBold);
-    m_settings->setColorbarFontItalic(m_initialFontItalic);
     m_settings->setColorbarFontScale(m_initialFontScale);
     m_settings->setColorbarTickFontScale(m_initialTickFontScale);
     m_settings->setColorbarLengthScale(m_initialLengthScale);

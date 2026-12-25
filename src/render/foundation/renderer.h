@@ -30,6 +30,7 @@
 #include <cmath>
 #include <thread>
 #include <memory>
+#include <functional>
 #include <cstddef>
 
 #include "io/mesh_loader.h"
@@ -38,6 +39,7 @@
 #include "render/overlays/gizmo.h"
 #include "render/overlays/light_markers.h"
 #include "render/overlays/colorbar_overlay.h"
+#include "render/foundation/host_services.h"
 #include "core/Camera.h"
 
 #include "render/foundation/LightingModel.h"
@@ -64,8 +66,6 @@
 #include "render/passes/DepthPeelPass.h"
 #include "core/post_fields.h"
 #include "core/transfer_function.h"
-
-#include <QOpenGLFramebufferObject>
 
 class PlotKernel;
 
@@ -291,7 +291,7 @@ struct RenderRenderState {
     bool meshUseScalarColor = false;
     int colorbarTicks = 6;
 
-    QString colorbarFontFamily;
+    std::string colorbarFontFamily;
     bool colorbarFontBold = false;
     bool colorbarFontItalic = false;
     float colorbarFontScale = 1.0f;
@@ -558,8 +558,11 @@ public:
 
 
     void initGLAD();
+    // Host-provided GL proc loader (returns nonzero on success), for
+    // embedders that load GL themselves instead of gladLoaderLoadGL.
+    void initGLAD(const std::function<int()>& loadGl);
     void initShaders(const ShaderSources& sources);
-    void initGizmo();
+    bool initGizmo();
     void initColorbarOverlay();
     void renderFrame();
 
@@ -634,7 +637,13 @@ public:
     void commitColorbarPositions();
     void markColorbarDirty() { m_colorbarModelDirty = true; colorbarOverlay.markDirty(); }
     void resetColorbarLayout();
-    QRectF colorbarBarRect(float dpr, int deviceW, int deviceH, const ColorbarData& bar) const;
+    RectF colorbarBarRect(float dpr, int deviceW, int deviceH, const ColorbarData& bar) const;
+    // Host-supplied TTF bytes for overlay text (empty = no labels).
+    void setFontBytes(std::vector<uint8_t> bytes) { m_fontBytes = std::move(bytes); }
+    // Non-owning persistence backend for colorbar placement (nullptr = memory only).
+    void setSettingsStore(ISettingsStore* store) { m_settingsStore = store; }
+    // Host theme color for the colorbar panel scrim (core default otherwise).
+    void setColorbarPanelColor(Color c) { m_panelColor = c; }
     const std::vector<ColorbarData>& colorbarBars() const { return m_colorbarBars; }
 
 
@@ -790,11 +799,14 @@ private:
     Gizmo gizmo;
     LightMarkerOverlay m_lightMarkers;
     ColorbarOverlay colorbarOverlay;
+    std::vector<uint8_t> m_fontBytes;
+    ISettingsStore* m_settingsStore = nullptr;
+    Color m_panelColor{0.21f, 0.21f, 0.21f, 1.0f};
     std::vector<ColorbarData> m_colorbarBars;
     std::mutex m_colorbarCacheMutex;
-    std::map<QString, std::pair<float, float>> m_colorbarPosCache;
-    std::map<QString, int> m_colorbarOrientCache;
-    std::map<QString, bool> m_colorbarVisibleCache;
+    std::map<std::string, std::pair<float, float>> m_colorbarPosCache;
+    std::map<std::string, int> m_colorbarOrientCache;
+    std::map<std::string, bool> m_colorbarVisibleCache;
 
     double m_orthoRefDist = 0.0;
     double m_lastOrthoRadius = 1.0;

@@ -5,7 +5,7 @@
 #include <QLayout>
 
 #include "ui_mesh_info_page.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
 
 namespace sidebar {

@@ -12,7 +12,6 @@
 #include "core/camera_math.h"
 #include "io/mesh_loader.h"
 #include "core/plane_manipulator_model.h"
-#include <QOpenGLFramebufferObject>
 
 #include <cstring>
 #include <cmath>
@@ -24,11 +23,8 @@
 #include <algorithm>
 #include <algorithm>
 #include <limits>
-#include <QTimer>
-#include <QPainter>
-#include <QFont>
 
-#include <QOpenGLContext>
+#include "render/foundation/colorbar_store.h"
 
 Renderer::Renderer()
     : m_state(), m_plotKernel(std::make_unique<PlotKernel>()) {
@@ -54,7 +50,7 @@ Renderer::~Renderer() {
 
     m_streamlines.cancelAndJoin();
 
-    if (QOpenGLContext::currentContext()) {
+    if (glContextAlive()) {
     meshPass.shutdown();
     glyphPass.shutdown();
     particlePass.shutdown();
@@ -78,14 +74,18 @@ Renderer::~Renderer() {
 #pragma GCC diagnostic pop
 
 void Renderer::initGLAD() {
-    QOpenGLContext* currentContext = QOpenGLContext::currentContext();
-    if (!currentContext) {
-        qFatal("Fatal: initGLAD called but no active Qt OpenGL context was found on this thread.");
+    initGLAD([] { return gladLoaderLoadGL(); });
+}
+
+void Renderer::initGLAD(const std::function<int()>& loadGl) {
+    if (!glContextAlive()) {
+        logMsg(LogLevel::Fatal, "initGLAD called but no host GL context is current on this thread.");
         return;
     }
 
-    if (!gladLoaderLoadGL()) {
-        qFatal("Fatal: GLAD failed to load core OpenGL functions.");
+    if (!loadGl || !loadGl()) {
+        logMsg(LogLevel::Fatal, "GLAD failed to load core OpenGL functions.");
+        return;
     }
 
     m_clipControlAvailable = GLAD_GL_ARB_clip_control;
@@ -98,24 +98,29 @@ void Renderer::initGLAD() {
     glGetIntegerv(GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS, &maxInvocations);
 
     if (maxSsboBindings < 12) {
-        qWarning() << "[GL CAPABILITY] GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS ="
-                   << maxSsboBindings << "(below minimum 12; GPU LOD compute may fail)";
+        logMsg(LogLevel::Warning, "[GL CAPABILITY] GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS ="
+               + std::to_string(maxSsboBindings) + " (below minimum 12; GPU LOD compute may fail)");
     }
     if (std::getenv("SCIRENDER_DEBUG")) {
-        qDebug() << "[GL CAPABILITY] SSBO bindings:" << maxSsboBindings
-                 << "| Max workgroup size:" << maxWorkGroupSize[0] << "x" << maxWorkGroupSize[1] << "x" << maxWorkGroupSize[2]
-                 << "| Max invocations:" << maxInvocations;
+        logMsg(LogLevel::Debug, "[GL CAPABILITY] SSBO bindings:" + std::to_string(maxSsboBindings)
+                 + "| Max workgroup size:" + std::to_string(maxWorkGroupSize[0]) + "x"
+                 + std::to_string(maxWorkGroupSize[1]) + "x" + std::to_string(maxWorkGroupSize[2])
+                 + "| Max invocations:" + std::to_string(maxInvocations));
 
-        qDebug() << "[GL DIAGNOSTIC] VERSION:" << (const char*)glGetString(GL_VERSION)
-                 << "| RENDERER:" << (const char*)glGetString(GL_RENDERER)
-                 << "| GLSL:" << (const char*)glGetString(GL_SHADING_LANGUAGE_VERSION)
-                 << "| CLIP_CONTROL:" << m_clipControlAvailable;
+        auto glStr = [](GLenum name) -> const char* {
+            const GLubyte* s = glGetString(name);
+            return s ? reinterpret_cast<const char*>(s) : "(null)";
+        };
+        logMsg(LogLevel::Debug, std::string("[GL DIAGNOSTIC] VERSION:") + glStr(GL_VERSION)
+                 + "| RENDERER:" + glStr(GL_RENDERER)
+                 + "| GLSL:" + glStr(GL_SHADING_LANGUAGE_VERSION)
+                 + "| CLIP_CONTROL:" + (m_clipControlAvailable ? "1" : "0"));
     }
 }
 
 void Renderer::initShaders(const ShaderSources& sources) {
     if (sources.meshVert.empty() || sources.meshFrag.empty()) {
-        qFatal("Shader compilation aborted due to unreadable file streams.");
+        logMsg(LogLevel::Fatal, "Shader compilation aborted due to unreadable file streams.");
         return;
     }
 
@@ -131,9 +136,10 @@ void Renderer::initShaders(const ShaderSources& sources) {
         m_plotKernel->setHistogramSource(sources.plotHistogramComp);
         // Lazy init will happen on first dispatch with current context;
         // eagerly init here if we have a context.
-        if (QOpenGLContext::currentContext()) m_plotKernel->init(sources.plotHistogramComp);
+        if (glContextAlive()) m_plotKernel->init(sources.plotHistogramComp);
     }
 
+    m_bbox.setFontBytes(m_fontBytes);
     m_bbox.init(sources);
     m_planeManip.init(sources);
     m_qualityOverlay.init(sources);
@@ -147,13 +153,15 @@ void Renderer::initShaders(const ShaderSources& sources) {
     meshPass.setOitAvailable(m_depthPeel.hasProgram());
 }
 
-void Renderer::initGizmo() {
+bool Renderer::initGizmo() {
+    gizmo.setFontBytes(m_fontBytes);
     gizmo.init();
     m_lightMarkers.init();
+    return gizmo.isInitialized();
 }
 
 void Renderer::initColorbarOverlay() {
-    colorbarOverlay.init();
+    colorbarOverlay.init(m_fontBytes);
 }
 
 void Renderer::renderTransparent(const glm::mat4& view, const glm::mat4& proj,
@@ -617,7 +625,7 @@ void Renderer::reinitForNewContext() {
 
 
 
-    const bool haveCtx = QOpenGLContext::currentContext() != nullptr;
+    const bool haveCtx = glContextAlive();
     if (haveCtx) {
         meshPass.shutdown();
         glyphPass.shutdown();
@@ -738,7 +746,7 @@ void Renderer::updateScalarsOnGPU(std::shared_ptr<const std::vector<float>> scal
 }
 
 void Renderer::drawGizmo(int deviceW, int deviceH) {
-    if (!gizmo.isInitialized() && !gizmo.init()) return; // lazy, idempotent
+    if (!gizmo.isInitialized() && !initGizmo()) return; // lazy, idempotent (forwards font bytes first)
     GLStateGuard guard;
     glDisable(GL_DEPTH_TEST);
     const float dpr = static_cast<float>(devicePixelRatio);
@@ -775,8 +783,8 @@ namespace {
 
 
 
-QString colorbarPosKey(const ColorbarData& d) {
-    return QString("colorbarPos/%1").arg(d.subtitle);
+std::string colorbarPosKey(const ColorbarData& d) {
+    return "colorbarPos/" + d.subtitle;
 }
 
 }
@@ -789,15 +797,13 @@ void Renderer::drawColorbarLegends(int deviceW, int deviceH) {
 
 void Renderer::buildColorbarModel() {
     const auto stopsFor = [&](int choice, bool reversed) {
-        QVariantList out;
+        std::vector<GradientStop> out;
         const int steps = 16;
         for (int i = 0; i <= steps; ++i) {
             float t = static_cast<float>(i) / static_cast<float>(steps);
             float s = reversed ? (1.0f - t) : t;
             glm::vec3 c = Colormaps::evaluate(s, static_cast<ColormapType>(choice));
-            QVariantList stop;
-            stop << t << c.r << c.g << c.b;
-            out.append(QVariant(stop));
+            out.push_back(GradientStop{t, c.r, c.g, c.b});
         }
         return out;
     };
@@ -814,78 +820,50 @@ void Renderer::buildColorbarModel() {
     };
 
     auto loadBarPosition = [this, &defaultSlot](ColorbarData& d, int idx) {
-        const QString key = colorbarPosKey(d);
+        const std::string keyStd = colorbarPosKey(d);
         std::lock_guard<std::mutex> lock(m_colorbarCacheMutex);
-        auto it = m_colorbarPosCache.find(key);
+        auto it = m_colorbarPosCache.find(keyStd);
         if (it == m_colorbarPosCache.end()) {
-            QSettings s;
-            float fx = 1.0f, fy = 1.0f;
-            bool hadValid = false;
-
-            const QString byField = QString("colorbarPos/%1/%2").arg(d.subtitle, d.title);
-            const QString legacy = QString("colorbarPos_%1").arg(d.title);
-            auto read = [&](const QString& k) -> bool {
-                if (!s.contains(k + "_x")) return false;
-                fx = s.value(k + "_x", 1.0f).toFloat();
-                fy = s.value(k + "_y", 1.0f).toFloat();
-                hadValid = ColorbarOverlay::sanitizeFrac(fx) == fx
-                    && ColorbarOverlay::sanitizeFrac(fy) == fy
-                    && std::isfinite(fx) && std::isfinite(fy);
-                return true;
-            };
-            if (!read(key) && !read(byField) && !read(legacy)) {
-                auto slot = defaultSlot(idx);
-                fx = slot.first; fy = slot.second;
-            }
-            // Sanitize any persisted bad value and migrate it back to QSettings.
-            auto slot = defaultSlot(idx);
-            fx = ColorbarOverlay::sanitizeFrac(fx, slot.first);
-            fy = ColorbarOverlay::sanitizeFrac(fy, slot.second);
-            if (!hadValid) {
-                s.setValue(key + "_x", fx);
-                s.setValue(key + "_y", fy);
-            }
-            it = m_colorbarPosCache.emplace(key, std::make_pair(fx, fy)).first;
+            const auto slot = defaultSlot(idx);
+            const std::string byField = keyStd + "/" + d.title;
+            const std::string legacy = "colorbarPos_" + d.title;
+            const auto pos = colorbar_store::loadPos(m_settingsStore, keyStd, byField, legacy,
+                                                    slot.first, slot.second);
+            it = m_colorbarPosCache.emplace(keyStd, std::make_pair(pos.x, pos.y)).first;
         }
         d.fracX = it->second.first;
         d.fracY = it->second.second;
     };
 
     auto loadBarOrientation = [this](ColorbarData& d) {
-        const QString key = colorbarPosKey(d);
+        const std::string keyStd = colorbarPosKey(d);
         std::lock_guard<std::mutex> lock(m_colorbarCacheMutex);
-        auto it = m_colorbarOrientCache.find(key);
+        auto it = m_colorbarOrientCache.find(keyStd);
         if (it == m_colorbarOrientCache.end()) {
-            QSettings s;
-            const QString byField = QString("colorbarPos/%1/%2").arg(d.subtitle, d.title);
-            int o = s.value(key + "_orient", -1).toInt();
-            if (o < 0) o = s.value(byField + "_orient",
-                                   static_cast<int>(ColorbarStyle::Horizontal)).toInt();
-            it = m_colorbarOrientCache.emplace(
-                key, o == ColorbarStyle::Vertical ? ColorbarStyle::Vertical
-                                                  : ColorbarStyle::Horizontal).first;
+            const std::string byField = keyStd + "/" + d.title;
+            const int o = colorbar_store::loadOrient(m_settingsStore, keyStd, byField);
+            it = m_colorbarOrientCache.emplace(keyStd, o).first;
         }
         d.style.orientation = static_cast<ColorbarStyle::Orientation>(it->second);
     };
 
     auto loadBarVisible = [this](ColorbarData& d) {
-        const QString key = colorbarPosKey(d);
+        const std::string keyStd = colorbarPosKey(d);
         std::lock_guard<std::mutex> lock(m_colorbarCacheMutex);
-        auto it = m_colorbarVisibleCache.find(key);
+        auto it = m_colorbarVisibleCache.find(keyStd);
         if (it == m_colorbarVisibleCache.end()) {
-            QSettings s;
-            it = m_colorbarVisibleCache.emplace(key, s.value(key + "_visible", true).toBool()).first;
+            it = m_colorbarVisibleCache.emplace(keyStd, colorbar_store::loadVisible(m_settingsStore, keyStd)).first;
         }
         d.visible = it->second;
     };
 
     auto makeTickLabels = [](auto&& valueAt, int count) {
-        QStringList labels;
+        std::vector<std::string> labels;
         if (count <= 0) return labels;
         for (int prec = 2;; ++prec) {
             labels.clear();
             for (int i = 0; i < count; ++i)
-                labels.append(formatLabel(valueAt(i), prec));
+                labels.push_back(formatLabel(valueAt(i), prec));
             bool distinct = true;
             for (int i = 1; i < count; ++i) {
                 if (labels[i] == labels[i - 1]) { distinct = false; break; }
@@ -895,9 +873,9 @@ void Renderer::buildColorbarModel() {
         return labels;
     };
 
-    auto makeBar = [&](const char* subtitle, const QString& title,
-                       const QVariantList& stops, auto&& valueAt, int bandCount = 0,
-                       const QStringList* labelOverride = nullptr) {
+    auto makeBar = [&](const char* subtitle, const std::string& title,
+                       const std::vector<GradientStop>& stops, auto&& valueAt, int bandCount = 0,
+                       const std::vector<std::string>* labelOverride = nullptr) {
         ColorbarData d;
         d.title = title;
         d.subtitle = subtitle;
@@ -916,10 +894,11 @@ void Renderer::buildColorbarModel() {
         d.style.tickFontScale = m_state.colorbarTickFontScale;
         d.style.lengthScale = m_state.colorbarLengthScale;
         d.style.thicknessScale = m_state.colorbarThicknessScale;
+        d.style.panelColor = m_panelColor;
         d.style.panelEnabled = m_state.colorbarPanelEnabled;
         d.style.panelOpacity = m_state.colorbarPanelOpacity;
         d.style.showAnnotation = m_state.colorbarShowAnnotation;
-        d.textColor = QColor::fromRgbF(m_state.textColor[0], m_state.textColor[1], m_state.textColor[2]);
+        d.textColor = Color{m_state.textColor[0], m_state.textColor[1], m_state.textColor[2], 1.0f};
         m_colorbarBars.push_back(std::move(d));
     };
 
@@ -929,20 +908,20 @@ void Renderer::buildColorbarModel() {
         !m_state.showIsosurface) {
         if (m_state.scalarCategorical && m_state.scalarCategoryCount > 0) {
             const auto names = Colormaps::categoricalLegendLabels(m_state.scalarCategoryLabels);
-            QStringList labels;
-            QVariantList colors;
+            std::vector<std::string> labels;
+            std::vector<Color> colors;
             for (std::size_t i = 0; i < names.size(); ++i) {
-                labels << QString::fromStdString(names[i]);
+                labels.push_back(names[i]);
                 const bool summaryRow = names.size() > static_cast<std::size_t>(m_state.scalarCategoryCount)
                                      && i + 1 == names.size();
                 if (!summaryRow && i < static_cast<std::size_t>(m_state.scalarCategoryCount)) {
                     const glm::vec3 c = Colormaps::categoricalColor(static_cast<int>(i));
-                    colors.append(QColor::fromRgbF(c.r, c.g, c.b));
+                    colors.push_back(Color{c.r, c.g, c.b, 1.0f});
                 } else {
-                    colors.append(QColor()); // "+N more" summary gets no swatch
+                    colors.push_back(Color{0, 0, 0, 0}); // "+N more" summary gets no swatch
                 }
             }
-            makeBar("Scalar", QString::fromStdString(m_state.activeScalarName), {},
+            makeBar("Scalar", m_state.activeScalarName, {},
                     [](int) { return 0.0f; }, 0, &labels);
             ColorbarData& d = m_colorbarBars.back();
             d.categorical = true;
@@ -951,7 +930,7 @@ void Renderer::buildColorbarModel() {
         const float mapMin = m_state.colorMapMin();
         const float mapMax = m_state.colorMapMax();
         const float range = mapMax - mapMin;
-        makeBar("Scalar", QString::fromStdString(m_state.activeScalarName),
+        makeBar("Scalar", m_state.activeScalarName,
                 stopsFor(m_state.colormapChoice, m_state.colormapReversed),
                 [&](int i) {
                     const float frac = tickCount > 1 ? static_cast<float>(i) / static_cast<float>(tickCount - 1) : 0.0f;
@@ -980,7 +959,7 @@ void Renderer::buildColorbarModel() {
                 ? applyVectorMagTransform(m_state.glyphMagRangeHi, m_state.vectorMagTransform)
                 : txMag(vectorGlyph.magMax);
             const float tRange = tMax - tMin;
-            makeBar("Vector", QString::fromStdString(vectorGlyphTitle(m_state, m_dataMesh.get())),
+            makeBar("Vector", vectorGlyphTitle(m_state, m_dataMesh.get()),
                     stopsFor(m_state.vectorColormapChoice, m_state.vectorColormapReversed),
                     [&](int i) {
                         const float frac = tickCount > 1 ? static_cast<float>(i) / static_cast<float>(tickCount - 1) : 0.0f;
@@ -994,7 +973,7 @@ void Renderer::buildColorbarModel() {
                 ? m_state.glyphCompRangeHi[compIdx] : vectorGlyph.compMax[compIdx];
             const float cRange = cMax - cMin;
             const char* labels[3] = { " (X)", " (Y)", " (Z)" };
-            QString compTitle = QString::fromStdString(vectorGlyphTitle(m_state, m_dataMesh.get())) + labels[compIdx];
+            std::string compTitle = vectorGlyphTitle(m_state, m_dataMesh.get()) + labels[compIdx];
             makeBar("Vector", compTitle,
                     stopsFor(m_state.vectorColormapChoice, m_state.vectorColormapReversed),
                     [&](int i) {
@@ -1009,7 +988,7 @@ void Renderer::buildColorbarModel() {
             const float sMin = m_state.streamlineMagRangeOverrideEnabled ? m_state.streamlineMagRangeLo : streamlineSet.magMin;
             const float sMax = m_state.streamlineMagRangeOverrideEnabled ? m_state.streamlineMagRangeHi : streamlineSet.magMax;
             const float sRange = sMax - sMin;
-            makeBar("Streamline", QString::fromStdString(m_state.streamlineVectorField),
+            makeBar("Streamline", m_state.streamlineVectorField,
                     stopsFor(m_state.streamlineColormapChoice, m_state.streamlineColormapReversed),
                     [&](int i) {
                         const float frac = tickCount > 1 ? static_cast<float>(i) / static_cast<float>(tickCount - 1) : 0.0f;
@@ -1023,7 +1002,7 @@ void Renderer::buildColorbarModel() {
                 ? m_state.streamlineCompRangeHi[compIdx] : streamlineSet.compMax[compIdx];
             const float cRange = cMax - cMin;
             const char* labels[3] = { " (X)", " (Y)", " (Z)" };
-            QString compTitle = QString::fromStdString(m_state.streamlineVectorField) + labels[compIdx];
+            std::string compTitle = m_state.streamlineVectorField + labels[compIdx];
             makeBar("Streamline", compTitle,
                     stopsFor(m_state.streamlineColormapChoice, m_state.streamlineColormapReversed),
                     [&](int i) {
@@ -1037,7 +1016,7 @@ void Renderer::buildColorbarModel() {
         const float vMin = m_state.volumeColorRangeOverrideEnabled ? m_state.volumeColorRangeLo : m_state.dataScalarMin;
         const float vMax = m_state.volumeColorRangeOverrideEnabled ? m_state.volumeColorRangeHi : m_state.dataScalarMax;
         const float range = vMax - vMin;
-        makeBar("Volume", QString::fromStdString(m_state.activeScalarName),
+        makeBar("Volume", m_state.activeScalarName,
                 stopsFor(m_state.volumeColormapChoice, m_state.volumeColormapReversed),
                 [&](int i) {
                     const float frac = tickCount > 1 ? static_cast<float>(i) / static_cast<float>(tickCount - 1) : 0.0f;
@@ -1068,7 +1047,7 @@ void Renderer::buildColorbarModel() {
         }
         const std::string& field = p.field.empty()
             ? m_state.activeScalarName : p.field;
-        QString title = QString::fromStdString(field);
+        const std::string& title = field;
         makeBar(subtitle.c_str(), title,
                 sections ? stopsFor(m_state.colormapChoice, m_state.colormapReversed)
                          : stopsFor(m_state.volumeSliceColormapChoice, m_state.volumeSliceColormapReversed),
@@ -1081,7 +1060,7 @@ void Renderer::buildColorbarModel() {
 
 void Renderer::rebuildColorbarModelIfDirty(int deviceW, int deviceH, float dpr) {
     if (deviceW <= 0 || deviceH <= 0) return;
-    if (!m_colorbarModelDirty && qFuzzyCompare(m_colorbarLastDpr, dpr)) return;
+    if (!m_colorbarModelDirty && std::fabs(static_cast<double>(m_colorbarLastDpr - dpr)) <= 1e-6) return;
     buildColorbarModel();
     m_colorbarModelDirty = false;
     m_colorbarLastDpr = dpr;
@@ -1164,26 +1143,21 @@ void Renderer::setColorbarVisible(int index, bool vis) {
 }
 
 void Renderer::commitColorbarPositions() {
-    std::map<QString, std::pair<float, float>> posSnapshot;
-    std::map<QString, int> orientSnapshot;
-    std::map<QString, bool> visibleSnapshot;
+    std::map<std::string, std::pair<float, float>> posSnapshot;
+    std::map<std::string, int> orientSnapshot;
+    std::map<std::string, bool> visibleSnapshot;
     {
         std::lock_guard<std::mutex> lock(m_colorbarCacheMutex);
         posSnapshot = m_colorbarPosCache;
         orientSnapshot = m_colorbarOrientCache;
         visibleSnapshot = m_colorbarVisibleCache;
     }
-    QSettings s;
-    for (const auto& [key, pos] : posSnapshot) {
-        s.setValue(key + "_x", pos.first);
-        s.setValue(key + "_y", pos.second);
-    }
-    for (const auto& [key, orient] : orientSnapshot) {
-        s.setValue(key + "_orient", orient);
-    }
-    for (const auto& [key, vis] : visibleSnapshot) {
-        s.setValue(key + "_visible", vis);
-    }
+    for (const auto& [key, pos] : posSnapshot)
+        colorbar_store::savePos(m_settingsStore, key, pos.first, pos.second);
+    for (const auto& [key, orient] : orientSnapshot)
+        colorbar_store::saveOrient(m_settingsStore, key, orient);
+    for (const auto& [key, vis] : visibleSnapshot)
+        colorbar_store::saveVisible(m_settingsStore, key, vis);
 }
 
 void Renderer::resetColorbarLayout() {
@@ -1193,15 +1167,12 @@ void Renderer::resetColorbarLayout() {
         m_colorbarOrientCache.clear();
         m_colorbarVisibleCache.clear();
     }
-    QSettings s;
-    for (const QString& k : s.allKeys()) {
-        if (k.startsWith("colorbarPos")) s.remove(k);
-    }
+    colorbar_store::resetAll(m_settingsStore);
     m_colorbarModelDirty = true;
     colorbarOverlay.markDirty();
 }
 
-QRectF Renderer::colorbarBarRect(float dpr, int deviceW, int deviceH, const ColorbarData& bar) const {
+RectF Renderer::colorbarBarRect(float dpr, int deviceW, int deviceH, const ColorbarData& bar) const {
     return colorbarOverlay.barRectAt(dpr, deviceW, deviceH, bar);
 }
 
@@ -1403,7 +1374,7 @@ void Renderer::renderFrame() {
     m_streamlines.publishComponentRanges(m_state, streamlineSet);
 
     // GPU histogram kernel — dispatch pending plot work (needs GL context, runs before GL state setup)
-    if (QOpenGLContext::currentContext()) {
+    if (glContextAlive()) {
         m_plotKernel->tryDispatch();
     }
 
@@ -1525,7 +1496,7 @@ void Renderer::renderFrame() {
             }
             if (!m_lastLicError.empty() && m_lastLicError.find("LIC disabled") == 0) {
                 if (m_lastLicError != m_loggedLicError) {
-                    qWarning() << QString::fromStdString(m_lastLicError);
+                    logMsg(LogLevel::Warning, m_lastLicError);
                     m_loggedLicError = m_lastLicError;
                 }
             } else {

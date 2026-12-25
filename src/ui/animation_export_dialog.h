@@ -3,7 +3,7 @@
 // frame range for a loaded .pvd sequence.
 
 #include <QDialog>
-#include "render/settings/AnimationExporter.h"
+#include "ui/animation_exporter.h"
 
 class QCheckBox;
 class QComboBox;

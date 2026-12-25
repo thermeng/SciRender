@@ -1,17 +1,13 @@
 #include "render/overlays/colorbar_overlay.h"
 
 #include <glad/gl.h>
+#include "render/foundation/Raster2d.h"
 #include "render/foundation/shader_utils.h"
-#include <QApplication>
-#include <QImage>
-#include <QPainter>
-#include <QPainterPath>
-#include <QFont>
-#include <QFontMetrics>
-#include <QOpenGLContext>
-#include <QPalette>
-#include <cstring>
+
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstring>
 
 namespace {
 
@@ -40,70 +36,65 @@ void main() {
 
 enum class FontKind { Title, Tick };
 
-QFont makeFont(const ColorbarStyle& st, FontKind kind, float dpr) {
-    QFont f;
-    if (!st.fontFamily.isEmpty()) f.setFamily(st.fontFamily);
-    f.setBold(st.fontBold);
-    f.setItalic(st.fontItalic);
-    const float basePx = (kind == FontKind::Title) ? 11.0f : 9.0f;
+float fontPixelSize(const ColorbarStyle& st, FontKind kind, float dpr) {
+    const float basePx = (kind == FontKind::Title) ? 14.0f : 12.0f;
     const float scale = (kind == FontKind::Title) ? st.fontScale : st.tickFontScale;
-    f.setPixelSize(static_cast<int>(basePx * scale * dpr));
-    return f;
+    return basePx * scale * dpr;
 }
 
-QString displayNameOf(const ColorbarData& bar) {
-    QString t = bar.title;
-    if (!bar.units.isEmpty())
-        t += QString(" (%1)").arg(bar.units);
+std::string displayNameOf(const ColorbarData& bar) {
+    std::string t = bar.title;
+    if (!bar.units.empty()) t += " (" + bar.units + ")";
     return t;
 }
 
-QString annotationOf(const ColorbarData& bar) {
-    return bar.subtitle.isEmpty() ? QString() : QString("[%1]").arg(bar.subtitle);
+std::string annotationOf(const ColorbarData& bar) {
+    return bar.subtitle.empty() ? std::string() : "[" + bar.subtitle + "]";
 }
 
-QImage renderRotatedTextImage(const QString& text, const QFont& font, const QColor& color,
-                              double rotationDeg, int padding = 2) {
-    QFontMetrics fm(font);
-    const QRect textBounds = fm.boundingRect(QRect(0, 0, 100000, 100000), Qt::TextSingleLine, text);
-    const int w = textBounds.width() + 2 * padding;
-    const int h = textBounds.height() + 2 * padding;
-    QImage img(w, h, QImage::Format_ARGB32_Premultiplied);
-    img.fill(Qt::transparent);
-    QPainter p(&img);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setRenderHint(QPainter::TextAntialiasing, true);
-    p.setFont(font);
-    p.setPen(color);
-    p.drawText(QRect(padding, padding, textBounds.width(), textBounds.height()),
-               Qt::AlignLeft | Qt::AlignTop | Qt::TextSingleLine, text);
-    p.end();
-    if (!qFuzzyIsNull(rotationDeg)) {
-        QTransform xform;
-        xform.rotate(rotationDeg);
-        img = img.transformed(xform, Qt::SmoothTransformation);
+bool rectIsEmpty(const RectI& r) { return r.w <= 0 || r.h <= 0; }
+int rectRight(const RectI& r) { return r.x + r.w - 1; }
+int rectBottom(const RectI& r) { return r.y + r.h - 1; }
+
+// Trims whole UTF-8 codepoints off the end (keeps the byte string valid).
+std::string dropLastCodepoint(std::string s) {
+    if (s.empty()) return s;
+    std::size_t i = s.size() - 1;
+    while (i > 0 && (static_cast<uint8_t>(s[i]) & 0xC0) == 0x80) --i;
+    s.erase(i);
+    return s;
+}
+
+Color sampleGradient(const std::vector<GradientStop>& stops, float t) {
+    if (stops.empty()) return Color{0, 0, 0, 0};
+    const float tc = std::clamp(t, 0.0f, 1.0f);
+    if (tc <= stops.front().pos) return Color{stops.front().r, stops.front().g, stops.front().b, 1};
+    if (tc >= stops.back().pos) return Color{stops.back().r, stops.back().g, stops.back().b, 1};
+    for (std::size_t i = 0; i + 1 < stops.size(); ++i) {
+        const auto& a = stops[i];
+        const auto& b = stops[i + 1];
+        if (tc >= a.pos && tc <= b.pos) {
+            const float f = (b.pos - a.pos) > 1e-9f ? (tc - a.pos) / (b.pos - a.pos) : 0.0f;
+            auto mix = [&](float x, float y) { return std::clamp(x + f * (y - x), 0.0f, 1.0f); };
+            return Color{mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), 1};
+        }
     }
-    return img;
+    return Color{stops.back().r, stops.back().g, stops.back().b, 1};
 }
 
 } // namespace
 
-float ColorbarOverlay::sanitizeFrac(float v, float fallback) {
-    if (!std::isfinite(v)) return fallback;
-    return std::clamp(v, 0.0f, 1.0f);
-}
-
-QPointF ColorbarOverlay::barOrigin(float dpr, int deviceW, int deviceH,
-                                   const ColorbarData& bar) const {
-    const QSize sz = computeLayout(dpr, bar).size;
-    const int availW = std::max(0, deviceW - sz.width());
-    const int availH = std::max(0, deviceH - sz.height());
+glm::vec2 ColorbarOverlay::barOrigin(float dpr, int deviceW, int deviceH,
+                                     const ColorbarData& bar) const {
+    const Vec2I sz = computeLayout(dpr, bar).size;
+    const int availW = std::max(0, deviceW - sz.x);
+    const int availH = std::max(0, deviceH - sz.y);
     const float fx = sanitizeFrac(bar.fracX, 1.0f);
     const float fy = sanitizeFrac(bar.fracY, 1.0f);
-    return QPointF(static_cast<qreal>(fx * availW), static_cast<qreal>(fy * availH));
+    return glm::vec2(fx * availW, fy * availH);
 }
 
-bool ColorbarOverlay::init() {
+bool ColorbarOverlay::init(std::span<const uint8_t> fontBytes) {
     if (isInitialized()) return true;
     if (!buildProgram()) return false;
 
@@ -117,6 +108,7 @@ bool ColorbarOverlay::init() {
     };
     setupVertexBuffer(vao_, vbo_, verts, sizeof(verts), 4 * sizeof(float),
                       { { 0, 2, 0 }, { 1, 2, 2 * sizeof(float) } }, GL_DYNAMIC_DRAW);
+    setFontBytes(fontBytes); // absence degrades to no labels, not failure
     return true;
 }
 
@@ -128,7 +120,7 @@ bool ColorbarOverlay::buildProgram() {
 }
 
 void ColorbarOverlay::shutdown() {
-    if (!QOpenGLContext::currentContext()) return;
+    if (!glContextAlive()) return;
     for (auto& tc : cachedTextures_) {
         if (tc.texId) glDeleteTextures(1, &tc.texId);
     }
@@ -147,14 +139,14 @@ void ColorbarOverlay::markDirty() {
 // vertical, left→right otherwise). The end label (max) always wins: interior
 // selections that block it are dropped.
 void ColorbarOverlay::selectTickLabels(std::vector<TickItem>& ticks,
-                                       const QStringList& labels, int minGap, bool vertical) {
+                                       const std::vector<std::string>& labels, int minGap, bool vertical) {
     const int n = static_cast<int>(ticks.size());
     if (n <= 1) return;
     auto fitsAfter = [&](int cand, int prev) {
         if (labels[cand] == labels[prev]) return false;
         return vertical
-            ? ticks[cand].label.bottom() <= ticks[prev].label.top() - minGap
-            : ticks[cand].label.left() >= ticks[prev].label.right() + minGap;
+            ? rectBottom(ticks[cand].label) <= ticks[prev].label.y - minGap
+            : ticks[cand].label.x >= rectRight(ticks[prev].label) + minGap;
     };
     std::vector<int> selected{0};
     for (int i = 1; i < n; ++i) {
@@ -171,7 +163,7 @@ void ColorbarOverlay::selectTickLabels(std::vector<TickItem>& ticks,
     std::vector<char> keep(n, 0);
     for (int idx : selected) keep[idx] = 1;
     for (int i = 0; i < n; ++i) {
-        if (!keep[i]) ticks[i].label = QRect();
+        if (!keep[i]) ticks[i].label = RectI{};
     }
 }
 
@@ -179,43 +171,50 @@ ColorbarOverlay::Layout ColorbarOverlay::computeLayout(float dpr, const Colorbar
     Layout lay;
     const ColorbarStyle& st = bar.style;
 
-    const QFontMetrics titleFm(makeFont(st, FontKind::Title, dpr));
-    const QFontMetrics tickFm(makeFont(st, FontKind::Tick, dpr));
+    const float titlePx = fontPixelSize(st, FontKind::Title, dpr);
+    const float tickPx = fontPixelSize(st, FontKind::Tick, dpr);
+    const TextRaster::Extent titleExt = m_text.measure(displayNameOf(bar), titlePx);
+    const auto titleHOf = [&](const TextRaster::Extent& e) {
+        return static_cast<int>(std::lround(e.ascent + e.descent));
+    };
 
     const bool categorical = bar.categorical;
-    const int n = bar.tickLabels.size();
+    const int n = static_cast<int>(bar.tickLabels.size());
     const int gap = static_cast<int>(4 * dpr);
     const int tickLen = categorical
         ? static_cast<int>(12 * dpr * st.tickFontScale)
         : static_cast<int>(5 * dpr);
     const int pad = static_cast<int>(8 * dpr);
-    const int titleH = titleFm.height();
-    const int tickH = tickFm.height();
+    const int titleH = titleHOf(titleExt);
+    const int tickH = titleHOf(m_text.measure("0", tickPx));
     // One readable row per category instead of the gradient's fixed length.
     const int catRowPitch = tickH + static_cast<int>(3 * dpr);
     const int barMain = categorical
         ? (st.orientation == ColorbarStyle::Vertical
-               ? static_cast<int>(qMax(1, n) * catRowPitch * st.lengthScale)
-               : static_cast<int>(qMax(200, qMax(1, n) * 16) * st.lengthScale * dpr))
+               ? static_cast<int>(std::max(1, n) * catRowPitch * st.lengthScale)
+               : static_cast<int>(std::max(200, std::max(1, n) * 16) * st.lengthScale * dpr))
         : static_cast<int>(200 * st.lengthScale * dpr);
     const int barCross = static_cast<int>(12 * st.thicknessScale * dpr);
     const int labelGap = static_cast<int>(3 * dpr);
     const int minGap = static_cast<int>(2 * dpr);
 
+    auto advanceOf = [&](const std::string& s, float px) {
+        return static_cast<int>(std::lround(m_text.measure(s, px).width));
+    };
+
     // Annotation line ("[Scalar]") sits above the field name line.
-    const bool hasAnnotation = st.showAnnotation && !bar.subtitle.isEmpty();
+    const bool hasAnnotation = st.showAnnotation && !bar.subtitle.empty();
     const int annotationH = hasAnnotation ? titleH : 0;
-    const int nameW = titleFm.horizontalAdvance(displayNameOf(bar));
-    const int annW = hasAnnotation ? titleFm.horizontalAdvance(annotationOf(bar)) : 0;
+    const int annW = hasAnnotation ? advanceOf(annotationOf(bar), titlePx) : 0;
 
     int lwMax = 0;
-    for (const QString& lbl : bar.tickLabels)
-        lwMax = qMax(lwMax, tickFm.horizontalAdvance(lbl));
+    for (const std::string& lbl : bar.tickLabels)
+        lwMax = std::max(lwMax, advanceOf(lbl, tickPx));
 
     if (st.orientation == ColorbarStyle::Vertical) {
         const int barX = pad;
         const int barY = pad;
-        const int titleW = titleFm.horizontalAdvance(displayNameOf(bar));
+        const int titleW = advanceOf(displayNameOf(bar), titlePx);
         const int contentW = barCross + tickLen + labelGap + lwMax;
         const int titleImgW = titleH + 4;
         const int titleImgH = titleW + 4;
@@ -225,19 +224,19 @@ ColorbarOverlay::Layout ColorbarOverlay::computeLayout(float dpr, const Colorbar
         if (hasAnnotation) textBlockH += annImgH + gap;
         const int textX = barX + contentW + gap;
         const int totalW = pad + contentW + gap + titleImgW + pad;
-        const int totalH = pad + qMax(barMain, textBlockH) + pad;
-        lay.size = QSize(totalW, totalH);
-        lay.panel = QRect(QPoint(0, 0), lay.size);
-        lay.bar = QRect(barX, barY, barCross, barMain);
+        const int totalH = pad + std::max(barMain, textBlockH) + pad;
+        lay.size = Vec2I{totalW, totalH};
+        lay.panel = RectI{0, 0, totalW, totalH};
+        lay.bar = RectI{barX, barY, barCross, barMain};
         const int barCenterY = barY + barMain / 2;
         int textBlockStartY = barCenterY - textBlockH / 2;
-        textBlockStartY = qMax(barY, qMin(textBlockStartY, barY + barMain - textBlockH));
+        textBlockStartY = std::max(barY, std::min(textBlockStartY, barY + barMain - textBlockH));
         if (hasAnnotation) {
-            lay.annotation = QRect(textX, textBlockStartY, annImgW, annImgH);
-            lay.title = QRect(textX, textBlockStartY + annImgH + gap, titleImgW, titleImgH);
+            lay.annotation = RectI{textX, textBlockStartY, annImgW, annImgH};
+            lay.title = RectI{textX, textBlockStartY + annImgH + gap, titleImgW, titleImgH};
         } else {
-            lay.title = QRect(textX, textBlockStartY, titleImgW, titleImgH);
-            lay.annotation = QRect();
+            lay.title = RectI{textX, textBlockStartY, titleImgW, titleImgH};
+            lay.annotation = RectI{};
         }
         const int barTop = barY;
         const int barBottom = barY + barMain;
@@ -251,14 +250,13 @@ ColorbarOverlay::Layout ColorbarOverlay::computeLayout(float dpr, const Colorbar
             const int ty = barBottom - static_cast<int>(frac * barMain);
             TickItem item;
             item.index = i;
-            item.markFrom = QPointF(tickX, ty);
-            item.markTo = QPointF(tickX + tickLen, ty);
-            const QString& lbl = bar.tickLabels[i];
-            const int lw = tickFm.horizontalAdvance(lbl);
-            QRect lblRect(tickX + tickLen + labelGap, ty - tickH / 2, lw, tickH);
+            item.markFrom = glm::vec2(static_cast<float>(tickX), static_cast<float>(ty));
+            item.markTo = glm::vec2(static_cast<float>(tickX + tickLen), static_cast<float>(ty));
+            const int lw = advanceOf(bar.tickLabels[i], tickPx);
+            RectI lblRect{tickX + tickLen + labelGap, ty - tickH / 2, lw, tickH};
             if (!categorical) {
-                if (i == 0) lblRect.moveBottom(barBottom);
-                else if (i == n - 1) lblRect.moveTop(barTop);
+                if (i == 0) lblRect.y = barBottom - lblRect.h + 1; // moveBottom(barBottom)
+                else if (i == n - 1) lblRect.y = barTop;          // moveTop(barTop)
             }
             item.label = lblRect;
             lay.ticks.push_back(item);
@@ -270,11 +268,11 @@ ColorbarOverlay::Layout ColorbarOverlay::computeLayout(float dpr, const Colorbar
     // Horizontal layout.
     const int barX = pad;
     const int barY = pad + annotationH + titleH + gap;
-    lay.size = QSize(barX + barMain + pad, barY + barCross + tickLen + tickH + pad);
-    lay.panel = QRect(QPoint(0, 0), lay.size);
-    lay.annotation = hasAnnotation ? QRect(barX, pad, barMain, titleH) : QRect();
-    lay.title = QRect(barX, pad + annotationH, barMain, titleH);
-    lay.bar = QRect(barX, barY, barMain, barCross);
+    lay.size = Vec2I{barX + barMain + pad, barY + barCross + tickLen + tickH + pad};
+    lay.panel = RectI{0, 0, lay.size.x, lay.size.y};
+    lay.annotation = hasAnnotation ? RectI{barX, pad, barMain, titleH} : RectI{};
+    lay.title = RectI{barX, pad + annotationH, barMain, titleH};
+    lay.bar = RectI{barX, barY, barMain, barCross};
 
     // Tick marks at full density; labels thinned so neighbors never overlap.
     const int tickY = barY + barCross;
@@ -284,14 +282,13 @@ ColorbarOverlay::Layout ColorbarOverlay::computeLayout(float dpr, const Colorbar
         const int tx = barX + static_cast<int>(frac * barMain);
         TickItem item;
         item.index = i;
-        item.markFrom = QPointF(tx, tickY);
-        item.markTo = QPointF(tx, tickY + tickLen);
-        const QString& lbl = bar.tickLabels[i];
-        const int lw = tickFm.horizontalAdvance(lbl);
-        QRect lblRect(tx - lw / 2, tickY + tickLen, lw, tickH);
+        item.markFrom = glm::vec2(static_cast<float>(tx), static_cast<float>(tickY));
+        item.markTo = glm::vec2(static_cast<float>(tx), static_cast<float>(tickY + tickLen));
+        const int lw = advanceOf(bar.tickLabels[i], tickPx);
+        RectI lblRect{tx - lw / 2, tickY + tickLen, lw, tickH};
         if (!categorical) {
-            if (i == 0) lblRect.moveLeft(barX);
-            else if (i == n - 1) lblRect.moveRight(barX + barMain);
+            if (i == 0) lblRect.x = barX;                            // moveLeft(barX)
+            else if (i == n - 1) lblRect.x = barX + barMain - lw + 1; // moveRight(barX+barMain)
         }
         item.label = lblRect;
         lay.ticks.push_back(item);
@@ -300,196 +297,257 @@ ColorbarOverlay::Layout ColorbarOverlay::computeLayout(float dpr, const Colorbar
     return lay;
 }
 
-QImage ColorbarOverlay::buildSingleBarImage(float dpr, const ColorbarData& bar) const {
-    const Layout lay = computeLayout(dpr, bar);
-    QImage img(lay.size, QImage::Format_ARGB32);
-    img.fill(Qt::transparent);
+namespace {
 
-    QPainter p(&img);
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setRenderHint(QPainter::TextAntialiasing, true);
+std::string elideText(const TextRaster& text, const std::string& s, float maxWidth, float px) {
+    if (maxWidth <= 0.0f) return {};
+    if (text.measure(s, px).width <= maxWidth) return s;
+    const std::string ellipsis = "\xE2\x80\xA6"; // …
+    std::string t = s;
+    while (!t.empty() && text.measure(t + ellipsis, px).width > maxWidth)
+        t = dropLastCodepoint(t);
+    if (t.empty()) return {};
+    return t + ellipsis;
+}
+
+static Color shadowFor(Color text) {
+    // Dark halo lifts light text; light halo lifts dark text.
+    const float lum = 0.2126f * text.r + 0.7152f * text.g + 0.0722f * text.b;
+    const float s = (lum > 0.45f) ? 0.0f : 1.0f;
+    return Color{s, s, s, 0.35f};
+}
+
+static void drawTextShadowed(PixelBuffer& img, const TextRaster& text,
+                             float x, float baselineY, const std::string& s,
+                             float px, Color color) {
+    const Color sh = shadowFor(color);
+    text.drawText(img, x + 1.0f, baselineY,     s, px, sh);
+    text.drawText(img, x - 1.0f, baselineY,     s, px, sh);
+    text.drawText(img, x,       baselineY + 1.0f, s, px, sh);
+    text.drawText(img, x,       baselineY - 1.0f, s, px, sh);
+    text.drawText(img, x,       baselineY,        s, px, color);
+}
+
+void drawCenteredText(PixelBuffer& img, const TextRaster& text, const RectI& rect,
+                      const std::string& s, float px, Color color) {
+    const auto ext = text.measure(s, px);
+    const float x = rect.x + (rect.w - ext.width) * 0.5f;
+    const float baseline = rect.y + (rect.h - (ext.ascent + ext.descent)) * 0.5f + ext.ascent;
+    drawTextShadowed(img, text, x, baseline, s, px, color);
+}
+
+void drawTopLeftText(PixelBuffer& img, const TextRaster& text, const RectI& rect,
+                     const std::string& s, float px, Color color) {
+    const auto ext = text.measure(s, px);
+    drawTextShadowed(img, text, static_cast<float>(rect.x), rect.y + ext.ascent, s, px, color);
+}
+
+// Rotated -90° text (reads bottom-to-top), centred on rect — the old
+// QPainter path rendered to a temp image, rotated it, and blitted.
+void drawRotatedText(PixelBuffer& img, const TextRaster& text, const RectI& rect,
+                     const std::string& s, float px, Color color) {
+    const auto ext = text.measure(s, px);
+    const int pad = 2;
+    const int tw = static_cast<int>(std::ceil(ext.width)) + 2 * pad;
+    const int th = static_cast<int>(std::ceil(ext.ascent + ext.descent)) + 2 * pad;
+    if (tw <= 0 || th <= 0) return;
+    PixelBuffer tmp;
+    tmp.width = tw;
+    tmp.height = th;
+    tmp.channels = 4;
+    tmp.pixels.assign(static_cast<std::size_t>(tw) * th * 4, 0);
+    drawTextShadowed(tmp, text, static_cast<float>(pad), pad + ext.ascent, s, px, color);
+
+    const float cx = rect.x + rect.w * 0.5f;
+    const float cy = rect.y + rect.h * 0.5f;
+    for (int sy = 0; sy < th; ++sy) {
+        for (int sx = 0; sx < tw; ++sx) {
+            const std::size_t o = (static_cast<std::size_t>(sy) * tw + sx) * 4;
+            const uint8_t a = tmp.pixels[o + 3];
+            if (a == 0) continue;
+            const int dx = static_cast<int>(std::lround(cx + (sy - th * 0.5f)));
+            const int dy = static_cast<int>(std::lround(cy - (sx - tw * 0.5f)));
+            raster2d::blendPixel(img, dx, dy,
+                                 Color{tmp.pixels[o] / 255.0f, tmp.pixels[o + 1] / 255.0f,
+                                       tmp.pixels[o + 2] / 255.0f, a / 255.0f});
+        }
+    }
+}
+
+} // namespace
+
+PixelBuffer ColorbarOverlay::buildBarImage(float dpr, const ColorbarData& bar) const {
+    const Layout lay = computeLayout(dpr, bar);
+    PixelBuffer img;
+    img.width = std::max(0, lay.size.x);
+    img.height = std::max(0, lay.size.y);
+    img.channels = 4;
+    img.pixels.assign(static_cast<std::size_t>(img.width) * img.height * 4, 0);
 
     const ColorbarStyle& st = bar.style;
 
     // Background panel
     if (st.panelEnabled) {
-        QColor panel = QApplication::palette().color(QPalette::Window);
-        panel.setAlphaF(qBound(0.0, static_cast<double>(st.panelOpacity), 1.0));
-        QPainterPath path;
-        const int radius = static_cast<int>(4 * dpr);
-        path.addRoundedRect(lay.panel, radius, radius);
-        p.fillPath(path, panel);
+        Color panel = st.panelColor;
+        panel.a = std::clamp(st.panelOpacity, 0.0f, 1.0f);
+        const float radius = static_cast<float>(static_cast<int>(4 * dpr));
+        raster2d::fillRoundedRect(img, RectF{static_cast<float>(lay.panel.x), static_cast<float>(lay.panel.y),
+                                             static_cast<float>(lay.panel.w), static_cast<float>(lay.panel.h)},
+                                  radius, panel);
     }
 
-    // Annotation line above the field name line
-    const QFont tFont = makeFont(st, FontKind::Title, dpr);
-    p.setFont(tFont);
+    const float titlePx = fontPixelSize(st, FontKind::Title, dpr);
+    const float tickPx = fontPixelSize(st, FontKind::Tick, dpr);
     const bool vertical = st.orientation == ColorbarStyle::Vertical;
-    if (!lay.annotation.isEmpty()) {
-        const QString ann = annotationOf(bar);
-        const int annMaxWidth = vertical ? lay.annotation.height() : lay.annotation.width();
-        const QString annElided = QFontMetrics(tFont).elidedText(ann, Qt::ElideRight, annMaxWidth);
-        if (vertical) {
-            QImage annImg = renderRotatedTextImage(annElided, tFont, bar.textColor, -90.0);
-            p.drawImage(lay.annotation.center() - QPoint(annImg.width() / 2, annImg.height() / 2), annImg);
-        } else {
-            p.setPen(bar.textColor);
-            p.drawText(lay.annotation, Qt::AlignHCenter | Qt::AlignVCenter | Qt::TextSingleLine, annElided);
-        }
+
+    // Annotation line above the field name line
+    if (!rectIsEmpty(lay.annotation)) {
+        const std::string ann = annotationOf(bar);
+        const float annMaxWidth = vertical ? static_cast<float>(lay.annotation.h)
+                                           : static_cast<float>(lay.annotation.w);
+        const std::string annElided = elideText(m_text, ann, annMaxWidth, titlePx);
+        if (vertical) drawRotatedText(img, m_text, lay.annotation, annElided, titlePx, bar.textColor);
+        else drawCenteredText(img, m_text, lay.annotation, annElided, titlePx, bar.textColor);
     }
 
     // Field name line with optional unit suffix
-    const QString displayTitle = displayNameOf(bar);
-    const int titleMaxWidth = vertical ? lay.title.height() : lay.title.width();
-    const QString elided = QFontMetrics(tFont).elidedText(displayTitle, Qt::ElideRight, titleMaxWidth);
-    if (vertical) {
-        QImage titleImg = renderRotatedTextImage(elided, tFont, bar.textColor, -90.0);
-        p.drawImage(lay.title.center() - QPoint(titleImg.width() / 2, titleImg.height() / 2), titleImg);
-    } else {
-        p.setPen(bar.textColor);
-        p.drawText(lay.title, Qt::AlignHCenter | Qt::AlignVCenter | Qt::TextSingleLine, elided);
-    }
+    const std::string displayTitle = displayNameOf(bar);
+    const float titleMaxWidth = vertical ? static_cast<float>(lay.title.h)
+                                         : static_cast<float>(lay.title.w);
+    const std::string elided = elideText(m_text, displayTitle, titleMaxWidth, titlePx);
+    if (vertical) drawRotatedText(img, m_text, lay.title, elided, titlePx, bar.textColor);
+    else drawCenteredText(img, m_text, lay.title, elided, titlePx, bar.textColor);
 
     if (bar.categorical) {
         // Swatches instead of a gradient: one solid color per named category.
-        const int swatchH = qMax(4, static_cast<int>(6 * dpr * st.tickFontScale));
+        const int swatchH = std::max(4, static_cast<int>(6 * dpr * st.tickFontScale));
         for (const TickItem& item : lay.ticks) {
-            if (item.index >= bar.categoryColors.size()) continue;
-            const QColor col = bar.categoryColors[item.index].value<QColor>();
-            if (!col.isValid()) continue; // the "+N more" summary row
-            QRectF r = QRectF(item.markFrom, item.markTo).normalized();
-            if (r.width() < 1) r.adjust(-swatchH, 0, swatchH, 0);
-            if (r.height() < 1) r.adjust(0, -swatchH, 0, swatchH);
-            p.fillRect(r, col);
+            if (item.index >= static_cast<int>(bar.categoryColors.size())) continue;
+            const Color col = bar.categoryColors[item.index];
+            if (col.a <= 0.0f) continue; // the "+N more" summary row
+            float x0 = std::min(item.markFrom.x, item.markTo.x);
+            float x1 = std::max(item.markFrom.x, item.markTo.x);
+            float y0 = std::min(item.markFrom.y, item.markTo.y);
+            float y1 = std::max(item.markFrom.y, item.markTo.y);
+            if (x1 - x0 < 1.0f) { x0 -= swatchH; x1 += swatchH; }
+            if (y1 - y0 < 1.0f) { y0 -= swatchH; y1 += swatchH; }
+            raster2d::fillRect(img, RectF{x0, y0, x1 - x0, y1 - y0}, col);
         }
     } else {
-    // Gradient bar (vertical bars read bottom→min, top→max)
-    {
-        const bool vertical = st.orientation == ColorbarStyle::Vertical;
-        const int n = bar.stops.size();
+        // Gradient bar (vertical bars read bottom→min, top→max)
         const int bands = bar.bandCount > 1 ? bar.bandCount : 0;
         if (bands > 1) {
             // Discrete bands: draw N rectangles, each filled with the quantized color.
             for (int b = 0; b < bands; ++b) {
                 float t0 = static_cast<float>(b) / static_cast<float>(bands);
                 float t1 = static_cast<float>(b + 1) / static_cast<float>(bands);
-// Sample color at band center for the fill.
-float tc = (static_cast<float>(b) + 0.5f) / static_cast<float>(bands);
-// Match the smooth gradient orientation: vertical bars read top->max,
-// bottom->min, so reverse the band sample coordinate vertically.
-if (vertical) tc = 1.0f - tc;
-                // Map tc to a stop color by interpolating between gradient stops.
-                QColor col;
-                for (int i = 0; i < n - 1; ++i) {
-                    QVariantList s0 = bar.stops[i].toList();
-                    QVariantList s1 = bar.stops[i + 1].toList();
-                    float aT = s0[0].toFloat();
-                    float bT = s1[0].toFloat();
-                    if (tc >= aT && tc <= bT) {
-                        float f = (bT - aT) > 1e-9f ? (tc - aT) / (bT - aT) : 0.0f;
-                        col = QColor::fromRgbF(
-                            qBound(0.0, s0[1].toDouble() + f * (s1[1].toDouble() - s0[1].toDouble()), 1.0),
-                            qBound(0.0, s0[2].toDouble() + f * (s1[2].toDouble() - s0[2].toDouble()), 1.0),
-                            qBound(0.0, s0[3].toDouble() + f * (s1[3].toDouble() - s0[3].toDouble()), 1.0));
-                        break;
-                    }
-                }
-                QRect bandRect;
+                float tc = (static_cast<float>(b) + 0.5f) / static_cast<float>(bands);
+                if (vertical) tc = 1.0f - tc;
+                const Color col = sampleGradient(bar.stops, tc);
+                RectI bandRect;
                 if (vertical) {
-                    int y0 = lay.bar.top() + static_cast<int>(t0 * lay.bar.height());
-                    int y1 = lay.bar.top() + static_cast<int>(t1 * lay.bar.height());
-                    bandRect = QRect(lay.bar.left(), y0, lay.bar.width(), y1 - y0);
+                    const int y0 = lay.bar.y + static_cast<int>(t0 * lay.bar.h);
+                    const int y1 = lay.bar.y + static_cast<int>(t1 * lay.bar.h);
+                    bandRect = RectI{lay.bar.x, y0, lay.bar.w, y1 - y0};
                 } else {
-                    int x0 = lay.bar.left() + static_cast<int>(t0 * lay.bar.width());
-                    int x1 = lay.bar.left() + static_cast<int>(t1 * lay.bar.width());
-                    bandRect = QRect(x0, lay.bar.top(), x1 - x0, lay.bar.height());
+                    const int x0 = lay.bar.x + static_cast<int>(t0 * lay.bar.w);
+                    const int x1 = lay.bar.x + static_cast<int>(t1 * lay.bar.w);
+                    bandRect = RectI{x0, lay.bar.y, x1 - x0, lay.bar.h};
                 }
-                p.fillRect(bandRect, col);
+                raster2d::fillRect(img, RectF{static_cast<float>(bandRect.x), static_cast<float>(bandRect.y),
+                                              static_cast<float>(bandRect.w), static_cast<float>(bandRect.h)}, col);
             }
-            // No border — sharp publication style (keep fill only).
-        } else {
-            QLinearGradient grad(lay.bar.left(), 0.0, lay.bar.right(), 0.0);
+        } else if (!bar.stops.empty()) {
             if (vertical) {
-                grad.setStart(0.0, lay.bar.top());
-                grad.setFinalStop(0.0, lay.bar.bottom());
+                const int span = std::max(1, lay.bar.h - 1);
+                for (int y = 0; y < lay.bar.h; ++y) {
+                    const float frac = static_cast<float>(y) / static_cast<float>(span);
+                    raster2d::fillRect(img, RectF{static_cast<float>(lay.bar.x), static_cast<float>(lay.bar.y + y),
+                                                  static_cast<float>(lay.bar.w), 1.0f},
+                                       sampleGradient(bar.stops, 1.0f - frac));
+                }
+            } else {
+                const int span = std::max(1, lay.bar.w - 1);
+                for (int x = 0; x < lay.bar.w; ++x) {
+                    const float frac = static_cast<float>(x) / static_cast<float>(span);
+                    raster2d::fillRect(img, RectF{static_cast<float>(lay.bar.x + x), static_cast<float>(lay.bar.y),
+                                                  1.0f, static_cast<float>(lay.bar.h)},
+                                       sampleGradient(bar.stops, frac));
+                }
             }
-            for (int i = 0; i < n; ++i) {
-                const QVariantList s = bar.stops[i].toList();
-                const float t = s[0].toFloat();
-                grad.setColorAt(vertical ? (1.0 - static_cast<qreal>(t)) : static_cast<qreal>(t),
-                    QColor::fromRgbF(
-                        qBound(0.0, s[1].toDouble(), 1.0),
-                        qBound(0.0, s[2].toDouble(), 1.0),
-                        qBound(0.0, s[3].toDouble(), 1.0)));
-            }
-            QPainterPath barPath;
-            barPath.addRect(lay.bar);
-            p.save();
-            p.setClipPath(barPath);
-            p.fillRect(lay.bar, grad);
-            p.restore();
-            // No border — sharp publication style.
         }
-    }
     }
 
     // Tick marks + thinned labels
-    p.setFont(makeFont(st, FontKind::Tick, dpr));
-    p.setPen(bar.textColor);
     for (const TickItem& item : lay.ticks) {
-        if (!bar.categorical) p.drawLine(item.markFrom, item.markTo);
-        if (item.label.isEmpty()) continue;
-        p.drawText(item.label, Qt::AlignLeft | Qt::AlignTop | Qt::TextSingleLine,
-                   bar.tickLabels[item.index]);
+        if (!bar.categorical)
+            raster2d::drawLine(img, item.markFrom.x, item.markFrom.y, item.markTo.x, item.markTo.y, bar.textColor);
+        if (rectIsEmpty(item.label)) continue;
+        drawTopLeftText(img, m_text, item.label, bar.tickLabels[item.index], tickPx, bar.textColor);
     }
 
     return img;
 }
 
-QString ColorbarOverlay::barKey(float dpr, const ColorbarData& bar) {
+namespace {
+void appendFloat(std::string& s, float v, int precision) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.*f", precision, static_cast<double>(v));
+    s += buf;
+}
+} // namespace
+
+std::string ColorbarOverlay::barKey(float dpr, const ColorbarData& bar) {
     // Content hash: dpr + title + subtitle + units + stops (t + rgb) + ticks + style.
     // Position intentionally excluded: it is applied via the quad transform, so
     // drags reuse the cached texture instead of forcing a re-upload per frame.
     const ColorbarStyle& st = bar.style;
-    QString k = QString::number(dpr, 'f', 3) + "|" + bar.title + "|" + bar.subtitle
+    std::string k = std::to_string(dpr) + "|" + bar.title + "|" + bar.subtitle
                 + "|" + bar.units
-                + "|" + QString::number(static_cast<int>(st.orientation))
-                + "|" + QString::number(bar.bandCount)
+                + "|" + std::to_string(static_cast<int>(st.orientation))
+                + "|" + std::to_string(bar.bandCount)
                 + "|" + st.fontFamily
                 + "," + (st.fontBold ? "b1" : "b0")
                 + "," + (st.fontItalic ? "i1" : "i0")
-                + "," + QString::number(st.fontScale, 'f', 3)
-                + "," + QString::number(st.tickFontScale, 'f', 3)
-                + "," + QString::number(st.lengthScale, 'f', 3)
-                + "," + QString::number(st.thicknessScale, 'f', 3)
-                + "," + (st.panelEnabled ? "p1" : "p0")
-                + "," + QString::number(st.panelOpacity, 'f', 3)
-                + "," + (st.showAnnotation ? "a1" : "a0")
-                + "|" + bar.textColor.name()
-                + "|";
-    for (int i=0;i<bar.stops.size();++i) {
-        auto s = bar.stops[i].toList();
-        if (s.size()>=4) k += QString::number(s[0].toFloat(),'f',4) + ":" +
-                             QString::number(s[1].toDouble(),'f',4) + "," +
-                             QString::number(s[2].toDouble(),'f',4) + "," +
-                             QString::number(s[3].toDouble(),'f',4) + ";";
-        else k += bar.stops[i].toString() + ";";
+                + ","; appendFloat(k, st.fontScale, 3);
+    k += ","; appendFloat(k, st.tickFontScale, 3);
+    k += ","; appendFloat(k, st.lengthScale, 3);
+    k += ","; appendFloat(k, st.thicknessScale, 3);
+    k += std::string(",") + (st.panelEnabled ? "p1" : "p0");
+    k += ","; appendFloat(k, st.panelOpacity, 3);
+    k += ","; appendFloat(k, st.panelColor.r, 3);
+    k += ","; appendFloat(k, st.panelColor.g, 3);
+    k += ","; appendFloat(k, st.panelColor.b, 3);
+    k += std::string(",") + (st.showAnnotation ? "a1" : "a0");
+    k += ","; appendFloat(k, bar.textColor.r, 3);
+    k += ","; appendFloat(k, bar.textColor.g, 3);
+    k += ","; appendFloat(k, bar.textColor.b, 3);
+    k += "|";
+    for (const auto& s : bar.stops) {
+        appendFloat(k, s.pos, 4); k += ":";
+        appendFloat(k, s.r, 4); k += ",";
+        appendFloat(k, s.g, 4); k += ",";
+        appendFloat(k, s.b, 4); k += ";";
     }
     k += "|";
-    for (auto &lbl: bar.tickLabels) k += lbl + ";";
+    for (const auto& lbl : bar.tickLabels) k += lbl + ";";
     if (bar.categorical) {
         k += "|cat";
-        for (const auto& c : bar.categoryColors) k += c.value<QColor>().name() + ";";
+        for (const auto& c : bar.categoryColors) {
+            appendFloat(k, c.r, 3); k += ",";
+            appendFloat(k, c.g, 3); k += ",";
+            appendFloat(k, c.b, 3); k += ";";
+        }
     }
     return k;
 }
 
 void ColorbarOverlay::drawSingleBar(float dpr, int deviceW, int deviceH,
                                     const ColorbarData& bar) {
-    QString key = barKey(dpr, bar);
+    const std::string key = barKey(dpr, bar);
     TextureCache* cache = nullptr;
     for (auto& tc : cachedTextures_) {
-        if (tc.valid && tc.key == key && qFuzzyCompare(tc.dpr, dpr)) {
+        if (tc.valid && tc.key == key && tc.dpr == dpr) {
             cache = &tc;
             break;
         }
@@ -502,7 +560,7 @@ void ColorbarOverlay::drawSingleBar(float dpr, int deviceW, int deviceH,
             cachedTextures_.push_back({});
             cache = &cachedTextures_.back();
         }
-        cache->image = buildSingleBarImage(dpr, bar);
+        cache->image = buildBarImage(dpr, bar);
         cache->key = key;
         cache->dpr = dpr;
         if (cache->texId) glDeleteTextures(1, &cache->texId);
@@ -511,17 +569,18 @@ void ColorbarOverlay::drawSingleBar(float dpr, int deviceW, int deviceH,
         glTextureParameteri(cache->texId, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         glTextureParameteri(cache->texId, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTextureParameteri(cache->texId, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        cache->w = cache->image.width();
-        cache->h = cache->image.height();
+        cache->w = cache->image.width;
+        cache->h = cache->image.height;
         cache->valid = true;
-        // Allocate immutable storage once
-#if QT_VERSION >= QT_VERSION_CHECK(6, 11, 0)
-        QImage gl = cache->image.convertToFormat(QImage::Format_RGBA8888).flipped(Qt::Vertical);
-#else
-        QImage gl = cache->image.convertToFormat(QImage::Format_RGBA8888).mirrored(false, true);
-#endif
-        glTextureStorage2D(cache->texId, 1, GL_RGBA8, gl.width(), gl.height());
-        glTextureSubImage2D(cache->texId, 0, 0, 0, gl.width(), gl.height(), GL_RGBA, GL_UNSIGNED_BYTE, gl.constBits());
+        // Upload flipped vertically (image row 0 is the top).
+        std::vector<uint8_t> flipped(cache->image.pixels.size());
+        const std::size_t rowBytes = static_cast<std::size_t>(cache->w) * 4;
+        for (int y = 0; y < cache->h; ++y) {
+            const uint8_t* src = cache->image.pixels.data() + static_cast<std::size_t>(cache->h - 1 - y) * rowBytes;
+            std::memcpy(flipped.data() + static_cast<std::size_t>(y) * rowBytes, src, rowBytes);
+        }
+        glTextureStorage2D(cache->texId, 1, GL_RGBA8, cache->w, cache->h);
+        glTextureSubImage2D(cache->texId, 0, 0, 0, cache->w, cache->h, GL_RGBA, GL_UNSIGNED_BYTE, flipped.data());
         glBindTextureUnit(0, cache->texId);
     } else {
         glBindTextureUnit(0, cache->texId);
@@ -529,9 +588,9 @@ void ColorbarOverlay::drawSingleBar(float dpr, int deviceW, int deviceH,
 
     // Position in clip space (fractional mapping so viewport and screenshot
     // override targets show identical relative placement).
-    const QPointF o = barOrigin(dpr, deviceW, deviceH, bar);
-    const int px = static_cast<int>(std::lround(o.x()));
-    const int py = static_cast<int>(std::lround(o.y()));
+    const glm::vec2 o = barOrigin(dpr, deviceW, deviceH, bar);
+    const int px = static_cast<int>(std::lround(o.x));
+    const int py = static_cast<int>(std::lround(o.y));
     const float left = (2.0f * px / deviceW) - 1.0f;
     const float right = (2.0f * (px + cache->w) / deviceW) - 1.0f;
     const float top = 1.0f - (2.0f * py / deviceH);
@@ -562,32 +621,32 @@ void ColorbarOverlay::drawSingleBar(float dpr, int deviceW, int deviceH,
 }
 
 void ColorbarOverlay::drawBars(float dpr, int deviceW, int deviceH,
-                                const std::vector<ColorbarData>& bars) {
+                               const std::vector<ColorbarData>& bars) {
     if (!isInitialized() || deviceW <= 0 || deviceH <= 0) return;
 
     for (const auto& bar : bars) {
-        if (!bar.visible || bar.title.isEmpty()) continue;
+        if (!bar.visible || bar.title.empty()) continue;
         // Categorical legends carry no gradient stops; they render swatches.
-        if (!bar.categorical && bar.stops.isEmpty()) continue;
+        if (!bar.categorical && bar.stops.empty()) continue;
         drawSingleBar(dpr, deviceW, deviceH, bar);
     }
 }
 
 int ColorbarOverlay::barIndexAt(float dpr, int deviceW, int deviceH,
-                                 const std::vector<ColorbarData>& bars, int px, int py) const {
+                                const std::vector<ColorbarData>& bars, int px, int py) const {
     for (int i = 0; i < static_cast<int>(bars.size()); ++i) {
         const auto& bar = bars[i];
-        if (!bar.visible || bar.title.isEmpty()) continue;
-        if (!bar.categorical && bar.stops.isEmpty()) continue;
-        QRectF rect = barRectAt(dpr, deviceW, deviceH, bar);
-        if (rect.contains(static_cast<qreal>(px), static_cast<qreal>(py))) return i;
+        if (!bar.visible || bar.title.empty()) continue;
+        if (!bar.categorical && bar.stops.empty()) continue;
+        const RectF rect = barRectAt(dpr, deviceW, deviceH, bar);
+        if (px >= rect.x && px < rect.x + rect.w && py >= rect.y && py < rect.y + rect.h) return i;
     }
     return -1;
 }
 
-QRectF ColorbarOverlay::barRectAt(float dpr, int deviceW, int deviceH,
-                                   const ColorbarData& bar) const {
-    const QSize sz = computeLayout(dpr, bar).size;
-    const QPointF o = barOrigin(dpr, deviceW, deviceH, bar);
-    return QRectF(o, QSizeF(sz));
+RectF ColorbarOverlay::barRectAt(float dpr, int deviceW, int deviceH,
+                                 const ColorbarData& bar) const {
+    const Vec2I sz = computeLayout(dpr, bar).size;
+    const glm::vec2 o = barOrigin(dpr, deviceW, deviceH, bar);
+    return RectF{o.x, o.y, static_cast<float>(sz.x), static_cast<float>(sz.y)};
 }

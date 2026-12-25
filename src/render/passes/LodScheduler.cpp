@@ -1,4 +1,5 @@
 #include "render/passes/LodScheduler.h"
+#include "render/foundation/host_services.h"
 #include "render/foundation/renderer.h"
 #include "render/foundation/render_config.h"
 #include "render/passes/MeshGLManager.h"
@@ -36,11 +37,11 @@ bool LodScheduler::tick(const RenderRenderState& state, MeshGLManager& meshManag
         if (meshManager.dispatchLodCompute(*meshManager.getFullSource(), newDec)) {
             meshManager.replaceDecimatedMesh(0, std::move(newDec));
         } else {
-            QString err = QString::fromStdString(meshManager.lastLodError());
-            if (err.isEmpty())
-                qWarning() << "[LOD] GPU compute decimation failed, using CPU fallback";
+            const std::string err = meshManager.lastLodError();
+            if (err.empty())
+                logMsg(LogLevel::Warning, "[LOD] GPU compute decimation failed, using CPU fallback");
             else
-                qWarning().noquote() << "[LOD] GPU compute decimation failed:\n" + err.trimmed();
+                logMsg(LogLevel::Warning, "[LOD] GPU compute decimation failed:\n" + err);
         }
         gpuDecimationDirty = false;
         dispatched = true;

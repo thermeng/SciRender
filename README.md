@@ -39,7 +39,7 @@ Then drag-drop a `.vtu`/`.vts`/`.vti`/`.vtp`/`.vtr`/`.vtm`/`.vtk`/`.stl`/`.obj`/
 
 ## Build (for developers)
 
-Requires **Qt 6** (Core, Gui, Widgets, OpenGLWidgets), **OpenGL 4.6**, a C++20 compiler, CMake ≥ 3.19, and **ZLIB** (system-installed or auto-detected via `ZLIB_ROOT`). GLAD, GLM, pugixml, LZ4, and LZMA are vendored under `vendor/`, no install needed; CGNS/HDF5 are fetched on demand by `python tools/build_vendored_deps.py` (the bbox label atlas also uses Qt's bundled FreeType, no extra install).
+Requires **Qt 6** (Core, Gui, Widgets, OpenGLWidgets), **OpenGL 4.6**, a C++20 compiler, CMake ≥ 3.19, and **ZLIB** (system-installed or auto-detected via `ZLIB_ROOT`). GLAD, GLM, pugixml, LZ4, LZMA, and stb (text rasterization/image encode) are vendored under `vendor/`, no install needed; CGNS/HDF5 are fetched on demand by `python tools/build_vendored_deps.py`. The render library (`RenderLib`) is Qt-free and builds without Qt (`SCIRENDER_BUILD_RENDERLIB`, default ON); Qt is only needed by the application shell in `src/ui/`.
 
 ```bash
 cmake -G Ninja -S . -B build -DCMAKE_PREFIX_PATH="<path-to-Qt6>"
@@ -73,7 +73,7 @@ C:/Qt/6.11.1/mingw_64/bin/windeployqt.exe --release --compiler-runtime package/S
 - Isosurface extraction via marching cubes (debounced async computation) shaded by the colormap LUT with PBR lighting; participates in depth-peel transparency and LOD.
 - Colorbar legend overlay (GPU-composited) with tick count, fixed-range window, palette/reverse/bands; independent colorbars per field.
 - Clipping (axis-aligned planes), slicing (textured quads), scalar threshold filter, wireframe overlay, flat/smooth shading, cull modes, surface/point toggles, point/line width, surface opacity, orthographic/perspective projection, auto-rotate.
-- Axis triad overlay with pole-view handling; coordinate bounding-box grid: expanded room-corner frame with shaded far planes, grid lines, thick plane-intersection edges, and FreeType SDF tick labels (bundled DejaVu Sans, gizmo-sized, per-axis colored) bound to the grid planes; quality overlays (degenerate triangle, open-edge, non-manifold edge).
+- Axis triad overlay with pole-view handling; coordinate bounding-box grid: expanded room-corner frame with shaded far planes, grid lines, thick plane-intersection edges, and SDF tick labels (bundled DejaVu Sans outlines via stb_truetype, gizmo-sized, per-axis colored) bound to the grid planes; quality overlays (degenerate triangle, open-edge, non-manifold edge).
 - Responsive inspector sidebar: drag-resizable (240 px minimum, width preserved per page), shared wrapping form rows that reflow label-above-field when narrow, collapsible sections that own their items in bordered groups, and a rendered layout sweep + static contract guarding every page at 240/300/480 px.
 - Screenshot export (PNG/JPEG/BMP, 5 resolution levels, 3 AA presets) capturing colorbar and gizmo.
 - Recent files (MRU capped at 8) and Clear Mesh.

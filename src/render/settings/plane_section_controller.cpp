@@ -1,18 +1,11 @@
 #include "render/settings/plane_section_controller.h"
 
-#include <QtConcurrent/QtConcurrentRun>
-
 #include <cmath>
+#include <thread>
+#include <utility>
 
-PlaneSectionController::PlaneSectionController(Renderer& renderer, QObject* parent)
-    : QObject(parent)
-    , m_renderer(renderer) {
-    connect(&m_watcher, &QFutureWatcher<Batch>::finished,
-            this, &PlaneSectionController::onComputed);
-    m_debounceTimer.setSingleShot(true);
-    connect(&m_debounceTimer, &QTimer::timeout,
-            this, &PlaneSectionController::onDebounceTimeout);
-}
+PlaneSectionController::PlaneSectionController(Renderer& renderer)
+    : m_renderer(renderer) {}
 
 void PlaneSectionController::sync(const RenderRenderState& state,
                                   std::shared_ptr<const RenderMesh> mesh) {
@@ -52,24 +45,24 @@ void PlaneSectionController::sync(const RenderRenderState& state,
     if (!active) {
         if (m_active) {
             m_active = false;
-            m_debounceTimer.stop();
+            m_debounce.disarm();
             ++m_loadToken;
             if (m_taskToken) m_taskToken->store(m_loadToken);
             m_livePending = false;
             m_renderer.setPendingSections({});
-            emit displayDirty();
+            if (onDisplayDirty) onDisplayDirty();
         }
         return;
     }
 
     if (meshChanged || snapChanged || !m_active) {
         m_active = true;
-        m_debounceTimer.stop();
-        if (m_watcher.isRunning()) m_livePending = true;
+        m_debounce.disarm();
+        if (m_running->load()) m_livePending = true;
         else launchAsync();
     } else if (paramsChanged) {
         m_active = true;
-        m_debounceTimer.start(150);
+        m_debounce.arm(std::chrono::milliseconds(150), async_core::Clock::now());
     }
 }
 
@@ -78,17 +71,19 @@ void PlaneSectionController::clear() {
     m_livePending = false;
     ++m_loadToken;
     if (m_taskToken) m_taskToken->store(m_loadToken);
-    m_watcher.waitForFinished();
-    m_watcher.setFuture(QFuture<Batch>());
     m_taskToken.reset();
+    m_queue->drain();
     m_mesh.reset();
     m_renderer.setPendingSections({});
-    emit displayDirty();
+    if (onDisplayDirty) onDisplayDirty();
 }
 
-void PlaneSectionController::onDebounceTimeout() {
-    if (!m_active) return;
-    launchAsync();
+void PlaneSectionController::poll() {
+    for (auto& result : m_queue->drain())
+        handleResult(std::move(result));
+    if (m_debounce.expired(async_core::Clock::now())) {
+        if (m_active) launchAsync();
+    }
 }
 
 void PlaneSectionController::launchAsync() {
@@ -102,41 +97,46 @@ void PlaneSectionController::launchAsync() {
     const auto normal = m_normal;
     const auto field = m_field;
     const int n = static_cast<int>(enabled.size());
-    m_watcher.setFuture(QtConcurrent::run(
-        [meshPtr, snapPtr, enabled, origin, normal, field, taskToken = m_taskToken, token, n]() -> Batch {
-            taskToken->store(token);
-            Batch b;
-            b.meshes.assign(n, nullptr);
-            b.lo.assign(n, 0.0f);
-            b.hi.assign(n, 1.0f);
-            for (int i = 0; i < n; ++i) {
-                const auto idx = static_cast<std::size_t>(i);
-                if (!enabled[idx]) continue;
-                plane_section::Plane pl{glm::dvec3(origin[idx]), glm::dvec3(normal[idx])};
-                auto r = plane_section::extract(*meshPtr, pl, field[idx], snapPtr.get());
-                if (r.mesh.indices.empty()) continue;
-                b.lo[idx] = r.scalarMin;
-                b.hi[idx] = r.scalarMax;
-                b.meshes[idx] = std::make_shared<const RenderMesh>(std::move(r.mesh));
-            }
-            return b;
-        }));
+    auto queue = m_queue;
+    auto running = m_running;
+    auto taskToken = m_taskToken;
+    running->store(true);
+    std::thread([meshPtr, snapPtr, enabled, origin, normal, field, taskToken, token, queue, running, n]() mutable {
+        taskToken->store(token);
+        Batch b;
+        b.meshes.assign(n, nullptr);
+        b.lo.assign(n, 0.0f);
+        b.hi.assign(n, 1.0f);
+        for (int i = 0; i < n; ++i) {
+            const auto idx = static_cast<std::size_t>(i);
+            if (!enabled[idx]) continue;
+            plane_section::Plane pl{glm::dvec3(origin[idx]), glm::dvec3(normal[idx])};
+            auto r = plane_section::extract(*meshPtr, pl, field[idx], snapPtr.get());
+            if (r.mesh.indices.empty()) continue;
+            b.lo[idx] = r.scalarMin;
+            b.hi[idx] = r.scalarMax;
+            b.meshes[idx] = std::make_shared<const RenderMesh>(std::move(r.mesh));
+        }
+        running->store(false);
+        queue->post(Result{token, std::move(b)});
+    }).detach();
 }
 
-void PlaneSectionController::onComputed() {
+void PlaneSectionController::handleResult(Result&& result) {
     // Dropped if every plane was turned off while this cut ran, or a newer cut
     // superseded it.
     if (!m_active) { m_livePending = false; return; }
     if (!m_taskToken || m_taskToken->load() != m_loadToken) return;
+    if (result.token != m_loadToken) return;
 
-    const Batch b = m_watcher.result();
+    const Batch& b = result.batch;
     const int n = static_cast<int>(b.meshes.size());
     for (int i = 0; i < n; ++i) {
         const auto idx = static_cast<std::size_t>(i);
-        if (b.meshes[idx]) emit rangeChanged(i, b.lo[idx], b.hi[idx]);
+        if (b.meshes[idx] && onRangeChanged) onRangeChanged(i, b.lo[idx], b.hi[idx]);
     }
     m_renderer.setPendingSections(b.meshes);
-    emit displayDirty();
+    if (onDisplayDirty) onDisplayDirty();
 
     if (m_livePending) {
         m_livePending = false;

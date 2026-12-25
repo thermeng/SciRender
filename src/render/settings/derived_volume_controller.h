@@ -1,12 +1,13 @@
 #pragma once
 
-#include <QObject>
-#include <QFutureWatcher>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 
 #include "render/foundation/renderer.h"
+#include "render/settings/async_task.h"
 #include "io/mesh_loader.h"
 #include "core/unstructured_volume.h"
 
@@ -15,24 +16,20 @@
 //
 // The grid is geometry-only: it changes only with the topology, so transient
 // playback (scalars advance per frame) keeps the built grid and the renderer
-// only re-scatters the field into it. The build runs on QtConcurrent and hands
-// the finished shared_ptr to the renderer through the same zero-copy pending
-// slot the mesh/isosurface paths use.
-class DerivedVolumeController : public QObject {
-    Q_OBJECT
+// only re-scatters the field into it. The build runs on a worker thread and
+// hands the finished shared_ptr to the renderer through the same zero-copy
+// pending slot the mesh/isosurface paths use; poll() applies results.
+class DerivedVolumeController {
 public:
-    explicit DerivedVolumeController(Renderer& renderer, QObject* parent = nullptr);
+    explicit DerivedVolumeController(Renderer& renderer);
 
     // Rebuilds when the topology changed; a repeated call with the same mesh
     // (e.g. a scalar-only frame) is a no-op.
     void setCurrentMesh(std::shared_ptr<const RenderMesh> mesh);
     void clear();
+    void poll();
 
-private slots:
-    void onBuilt();
-
-signals:
-    void built();
+    std::function<void()> onBuilt;
 
 private:
     struct BuildResult {
@@ -41,11 +38,13 @@ private:
     };
 
     void launch();
+    void handleResult(BuildResult&& result);
     static std::uint64_t topologySignature(const RenderMesh& mesh);
 
     Renderer& m_renderer;
     std::shared_ptr<const RenderMesh> m_mesh;
-    QFutureWatcher<BuildResult> m_watcher;
+    std::shared_ptr<async_core::CompletionQueue<BuildResult>> m_queue =
+        std::make_shared<async_core::CompletionQueue<BuildResult>>();
     // Last grid handed to the renderer. Kept so a same-topology re-upload
     // (Renderer::uploadMesh drops the grid on every mesh upload) can restore it
     // without rebuilding.

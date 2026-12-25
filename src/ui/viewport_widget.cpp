@@ -7,6 +7,7 @@
 #include "render/foundation/render_config.h"
 #include <QApplication>
 #include <QColorSpace>
+#include <QPalette>
 #include <QContextMenuEvent>
 #include <QFileDialog>
 #include <QMenu>
@@ -143,10 +144,13 @@ QImage ViewportWidget::captureFrameImage(int width, int height, int samples, boo
     scene->setViewportOverride(width, height);
     scene->renderFrame();
     scene->clearViewportOverride();
-    QImage img = m_screenshotCapture.readFboToImage(
+    const PixelBuffer pixels = m_screenshotCapture.readFboToPixels(
         m_screenshotCapture.screenshotFboId(), width, height, samples, transparent);
     glBindFramebuffer(GL_FRAMEBUFFER, defaultFramebufferObject());
-    return img;
+    if (pixels.pixels.empty()) return QImage();
+    const QImage::Format qf = pixels.channels == 4 ? QImage::Format_RGBA8888 : QImage::Format_RGB888;
+    return QImage(pixels.pixels.data(), pixels.width, pixels.height,
+                  pixels.width * pixels.channels, qf).copy();
 }
 
 
@@ -183,6 +187,22 @@ void ViewportWidget::initializeGL() {
     glDebugMessageCallback(glDebugCallback, nullptr);
     glDebugMessageControl(GL_DONT_CARE, GL_DONT_CARE, GL_DONT_CARE, 0, nullptr, GL_TRUE);
     scene->reinitForNewContext();
+    {
+        const QColor panel = QApplication::palette().color(QPalette::Window);
+        scene->setColorbarPanelColor(Color{panel.redF(), panel.greenF(), panel.blueF(), 1.0f});
+    }
+    {
+        // Interim (Qt app): supply the bundled font bytes from qrc.
+        // A non-Qt host supplies its own TTF bytes via setFontBytes().
+        // Must run before loadShaders(): initShaders builds the bbox atlas.
+        QFile fontFile(QStringLiteral(":/src/resources/fonts/DejaVuSans.ttf"));
+        if (fontFile.open(QIODevice::ReadOnly)) {
+            const QByteArray bytes = fontFile.readAll();
+            scene->setFontBytes(std::vector<uint8_t>(
+                reinterpret_cast<const uint8_t*>(bytes.constData()),
+                reinterpret_cast<const uint8_t*>(bytes.constData()) + bytes.size()));
+        }
+    }
     loadShaders();
     scene->initColorbarOverlay();
     // Gizmo programs/atlas initialise lazily on first draw (mesh loaded),
@@ -404,7 +424,7 @@ void ViewportWidget::deferredCapture(const QString& path) {
         result = m_screenshotCapture.readFboAndSave(
             m_screenshotCapture.displayFboId(),
             fbW, fbH, m_screenshotCapture.displayFboSamples(),
-            transparent, path);
+            transparent, path.toStdString());
     } else {
         // Higher resolution: re-render into the persistent screenshot FBO.
         m_screenshotCapture.ensureScreenshotFbo(fbW, fbH, samples);
@@ -418,7 +438,7 @@ void ViewportWidget::deferredCapture(const QString& path) {
         result = m_screenshotCapture.readFboAndSave(
             m_screenshotCapture.screenshotFboId(),
             fbW, fbH, samples,
-            transparent, path);
+            transparent, path.toStdString());
     }
 
     const GLuint defaultFbo = static_cast<GLuint>(defaultFramebufferObject());
@@ -840,9 +860,9 @@ void ViewportWidget::contextMenuEvent(QContextMenuEvent* event) {
                                                   m_colorbarBars);
         if (hitIdx >= 0) {
             const ColorbarData& bar = m_colorbarBars[hitIdx];
-            const QString name = bar.subtitle.isEmpty()
-                ? bar.title
-                : QString("[%1] %2").arg(bar.subtitle, bar.title);
+            const QString name = bar.subtitle.empty()
+                ? QString::fromStdString(bar.title)
+                : QString("[%1] %2").arg(QString::fromStdString(bar.subtitle), QString::fromStdString(bar.title));
 
             QMenu menu(this);
             menu.addAction(name)->setDisabled(true);
@@ -870,7 +890,7 @@ void ViewportWidget::contextMenuEvent(QContextMenuEvent* event) {
                 m_dirty = true;
                 update();
             } else if (chosen == styleAct) {
-                ColorbarStyleDialog dlg(m_settings, bar.subtitle, bar.bandCount, this);
+                ColorbarStyleDialog dlg(m_settings, QString::fromStdString(bar.subtitle), bar.bandCount, this);
                 dlg.exec();
             } else {
                 const ColorbarStyle::Orientation target =
@@ -911,9 +931,9 @@ void ViewportWidget::contextMenuEvent(QContextMenuEvent* event) {
         if (!bars.empty()) {
             QMenu* cbMenu = menu.addMenu("Colorbars");
             for (const ColorbarData& bar : bars) {
-                const QString barName = bar.subtitle.isEmpty()
-                    ? bar.title
-                    : QString("[%1] %2").arg(bar.subtitle, bar.title);
+                const QString barName = bar.subtitle.empty()
+                    ? QString::fromStdString(bar.title)
+                    : QString("[%1] %2").arg(QString::fromStdString(bar.subtitle), QString::fromStdString(bar.title));
                 QAction* act = cbMenu->addAction(barName);
                 act->setCheckable(true);
                 act->setChecked(bar.visible);
@@ -1110,14 +1130,14 @@ void ViewportWidget::updateColorbarDrag(const QPoint& pos) {
     const int dh = static_cast<int>(height() * dpr);
 
     // Get current bar rect
-    QRectF rect = scene->colorbarBarRect(dpr, dw, dh, m_colorbarBars[m_dragBarIndex]);
-    const float contentW = rect.width();
-    const float contentH = rect.height();
+    RectF rect = scene->colorbarBarRect(dpr, dw, dh, m_colorbarBars[m_dragBarIndex]);
+    const float contentW = rect.w;
+    const float contentH = rect.h;
 
     const QPoint delta = pos - m_dragStartPos;
 
-    float fracX = qBound(0.0f, (rect.left() + delta.x() * dpr) / (dw - contentW), 1.0f);
-    float fracY = qBound(0.0f, (rect.top() + delta.y() * dpr) / (dh - contentH), 1.0f);
+    float fracX = qBound(0.0f, (rect.x + delta.x() * dpr) / (dw - contentW), 1.0f);
+    float fracY = qBound(0.0f, (rect.y + delta.y() * dpr) / (dh - contentH), 1.0f);
 
     scene->setColorbarPosition(m_dragBarIndex, fracX, fracY);
     m_dragStartPos = pos;

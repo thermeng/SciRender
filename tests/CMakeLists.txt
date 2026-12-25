@@ -75,12 +75,20 @@ set(scirender_core_sources
     core/plot_axes_math_test.cpp
 )
 set(scirender_core_libs CoreLib)
-# renderer.h pulls in Qt (+glad) headers, only available when the app is built;
-# keep the Qt-free test-only preset able to configure.
-if(SCIRENDER_BUILD_APP)
+# RenderLib is Qt-free (renderlib-qt-free): its tests run in the test-only
+# preset too, gated only on the library being built.
+if(SCIRENDER_BUILD_RENDERLIB)
     list(APPEND scirender_core_sources core/plane_section_model_test.cpp)
-    list(APPEND scirender_core_sources core/render_settings_plane_sections_test.cpp)
-    list(APPEND scirender_core_libs Qt6::Core Qt6::OpenGLWidgets glad RenderLib)
+    list(APPEND scirender_core_sources core/colorbar_layout_test.cpp)
+    list(APPEND scirender_core_sources core/settings_core_test.cpp)
+    list(APPEND scirender_core_libs RenderCore glad RenderLib)
+endif()
+# DISABLED (renderlib-qt-free S2a ruling): render_settings_plane_sections_test
+# needs the Qt adapter (RenderSettings) + QSettings persistence, which stayed
+# in src/ui; restore core-side with a fake store if persistence moves to core.
+# list(APPEND scirender_core_sources core/render_settings_plane_sections_test.cpp)
+if(SCIRENDER_BUILD_APP)
+    list(APPEND scirender_core_libs Qt6::Core Qt6::OpenGLWidgets)
 endif()
 scirender_add_test_suite(scirender_core_tests
     SOURCES ${scirender_core_sources}
@@ -145,6 +153,16 @@ scirender_add_test_suite(scirender_render_tests
         render/streamline_legacy_test.cpp
         render/streamline_pipeline_test.cpp
         render/lic_vector_texture_test.cpp
+        render/host_services_test.cpp
+        render/number_format_test.cpp
+        render/avi_writer_test.cpp
+        render/text_raster_test.cpp
+        render/gizmo_atlas_test.cpp
+        render/colorbar_store_test.cpp
+        render/image_save_test.cpp
+        render/async_task_test.cpp
+        render/animation_controller_test.cpp
+        render/animation_exporter_test.cpp
     LIBRARIES
         RenderCore
         CoreLib

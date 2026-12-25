@@ -13,7 +13,7 @@
 #include <cmath>
 
 #include "ui_isosurface_page.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
 
 namespace sidebar {

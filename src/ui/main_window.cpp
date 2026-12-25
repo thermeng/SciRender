@@ -580,7 +580,7 @@ void MainWindow::setupSidebar() {
         return animPage;
     });
     // Animation badge re-evaluates on stateChanged regardless of page build state.
-    connect(m_settings->anim(), &AnimationController::stateChanged,
+    connect(m_settings, &RenderSettings::animationStateChanged,
             this, &MainWindow::refreshSidebarCapabilityBadges);
     registerPageById("plots", [this]() -> sidebar::SidebarPage* {
         auto* plotsPage = new sidebar::PlotsPage(m_settings, ensurePlotWindow(), m_histogramVisible);

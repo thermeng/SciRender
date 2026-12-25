@@ -1,5 +1,4 @@
 #include "render/settings/animation_controller.h"
-#include "QtConcurrent/QtConcurrentRun"
 
 #include <algorithm>
 #include <cmath>
@@ -48,17 +47,12 @@ static std::shared_ptr<const RenderMesh> loadFrameFiles(const std::vector<std::s
     }
 }
 
-AnimationController::AnimationController(QObject* parent)
-    : QObject(parent) {
-    m_tickTimer.setInterval(std::max(4, int(1000.0 / m_fps)));
-    connect(&m_tickTimer, &QTimer::timeout, this, &AnimationController::onTick);
-}
+AnimationController::AnimationController() = default;
 
-QString AnimationController::sequenceName() const {
-    if (m_sourcePath.isEmpty()) return QString();
-    int slash = m_sourcePath.lastIndexOf('/');
-    if (slash < 0) slash = m_sourcePath.lastIndexOf('\\');
-    return slash >= 0 ? m_sourcePath.mid(slash + 1) : m_sourcePath;
+std::string AnimationController::sequenceName() const {
+    if (m_sourcePath.empty()) return std::string();
+    const std::size_t slash = m_sourcePath.find_last_of("/\\");
+    return slash != std::string::npos ? m_sourcePath.substr(slash + 1) : m_sourcePath;
 }
 
 float AnimationController::bufferingProgress() const {
@@ -82,35 +76,33 @@ void AnimationController::setFps(double v) {
     v = std::clamp(v, 0.25, 120.0);
     if (m_fps == v) return;
     m_fps = v;
-    m_tickTimer.setInterval(std::max(4, int(1000.0 / effectiveFps())));
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::setSpeedMultiplier(double v) {
     v = std::clamp(v, 0.25, 16.0);
-    if (qFuzzyCompare(m_speedMultiplier + 1.0, v + 1.0)) return;
+    if (std::abs(m_speedMultiplier - v) <= 1e-12) return;
     m_speedMultiplier = v;
-    m_tickTimer.setInterval(std::max(4, int(1000.0 / effectiveFps())));
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::setLoop(bool v) {
     if (m_loop == v) return;
     m_loop = v;
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::setLoopRange(int start, int end) {
     const int n = frameCount();
     m_loopStart = std::clamp(start, 0, std::max(0, n - 1));
     m_loopEnd = std::clamp(end, m_loopStart, std::max(0, n - 1));
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::setLoopRangeActive(bool v) {
     if (m_loopRangeActive == v) return;
     m_loopRangeActive = v;
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::seekToTime(double t) {
@@ -129,16 +121,16 @@ void AnimationController::seekToTime(double t) {
     seek(best);
 }
 
-void AnimationController::loadPvd(const QString& filePath) {
-    if (filePath.isEmpty()) return;
+void AnimationController::loadPvd(const std::string& filePath) {
+    if (filePath.empty()) return;
 
     PvdParseDiagnostics diag;
-    PvdSequence seq = parsePVD(filePath.toStdString(), &diag);
+    PvdSequence seq = parsePVD(filePath, &diag);
     if (seq.frameCount() <= 0) {
-        QString msg = diag.error.empty()
-            ? QString("Could not read PVD collection:\n%1").arg(filePath)
-            : QString::fromStdString(diag.error);
-        emit errorOccurred(msg);
+        std::string msg = diag.error.empty()
+            ? "Could not read PVD collection:\n" + filePath
+            : diag.error;
+        if (onErrorOccurred) onErrorOccurred(msg);
         return;
     }
     // Parse warnings (e.g. skipped malformed entries) are logged to stderr
@@ -148,14 +140,7 @@ void AnimationController::loadPvd(const QString& filePath) {
     // previous sequence is dropped on arrival (no GUI-thread wait), then
     // drain loader state.
     ++m_generation;
-    for (auto &inf : m_inFlights) {
-        if (inf.watcher) {
-            disconnect(inf.watcher, nullptr, this, nullptr);
-            inf.watcher->cancel();
-            inf.watcher->deleteLater();
-        }
-    }
-    m_inFlights.clear();
+    m_inFlights.clear(); // late results arrive stale (generation) and are dropped in poll()
     m_loadInFlight = false;
     m_loadQueue.clear();
     m_queuedSet.clear();
@@ -179,29 +164,26 @@ void AnimationController::loadPvd(const QString& filePath) {
     // published via onFrameLoaded even while paused.
     updatePrefetch();
     pumpQueue();
-    m_clock.restart();
+    m_clockStart = async_core::Clock::now();
     m_lastTickMs = 0;
     m_playing = false;
-    m_tickTimer.stop();
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::play() {
     if (!hasSequence() || m_playing) return;
-    m_clock.restart();
+    m_clockStart = async_core::Clock::now();
     m_lastTickMs = 0;
     m_playing = true;
-    m_tickTimer.start();
     updatePrefetch();
     pumpQueue();
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::pause() {
     if (!m_playing) return;
     m_playing = false;
-    m_tickTimer.stop();
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::togglePlay() {
@@ -212,14 +194,7 @@ void AnimationController::togglePlay() {
 void AnimationController::clear() {
     if (!hasSequence() && m_cache.empty() && !m_playing && m_inFlights.empty() && m_loadQueue.empty()) return;
     ++m_generation;
-    for (auto &inf : m_inFlights) {
-        if (inf.watcher) {
-            disconnect(inf.watcher, nullptr, this, nullptr);
-            inf.watcher->cancel();
-            inf.watcher->deleteLater();
-        }
-    }
-    m_inFlights.clear();
+    m_inFlights.clear(); // late results arrive stale (generation) and are dropped in poll()
     m_loadInFlight = false;
     m_loadQueue.clear();
     m_queuedSet.clear();
@@ -233,8 +208,7 @@ void AnimationController::clear() {
     m_displayFrame = -1;
     m_playhead = 0.0;
     m_playing = false;
-    m_tickTimer.stop();
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::stepForward() {
@@ -271,12 +245,14 @@ void AnimationController::seek(int frameIndex) {
     }
     updatePrefetch();
     pumpQueue();
-    emit stateChanged();
+    if (onStateChanged) onStateChanged();
 }
 
 void AnimationController::onTick() {
     if (!hasSequence() || frameCount() <= 0) return;
-    const qint64 now = m_clock.elapsed();
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            async_core::Clock::now() - m_clockStart)
+                            .count();
     double dtSec = static_cast<double>(now - m_lastTickMs) / 1000.0;
     m_lastTickMs = now;
     // Clamp dt to avoid playhead jump after GUI stall (dialog, heavy render).
@@ -367,8 +343,7 @@ void AnimationController::onTick() {
             m_playhead = wrappedCand;
             if (willStop && canAdvance) {
                 m_playing = false;
-                m_tickTimer.stop();
-                emit stateChanged();
+                            if (onStateChanged) onStateChanged();
             } else if (didWrap) {
                 if (!std::isfinite(m_playhead) || m_playhead < 0) m_playhead = m_loop && m_loopRangeActive && m_loopStart < m_loopEnd ? m_loopStart : 0;
             }
@@ -390,38 +365,18 @@ void AnimationController::onTick() {
     pumpQueue();
 }
 
-void AnimationController::onFrameLoaded() {
-    // Identify which watcher finished (concurrent loader)
-    QObject* senderObj = sender();
-    int slot = -1;
-    for (int i = 0; i < static_cast<int>(m_inFlights.size()); ++i) {
-        if (static_cast<QObject*>(m_inFlights[i].watcher) == senderObj) { slot = i; break; }
+void AnimationController::handleLoaded(const FrameLoadResult& res) {
+    const int index = res.index;
+    const uint64_t gen = res.gen;
+    bool found = false;
+    for (auto it = m_inFlights.begin(); it != m_inFlights.end(); ++it) {
+        if (it->index == index && it->gen == gen) {
+            m_inFlights.erase(it);
+            found = true;
+            break;
+        }
     }
-    QFutureWatcher<FrameLoadResult>* finishedWatcher = nullptr;
-    int index = -1;
-    uint64_t gen = 0;
-    FrameLoadResult res;
-    if (slot >= 0) {
-        finishedWatcher = m_inFlights[slot].watcher;
-        res = finishedWatcher->result();
-        index = m_inFlights[slot].index;
-        gen = m_inFlights[slot].gen;
-        m_inFlights.erase(m_inFlights.begin() + slot);
-    } else if (senderObj) {
-        auto* watcher = static_cast<QFutureWatcher<FrameLoadResult>*>(senderObj);
-        finishedWatcher = watcher;
-        // Fallback: legacy single watcher path (should not happen after refactor)
-        res = watcher->result();
-        index = m_inFlightIndex;
-        gen = m_inFlightGen;
-    } else {
-        return;
-    }
-    MeshPtr mesh = res.mesh;
-    // Cleanup watcher
-    if (finishedWatcher) {
-        finishedWatcher->deleteLater();
-    }
+    if (!found && index < 0) return;
     m_loadInFlight = !m_inFlights.empty();
     if (!m_loadInFlight) {
         m_inFlightIndex = -1;
@@ -433,6 +388,8 @@ void AnimationController::onFrameLoaded() {
         pumpQueue();
         return;
     }
+
+    MeshPtr mesh = res.mesh;
 
     if (mesh) {
         // Track bytes and LRU (use actual bytes stored in map)
@@ -477,10 +434,11 @@ void AnimationController::onFrameLoaded() {
     } else if (!m_sequence.frameCount()) {
         // Sequence went away mid-load; nothing to report.
     } else {
-        QString detail = res.error.empty() ? QString()
-            : QString(" (%1)").arg(QString::fromStdString(res.error));
-        emit errorOccurred(QString("Frame %1 of %2 could not be loaded — skipped%3.")
-                               .arg(index).arg(m_errorContext).arg(detail));
+        const std::string detail = res.error.empty() ? std::string()
+            : " (" + res.error + ")";
+        if (onErrorOccurred)
+            onErrorOccurred("Frame " + std::to_string(index) + " of " + m_errorContext
+                            + " could not be loaded — skipped" + detail + ".");
     }
 
     pumpQueue();
@@ -491,8 +449,8 @@ void AnimationController::publishFrame(MeshPtr mesh, int idx) {
     m_displayFrame = idx;
     // Update LRU timestamp
     m_lastAccess[idx] = ++m_accessCounter;
-    emit frameReady(mesh, idx, m_sequence.frameTime(idx));
-    emit stateChanged();
+    if (onFrameReady) onFrameReady(mesh, idx, m_sequence.frameTime(idx));
+    if (onStateChanged) onStateChanged();
     updatePrefetch();
     pumpQueue();
 }
@@ -636,12 +594,12 @@ void AnimationController::evictOutsideWindow(int protectedIndex) {
     // Byte budget: evict LRU until under budget (protected frames survive).
     while (m_cacheBytes > kCacheBudgetBytes && m_cache.size() > 1) {
         auto lru = m_cache.end();
-        qint64 oldest = std::numeric_limits<qint64>::max();
+        int64_t oldest = std::numeric_limits<int64_t>::max();
         for (auto it2 = m_cache.begin(); it2 != m_cache.end(); ++it2) {
             if (!it2->second) { lru = it2; break; }        // drop nulls first
             if (isProtected(it2->first)) continue;
             auto ait = m_lastAccess.find(it2->first);
-            qint64 ts = (ait != m_lastAccess.end()) ? ait->second : 0;
+            int64_t ts = (ait != m_lastAccess.end()) ? ait->second : 0;
             if (ts < oldest) {
                 oldest = ts;
                 lru = it2;
@@ -682,20 +640,29 @@ void AnimationController::pumpQueue() {
         const auto& filesRef = m_sequence.filesForFrameRef(next);
         std::vector<std::string> files = filesRef;
 
-        auto* watcher = new QFutureWatcher<FrameLoadResult>(this);
-        connect(watcher, &QFutureWatcher<FrameLoadResult>::finished,
-                this, &AnimationController::onFrameLoaded);
-        m_inFlights.push_back({watcher, next, gen});
+        if (!m_pool) m_pool = std::make_unique<async_core::ThreadPool>(kMaxConcurrent);
+        m_inFlights.push_back({next, gen});
         m_inFlightIndex = next;
         m_inFlightGen = gen;
         m_loadInFlight = true;
 
-        auto future = QtConcurrent::run([gen, files]() -> FrameLoadResult {
+        auto queue = m_results;
+        m_pool->submit([gen, next, files, queue]() mutable {
             std::string err;
             MeshPtr mesh = loadFrameFiles(files, &err);
-            return FrameLoadResult{mesh, err};
+            FrameLoadResult r;
+            r.mesh = std::move(mesh);
+            r.error = std::move(err);
+            r.index = next;
+            r.gen = gen;
+            queue->post(std::move(r));
         });
-        watcher->setFuture(future);
     }
     m_loadInFlight = !m_inFlights.empty();
+}
+
+void AnimationController::poll() {
+    for (auto& result : m_results->drain())
+        handleLoaded(result);
+    if (m_playing) onTick();
 }

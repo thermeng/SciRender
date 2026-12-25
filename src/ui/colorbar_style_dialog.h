@@ -29,9 +29,6 @@ private:
     void applyRangeWindow(double lo, double hi);
     RenderSettings* m_settings = nullptr;
     QString m_barSubtitle;
-    QComboBox* m_fontFamily = nullptr;
-    QCheckBox* m_fontBold = nullptr;
-    QCheckBox* m_fontItalic = nullptr;
     QDoubleSpinBox* m_fontScale = nullptr;
     QDoubleSpinBox* m_tickFontScale = nullptr;
     QDoubleSpinBox* m_lengthScale = nullptr;
@@ -69,9 +66,6 @@ private:
     bool m_initialStreamlineCompEnabled[3] = {false, false, false};
     float m_initialStreamlineCompLo[3] = {0.0f, 0.0f, 0.0f};
     float m_initialStreamlineCompHi[3] = {-1.0f, -1.0f, -1.0f};
-    QString m_initialFontFamily;
-    bool m_initialFontBold = false;
-    bool m_initialFontItalic = false;
     float m_initialFontScale = 1.0f;
     float m_initialTickFontScale = 1.0f;
     float m_initialLengthScale = 1.0f;

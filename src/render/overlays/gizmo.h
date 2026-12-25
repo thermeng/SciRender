@@ -6,7 +6,11 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include "render/foundation/TextRaster.h"
 #include "render/foundation/gl_raii.h"
+#include "render/foundation/host_services.h"
+
+#include <span>
 
 class Gizmo {
 public:
@@ -32,6 +36,12 @@ public:
 
     bool init();
     void shutdown();
+
+    // Font-only init (no GL needed): supplies glyphs for buildAtlas().
+    void setFontBytes(std::span<const uint8_t> fontBytes) { m_text.init(fontBytes); }
+    // CPU-side atlas rasterization (3-cell strip 'X','Y','Z','-' at 64px
+    // cells, white-on-transparent), exposed for tests.
+    static PixelBuffer buildAtlasImage(const TextRaster& text);
 
     // Renders the triad into the corner sub-viewport. hoverAxis (-1 = none) is
     // brightened + thickened for pointer feedback.
@@ -76,6 +86,7 @@ private:
     GLint  textMvpLoc = -1, textTexLoc = -1, textPosLoc = -1, textColLoc = -1;
     GlTexture glyphTex;
     int    glyphAtlasW = 0, glyphAtlasH = 0;
+    TextRaster m_text;
 
     bool buildAtlas();
     bool buildAALineProgram();

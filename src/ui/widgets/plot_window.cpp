@@ -1,6 +1,6 @@
 #include "plot_window.h"
 #include "monitor_plot_widget.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "core/FieldStore.h"
 #include "core/field_sampler.h"
 #include "core/post_fields.h"

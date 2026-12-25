@@ -3,12 +3,17 @@
 #include "render/foundation/gl_raii.h"
 #include <glm/glm.hpp>
 
+#include <cstdint>
+#include <span>
+
 struct RenderRenderState;
 struct ShaderSources;
 
 class BBoxOverlay {
 public:
     void init(const ShaderSources& sources);
+    // Host-supplied TTF bytes for the SDF label atlas (empty = stroke fallback).
+    void setFontBytes(std::span<const uint8_t> fontBytes);
     // pixelFootprintScale = world units per device pixel at unit depth
     // (2*tan(fovY/2)/deviceH); dpr = device pixel ratio. Together they
     // give gizmo-identical constant screen-size labels (20 logical px).

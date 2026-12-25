@@ -4,7 +4,7 @@
 // in the Qt build (SCIRENDER_BUILD_APP), i.e. the app-release/debug presets.
 // Bare QSettings is redirected to a per-case temp file so the real SciRender
 // settings are never touched and cases stay isolated.
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 
 #include <QCoreApplication>
 #include <QSettings>

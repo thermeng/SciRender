@@ -1,28 +1,39 @@
 #include "render/overlays/AviMjpegWriter.h"
 
-#include <QFile>
-#include <QDataStream>
+#include <algorithm>
 
 namespace {
-constexpr quint32 kAvifHasIndex = 0x10;
-constexpr quint32 kIdxKeyframe = 0x10;
+constexpr uint32_t kAvifHasIndex = 0x10;
+constexpr uint32_t kIdxKeyframe = 0x10;
+} // namespace
+
+void AviMjpegWriter::writeRaw(const char* data, std::size_t size) {
+    m_file.write(data, static_cast<std::streamsize>(size));
 }
 
-void AviMjpegWriter::writeU32(quint32 v) { *m_out << v; }
-void AviMjpegWriter::writeU16(quint16 v) { *m_out << v; }
+void AviMjpegWriter::writeU32(uint32_t v) {
+    const char b[4] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF),
+                       static_cast<char>((v >> 16) & 0xFF), static_cast<char>((v >> 24) & 0xFF)};
+    writeRaw(b, 4);
+}
 
-bool AviMjpegWriter::open(const QString& path, int width, int height, double fps) {
+void AviMjpegWriter::writeU16(uint16_t v) {
+    const char b[2] = {static_cast<char>(v & 0xFF), static_cast<char>((v >> 8) & 0xFF)};
+    writeRaw(b, 2);
+}
+
+std::int64_t AviMjpegWriter::pos() {
+    return static_cast<std::int64_t>(m_file.tellp());
+}
+
+bool AviMjpegWriter::open(const std::string& path, int width, int height, double fps) {
     close();
     m_path = path;
-    m_file = std::make_unique<QFile>(path);
-    if (!m_file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        m_error = QStringLiteral("Cannot open %1 for writing").arg(path);
-        m_file.reset();
+    m_file.open(utf8Path(path), std::ios::binary | std::ios::trunc);
+    if (!m_file.is_open()) {
+        m_error = "Cannot open " + path + " for writing";
         return false;
     }
-    m_out = std::make_unique<QDataStream>(m_file.get());
-    m_out->setByteOrder(QDataStream::LittleEndian);
-    m_out->setVersion(QDataStream::Qt_5_0);
 
     m_width = width;
     m_height = height;
@@ -36,109 +47,104 @@ bool AviMjpegWriter::open(const QString& path, int width, int height, double fps
     m_frameOffsets.clear();
 
     // ---- RIFF 'AVI ' ----
-    m_out->writeRawData("RIFF", 4);
-    const qint64 riffSizePos = m_file->pos();
+    writeRaw("RIFF", 4);
     writeU32(0); // patched in finalize()
-    m_out->writeRawData("AVI ", 4);
+    writeRaw("AVI ", 4);
 
     // ---- LIST 'hdrl' ----
-    // Payload = 'hdrl' + avih chunk (64) + strl LIST chunk (124) = 192.
-    m_out->writeRawData("LIST", 4);
+    writeRaw("LIST", 4);
     writeU32(192);
-    m_out->writeRawData("hdrl", 4);
+    writeRaw("hdrl", 4);
 
     // 'avih' MainAVIHeader (56 bytes)
-    m_out->writeRawData("avih", 4);
+    writeRaw("avih", 4);
     writeU32(56);
-    const quint32 usecPerFrame = quint32(1.0e6 / m_fps);
-    writeU32(usecPerFrame);      // dwMicroSecPerFrame
-    writeU32(0);                 // dwMaxBytesPerSec
-    writeU32(0);                 // dwPaddingGranularity
-    writeU32(kAvifHasIndex);     // dwFlags
-    m_avihFramesPos = m_file->pos();
-    writeU32(0);                 // dwTotalFrames (patched)
-    writeU32(0);                 // dwInitialFrames
-    writeU32(1);                 // dwStreams
-    m_avihSuggestedPos = m_file->pos();
-    writeU32(0);                 // dwSuggestedBufferSize (patched)
-    writeU32(quint32(width));    // dwWidth
-    writeU32(quint32(height));   // dwHeight
-    writeU32(0); writeU32(0); writeU32(0); writeU32(0); // dwReserved[4]
+    const uint32_t usecPerFrame = uint32_t(1.0e6 / m_fps);
+    writeU32(usecPerFrame);
+    writeU32(0);
+    writeU32(0);
+    writeU32(kAvifHasIndex);
+    m_avihFramesPos = pos();
+    writeU32(0); // dwTotalFrames (patched)
+    writeU32(0);
+    writeU32(1);
+    m_avihSuggestedPos = pos();
+    writeU32(0); // dwSuggestedBufferSize (patched)
+    writeU32(uint32_t(width));
+    writeU32(uint32_t(height));
+    writeU32(0); writeU32(0); writeU32(0); writeU32(0);
 
     // ---- LIST 'strl' ----
-    // Payload = 'strl' + strh chunk (64) + strf chunk (48) = 116.
-    m_out->writeRawData("LIST", 4);
+    writeRaw("LIST", 4);
     writeU32(116);
-    m_out->writeRawData("strl", 4);
+    writeRaw("strl", 4);
 
     // 'strh' AVIStreamHeader (56 bytes)
-    m_out->writeRawData("strh", 4);
+    writeRaw("strh", 4);
     writeU32(56);
-    m_out->writeRawData("vids", 4);
-    m_out->writeRawData("MJPG", 4);
-    writeU32(0);                 // dwFlags
-    writeU16(0);                 // wPriority
-    writeU16(0);                 // wLanguage
-    writeU32(0);                 // dwInitialFrames
-    writeU32(1);                 // dwScale
-    writeU32(quint32(m_fps + 0.5)); // dwRate (fps = rate/scale)
-    writeU32(0);                 // dwStart
-    m_strhLengthPos = m_file->pos();
-    writeU32(0);                 // dwLength (patched)
-    m_strhSuggestedPos = m_file->pos();
-    writeU32(0);                 // dwSuggestedBufferSize (patched)
-    writeU32(0xFFFFFFFF);        // dwQuality
-    writeU32(0);                 // dwSampleSize
-    writeU16(0); writeU16(0);    // rcFrame top-left
-    writeU16(quint16(width)); writeU16(quint16(height)); // rcFrame bottom-right
+    writeRaw("vids", 4);
+    writeRaw("MJPG", 4);
+    writeU32(0);
+    writeU16(0);
+    writeU16(0);
+    writeU32(0);
+    writeU32(1);
+    writeU32(uint32_t(m_fps + 0.5));
+    writeU32(0);
+    m_strhLengthPos = pos();
+    writeU32(0); // dwLength (patched)
+    m_strhSuggestedPos = pos();
+    writeU32(0); // dwSuggestedBufferSize (patched)
+    writeU32(0xFFFFFFFF);
+    writeU32(0);
+    writeU16(0); writeU16(0);
+    writeU16(uint16_t(width)); writeU16(uint16_t(height));
 
     // 'strf' BITMAPINFOHEADER (40 bytes)
-    m_out->writeRawData("strf", 4);
+    writeRaw("strf", 4);
     writeU32(40);
-    writeU32(40);                // biSize — first field of the header, was
-                                 // missing and left the chunk 4 bytes short
-    const qint32 w = width;
-    const qint32 h = height;
-    *m_out << w << h;
-    writeU16(1);                 // biPlanes
-    writeU16(24);                // biBitCount
-    m_out->writeRawData("MJPG", 4); // biCompression
-    writeU32(quint32(width) * quint32(height) * 3); // biSizeImage
-    *m_out << qint32(0) << qint32(0); // biXPelsPerMeter, biYPelsPerMeter
-    writeU32(0); writeU32(0);    // biClrUsed, biClrImportant
+    writeU32(40);
+    writeU32(uint32_t(width));
+    writeU32(uint32_t(height));
+    writeU16(1);
+    writeU16(24);
+    writeRaw("MJPG", 4);
+    writeU32(uint32_t(width) * uint32_t(height) * 3);
+    writeU32(0); writeU32(0);
+    writeU32(0); writeU32(0);
 
     // ---- LIST 'movi' ----
-    m_out->writeRawData("LIST", 4);
-    m_moviSizePos = m_file->pos();
-    writeU32(0);                 // patched in finalize()
-    m_out->writeRawData("movi", 4);
+    writeRaw("LIST", 4);
+    m_moviSizePos = pos();
+    writeU32(0); // patched in finalize()
+    writeRaw("movi", 4);
 
     return true;
 }
 
-bool AviMjpegWriter::addJpegFrame(const QByteArray& jpeg) {
-    if (!m_out || m_failed) return false;
-    if (jpeg.isEmpty()) {
-        m_error = QStringLiteral("Empty frame data");
+bool AviMjpegWriter::addJpegFrame(const std::vector<uint8_t>& jpeg) {
+    if (!m_file.is_open() || m_failed) return false;
+    if (jpeg.empty()) {
+        m_error = "Empty frame data";
         m_failed = true;
         return false;
     }
-    const quint32 size = quint32(jpeg.size());
-    const quint32 padded = (size + 1) & ~quint32(1);
+    const uint32_t size = uint32_t(jpeg.size());
+    const uint32_t padded = (size + 1) & ~uint32_t(1);
 
-    m_frameOffsets.append(4 + m_moviDataSize); // offset relative to after 'movi'
-    m_frameSizes.append(size);
-    m_out->writeRawData("00dc", 4);
+    m_frameOffsets.push_back(4 + m_moviDataSize);
+    m_frameSizes.push_back(size);
+    writeRaw("00dc", 4);
     writeU32(size);
-    m_out->writeRawData(jpeg.constData(), int(jpeg.size()));
-    if (padded != size) *m_out << quint8(0); // single pad byte to even boundary
+    writeRaw(reinterpret_cast<const char*>(jpeg.data()), jpeg.size());
+    if (padded != size) m_file.put('\0');
 
     m_moviDataSize += 8 + padded;
-    m_maxChunk = qMax(m_maxChunk, padded);
+    m_maxChunk = std::max(m_maxChunk, padded);
     ++m_frameCount;
 
-    if (m_file->error() != QFileDevice::NoError) {
-        m_error = m_file->errorString();
+    if (!m_file) {
+        m_error = "write failed";
         m_failed = true;
         return false;
     }
@@ -146,39 +152,40 @@ bool AviMjpegWriter::addJpegFrame(const QByteArray& jpeg) {
 }
 
 bool AviMjpegWriter::finalize() {
-    if (!m_out || m_failed) return false;
+    if (!m_file.is_open() || m_failed) return false;
 
     // ---- 'idx1' index ----
-    m_out->writeRawData("idx1", 4);
-    writeU32(quint32(m_frameCount) * 16);
+    writeRaw("idx1", 4);
+    writeU32(uint32_t(m_frameCount) * 16);
     for (int i = 0; i < m_frameCount; ++i) {
-        m_out->writeRawData("00dc", 4);
+        writeRaw("00dc", 4);
         writeU32(kIdxKeyframe);
         writeU32(m_frameOffsets[i]);
         writeU32(m_frameSizes[i]);
     }
 
     // ---- Patch headers ----
-    const qint64 fileSize = m_file->size();
-    m_file->seek(4);
-    writeU32(quint32(fileSize - 8)); // RIFF size
+    m_file.seekp(0, std::ios::end);
+    const std::int64_t fileSize = pos();
+    m_file.seekp(4);
+    writeU32(uint32_t(fileSize - 8)); // RIFF size
 
-    m_file->seek(m_moviSizePos);
-    writeU32(4 + m_moviDataSize); // movi list payload: 'movi' fourcc + chunks
+    m_file.seekp(m_moviSizePos);
+    writeU32(4 + m_moviDataSize);
 
-    m_file->seek(m_avihFramesPos);
-    writeU32(quint32(m_frameCount));
-    m_file->seek(m_avihSuggestedPos);
+    m_file.seekp(m_avihFramesPos);
+    writeU32(uint32_t(m_frameCount));
+    m_file.seekp(m_avihSuggestedPos);
     writeU32(m_maxChunk);
 
-    m_file->seek(m_strhLengthPos);
-    writeU32(quint32(m_frameCount));
-    m_file->seek(m_strhSuggestedPos);
+    m_file.seekp(m_strhLengthPos);
+    writeU32(uint32_t(m_frameCount));
+    m_file.seekp(m_strhSuggestedPos);
     writeU32(m_maxChunk);
 
-    m_file->flush();
-    if (m_file->error() != QFileDevice::NoError) {
-        m_error = m_file->errorString();
+    m_file.flush();
+    if (!m_file) {
+        m_error = "write failed";
         m_failed = true;
         return false;
     }
@@ -187,9 +194,5 @@ bool AviMjpegWriter::finalize() {
 }
 
 void AviMjpegWriter::close() {
-    if (m_file) {
-        if (m_file->isOpen()) m_file->close();
-        m_file.reset();
-    }
-    m_out.reset();
+    if (m_file.is_open()) m_file.close();
 }

@@ -15,7 +15,7 @@
 
 #include "ui_animation_page.h"
 #include "render/settings/animation_controller.h"
-#include "render/settings/render_settings.h"
+#include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
 
 namespace sidebar {
@@ -91,10 +91,10 @@ AnimationPage::AnimationPage(RenderSettings* settings, QWidget* parent)
     m_jumpTimeSpin->setMinimumWidth(0);
 
     // Transport
-    connect(m_playBtn, &QPushButton::clicked, ctrl, &AnimationController::togglePlay);
-    connect(m_stepBackBtn, &QPushButton::clicked, ctrl, &AnimationController::stepBackward);
-    connect(m_stepFwdBtn, &QPushButton::clicked, ctrl, &AnimationController::stepForward);
-    connect(m_loopCb, &QCheckBox::toggled, ctrl, &AnimationController::setLoop);
+    connect(m_playBtn, &QPushButton::clicked, this, [ctrl]() { ctrl->togglePlay(); });
+    connect(m_stepBackBtn, &QPushButton::clicked, this, [ctrl]() { ctrl->stepBackward(); });
+    connect(m_stepFwdBtn, &QPushButton::clicked, this, [ctrl]() { ctrl->stepForward(); });
+    connect(m_loopCb, &QCheckBox::toggled, this, [ctrl](bool v) { ctrl->setLoop(v); });
     connect(m_scaleCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), s,
             [s](int idx) { s->setAnimScaleGlobal(idx == 0); });
     connect(m_frameCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), s,
@@ -128,7 +128,7 @@ AnimationPage::AnimationPage(RenderSettings* settings, QWidget* parent)
 
     // Controller → UI sync (stateChanged covers play/pause/seek/load). The nav
     // badge for this section rides the same signal; MainWindow keeps that duty.
-    connect(ctrl, &AnimationController::stateChanged, this, &AnimationPage::refreshPage);
+    connect(s, &RenderSettings::animationStateChanged, this, &AnimationPage::refreshPage);
 
     refreshPage();
     // The .ui page releases the sender early, and stateChanged may not have
@@ -212,7 +212,7 @@ void AnimationPage::refreshPage() {
     m_loopRangeCb->setChecked(ctrl->loopRangeActive());
     m_loopRangeCb->blockSignals(false);
 
-    m_sequenceLabel->setText(ctrl->sequenceName());
+    m_sequenceLabel->setText(QString::fromStdString(ctrl->sequenceName()));
 
     if (ctrl->isBuffering()) {
         m_statusLabel->setText("Buffering…");
