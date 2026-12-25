@@ -14,7 +14,7 @@
 #include "core/cell_topology.h"
 #include "core/Colormaps.h"
 #include "core/field_sampler.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "mesh/Mesh.h"
 #include "support/test_support.h"
 
@@ -418,6 +418,98 @@ TEST_CASE("cfd.mesh_adapter.surface_2d_faces_front") {
         if (area2 < 0.0) ++inverted;
     }
     CHECK(inverted == 0);
+}
+
+TEST_CASE("cfd.mesh_adapter.volume_display_faces_cover_every_face") {
+    // Two tets sharing one face: every face once, the shared one carrying
+    // both owners, and the per-cell AABBs indexed by cell id.
+    const fvm::Mesh<3> m({{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0},
+                          {0.2, 0.2, -1.0}},
+                         {{0, 2, 1, 3}, {0, 1, 2, 4}});
+    const auto vf = cfd::buildVolumeDisplayFaces(m);
+    REQUIRE(vf != nullptr);
+    CHECK(vf->indices.size() == 7 * 3); // 4 + 4 faces, the shared one once
+    CHECK(vf->vertices.size() / 3 == vf->indices.size());
+    CHECK(vf->normals.size() == vf->vertices.size());
+    CHECK(vf->cellA.size() == vf->indices.size());
+    CHECK(vf->cellB.size() == vf->indices.size());
+    REQUIRE(vf->cellBounds.size() == m.nCells() * 6);
+
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> ownerTris;
+    for (std::size_t i = 0; i < vf->indices.size(); i += 3)
+        ++ownerTris[{vf->cellA[i], vf->cellB[i]}];
+    constexpr auto kNoCell = RenderMesh::VolumeFaces::kNoCell;
+    CHECK(ownerTris[{0, 1}] == 1); // the shared face carries both owners
+    CHECK(ownerTris[{0, kNoCell}] == 3);
+    CHECK(ownerTris[{1, kNoCell}] == 3);
+
+    // Cell edges: emitted once per incident face (7 triangular faces x 3
+    // edges), so crinkle/wire culling can keep an edge whenever ANY face
+    // bordering it is visible; a deduplicated edge would inherit the owners
+    // of whichever face happened to emit it first and vanish from the cut.
+    CHECK(vf->edgeIndices.size() == 2 * 21);
+    for (const auto i : vf->edgeIndices) CHECK(i < vf->vertices.size() / 3);
+
+    // Cell 0 spans the unit corner tet, cell 1 reaches down to z = -1.
+    CHECK(vf->cellBounds[0] == doctest::Approx(0.0));
+    CHECK(vf->cellBounds[3] == doctest::Approx(1.0));
+    CHECK(vf->cellBounds[2] == doctest::Approx(0.0));
+    CHECK(vf->cellBounds[5] == doctest::Approx(1.0));
+    CHECK(vf->cellBounds[6 + 2] == doctest::Approx(-1.0));
+    CHECK(vf->cellBounds[6 + 5] == doctest::Approx(0.0));
+}
+
+TEST_CASE("cfd.mesh_adapter.volume_display_edges_emitted_per_face") {
+    // The crinkle geometry shader culls an emitted edge by the owner cells
+    // on its endpoint vertex copies. For the wireframe to survive exactly
+    // where the surface does, every face must emit its own loop edges
+    // carrying that face's owners; one deduplicated emission per mesh edge
+    // would tie the edge's visibility to an arbitrary incident face.
+    const double verts[5][3] = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0},
+                                {0.0, 0.0, 1.0}, {0.2, 0.2, -1.0}};
+    const fvm::Mesh<3> m({{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0},
+                          {0.2, 0.2, -1.0}},
+                         {{0, 2, 1, 3}, {0, 1, 2, 4}});
+    const auto vf = cfd::buildVolumeDisplayFaces(m);
+    REQUIRE(vf != nullptr);
+    constexpr auto kNoCell = RenderMesh::VolumeFaces::kNoCell;
+
+    // Map each emitted vertex copy back to its mesh vertex by position.
+    auto meshVertexOf = [&](std::uint32_t copy) {
+        int best = -1;
+        double bestD2 = 1e300;
+        for (int v = 0; v < 5; ++v) {
+            double d2 = 0.0;
+            for (int d = 0; d < 3; ++d) {
+                const double diff = vf->vertices[copy * 3 + d] - verts[v][d];
+                d2 += diff * diff;
+            }
+            if (d2 < bestD2) { bestD2 = d2; best = v; }
+        }
+        REQUIRE(bestD2 < 1e-12);
+        return static_cast<std::uint32_t>(best);
+    };
+
+    // Geometric mesh edge -> owner pairs it was emitted with.
+    std::map<std::pair<std::uint32_t, std::uint32_t>,
+             std::set<std::pair<std::uint32_t, std::uint32_t>>> emitted;
+    REQUIRE(vf->edgeIndices.size() % 2 == 0);
+    for (std::size_t i = 0; i < vf->edgeIndices.size(); i += 2) {
+        const std::uint32_t a = vf->edgeIndices[i], b = vf->edgeIndices[i + 1];
+        // Both endpoint copies belong to the emitting face.
+        CHECK(vf->cellA[a] == vf->cellA[b]);
+        CHECK(vf->cellB[a] == vf->cellB[b]);
+        emitted[sortedEdge(meshVertexOf(a), meshVertexOf(b))]
+            .insert({vf->cellA[a], vf->cellB[a]});
+    }
+
+    // Mesh edge (0,1) borders three faces: the shared face (owners 0,1) and
+    // one boundary face of each tet. All three emissions must be present so
+    // the edge draws whenever any of those faces is kept by the clip.
+    const auto it = emitted.find({0, 1});
+    REQUIRE(it != emitted.end());
+    CHECK(it->second == std::set<std::pair<std::uint32_t, std::uint32_t>>{
+                            {0, 1}, {0, kNoCell}, {1, kNoCell}});
 }
 
 } // namespace

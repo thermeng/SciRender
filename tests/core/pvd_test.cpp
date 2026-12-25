@@ -1,8 +1,8 @@
 // Standalone check for the PVD collection parser (no Qt/GL).
 // Verifies ordering, unique-timestep grouping, relative-path resolution,
 // multi-part sequences, and tolerance of malformed entries.
-#include "core/pvd_parser.h"
-#include "core/mesh_loader.h"
+#include "io/pvd_parser.h"
+#include "io/mesh_loader.h"
 #include "doctest/doctest.h"
 #include "support/test_support.h"
 

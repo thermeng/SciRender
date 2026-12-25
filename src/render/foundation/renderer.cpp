@@ -10,7 +10,7 @@
 #include "core/Colormaps.h"
 #include "core/Camera.h"
 #include "core/camera_math.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/plane_manipulator_model.h"
 #include <QOpenGLFramebufferObject>
 

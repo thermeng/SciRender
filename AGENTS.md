@@ -104,7 +104,8 @@ When fixing a solver operator, read `tests/cfd/README.md` (the contracts) first 
 ## Directory layout (what changes how you work)
 
 - `src/app/` — app entry (`main.cpp`, GPU preference, CLI)
-- `src/core/` — VTK/STL/OBJ/PVD parsers, mesh loading, colormaps, camera, isosurface (Qt-free)
+- `src/core/` — mesh data structures, colormaps, camera, isosurface, field stores (Qt-free)
+- `src/io/` — all mesh input/output: STL/VTK/OBJ/PVD parsers and mesh loading, Gmsh/ANSYS/CGNS readers, VTK XML writer, checkpointing
 - `src/cfd/` — CFD module (session, case codec, mesh adapter, result builder)
 - `src/fvm/` — FVM solver core (SIMPLE/PISO, AMG, SST turbulence)
 - `src/field/` — `Field`, `VectorField` with aligned buffers

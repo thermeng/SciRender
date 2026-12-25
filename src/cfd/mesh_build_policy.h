@@ -1,8 +1,9 @@
 #pragma once
 
 #include "core/cell_topology.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "mesh/Mesh.h"
+#include "meshgen/edge_key.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -15,10 +16,7 @@ namespace cfd {
 namespace mesh_build {
 
 // Hash/edge helpers shared by the 3D surface extraction path.
-inline std::uint64_t edgeKey(std::uint32_t a, std::uint32_t b) {
-    if (a > b) std::swap(a, b);
-    return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint64_t>(b);
-}
+using meshgen::geom::edgeKey;
 
 constexpr std::size_t kNoNeighbor = static_cast<std::size_t>(-1);
 

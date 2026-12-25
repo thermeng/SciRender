@@ -2,22 +2,29 @@
 
 #include "ui/widgets/wheel_guard.h"
 
+#include <QAbstractButton>
 #include <QApplication>
 #include <QCheckBox>
-#include <QGuiApplication>
-#include <QScreen>
+#include <QComboBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDoubleSpinBox>
 #include <QFile>
-#include <QFormLayout>
-#include <QFrame>
+#include <QGuiApplication>
 #include <QGroupBox>
 #include <QIcon>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QSlider>
+#include <QSpinBox>
+#include <QScreen>
+#include <QFormLayout>
+#include <QFrame>
 #include <QStyle>
 #include <QSvgRenderer>
 #include <QHBoxLayout>
@@ -26,159 +33,79 @@
 
 namespace uikit {
 
-void makeCollapsibleSections(QVBoxLayout* layout, const QStringList& headerNames) {
-    if (!layout) return;
+// Type scale is expressed relative to the base font so system text scaling
+// moves the whole UI together. 12/13/11 are the reference sizes at a 12px base.
+namespace {
 
-    struct SectionRange {
-        int headerIndex = -1;
-        int endIndex = -1; // exclusive
-    };
-    QList<SectionRange> ranges;
-    for (int i = 0; i < layout->count(); ++i) {
-        auto* label = qobject_cast<QLabel*>(layout->itemAt(i)->widget());
-        if (!label || !headerNames.contains(label->objectName())) continue;
-        if (!ranges.isEmpty()) ranges.last().endIndex = i;
-        ranges.append({i, layout->count()});
+constexpr qreal kLabelFactor = 13.0 / 12.0;
+constexpr qreal kHeaderFactor = 13.0 / 12.0;
+constexpr qreal kNoteFactor = 11.0 / 12.0;
+constexpr qreal kMonoFactor = 11.0 / 12.0;
+constexpr qreal kHeaderSpacing = 0.2;
+
+QFont scaledFont(qreal factor, QFont::Weight weight, qreal letterSpacing) {
+    QFont f = QApplication::font();
+    if (f.pixelSize() > 0) {
+        f.setPixelSize(qMax(1, qRound(f.pixelSize() * factor)));
+    } else if (f.pointSizeF() > 0.0) {
+        f.setPointSizeF(qMax(0.1, f.pointSizeF() * factor));
+    } else {
+        f.setPixelSize(12);
     }
-
-    // Process back-to-front so earlier indices stay valid while moving items.
-    for (int s = ranges.size() - 1; s >= 0; --s) {
-        const int headerIndex = ranges[s].headerIndex;
-        const int endIndex = ranges[s].endIndex;
-        auto* label = qobject_cast<QLabel*>(layout->itemAt(headerIndex)->widget());
-        if (!label) continue;
-
-        // Header owns its items: bordered group frame, header button on top,
-        // body widget (indented) holding every following layout item.
-        auto* frame = new QFrame(label->parentWidget());
-        frame->setObjectName(QStringLiteral("collapsibleGroup"));
-        // ID-scoped: plain "QFrame" would also match QLabel/QToolButton
-        // descendants (QLabel derives from QFrame) and box every label.
-        frame->setStyleSheet(
-            "#collapsibleGroup { border: 1px solid palette(mid); border-radius: 4px; background: transparent; }");
-        auto* frameLayout = new QVBoxLayout(frame);
-        frameLayout->setContentsMargins(6, 4, 6, 6);
-        frameLayout->setSpacing(4);
-
-        auto* button = new QToolButton(frame);
-        button->setObjectName(label->objectName());
-        button->setText(label->text().trimmed());
-        button->setCheckable(true);
-        button->setChecked(true);
-        button->setArrowType(Qt::DownArrow);
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        button->setStyleSheet(
-            "QToolButton { background: transparent; border: none; text-align: left; padding: 1px 0; }"
-            "QToolButton:hover { color: palette(highlight); }");
-        QFont f = button->font();
-        f.setPixelSize(11);
-        f.setWeight(QFont::Medium);
-        f.setLetterSpacing(QFont::AbsoluteSpacing, 0.3);
-        button->setFont(f);
-        frameLayout->addWidget(button);
-
-        auto* body = new QWidget(frame);
-        auto* bodyLayout = new QVBoxLayout(body);
-        bodyLayout->setContentsMargins(8, 0, 0, 0); // indent owned items
-        bodyLayout->setSpacing(4);
-        frameLayout->addWidget(body);
-
-        // Move following items into the body, last-to-first at index 0.
-        // insertWidget/insertLayout reparent into the body (insertItem does
-        // not), which is what makes body visibility own the rows.
-        for (int idx = endIndex - 1; idx > headerIndex; --idx) {
-            QLayoutItem* item = layout->takeAt(idx);
-            if (!item) continue;
-            if (QWidget* w = item->widget())
-                bodyLayout->insertWidget(0, w);
-            else if (QLayout* l = item->layout()) {
-                // Rebuild the row as a fresh widget in the body and move
-                // its widgets over, recursively flattening nested layouts:
-                // insertLayout on a taken layout warns (already has a
-                // parent) and silently drops its widgets.
-                auto* sub = new QWidget(body);
-                auto* subLay = new QHBoxLayout(sub);
-                subLay->setContentsMargins(0, 0, 0, 0);
-                subLay->setSpacing(l->spacing());
-                std::function<void(QLayout*, QHBoxLayout*)> flatten =
-                    [&flatten](QLayout* src, QHBoxLayout* dst) {
-                        while (src->count() > 0) {
-                            QLayoutItem* subItem = src->takeAt(0);
-                            if (!subItem) break;
-                            if (QWidget* sw = subItem->widget()) {
-                                dst->addWidget(sw);
-                            } else if (QLayout* sl = subItem->layout()) {
-                                auto* nest = new QWidget(dst->parentWidget());
-                                auto* nestLay = new QHBoxLayout(nest);
-                                nestLay->setContentsMargins(0, 0, 0, 0);
-                                nestLay->setSpacing(sl->spacing());
-                                flatten(sl, nestLay);
-                                delete sl;
-                                dst->addWidget(nest);
-                            } else {
-                                dst->addSpacerItem(static_cast<QSpacerItem*>(subItem));
-                            }
-                            // Taken QLayoutItems are intentionally leaked:
-                            // deleting them after their layout was deleted
-                            // dereferences freed layout state.
-                        }
-                    };
-                flatten(l, subLay);
-                delete l;
-                bodyLayout->insertWidget(0, sub);
-            }
-            else
-                bodyLayout->insertItem(0, item);
-            // Taken item intentionally leaked (see flatten note above).
-        }
-
-        layout->replaceWidget(label, frame);
-        delete label;
-
-        QObject::connect(button, &QToolButton::toggled, button,
-                         [body, button](bool on) {
-                             body->setVisible(on);
-                             button->setArrowType(on ? Qt::DownArrow : Qt::RightArrow);
-                         });
-    }
+    f.setWeight(weight);
+    if (letterSpacing != 0.0)
+        f.setLetterSpacing(QFont::AbsoluteSpacing, letterSpacing);
+    return f;
 }
 
-QFont mono(int pixelSize) {
-    QFont f("JetBrains Mono");
+QFont makeMono(qreal factor) {
+    QFont f = scaledFont(factor, QFont::Normal, 0.0);
+    // JetBrains Mono when installed; Consolas is the crisp native Windows
+    // fallback instead of whatever Qt picks for a missing family.
+    f.setFamilies({QStringLiteral("JetBrains Mono"), QStringLiteral("Consolas"),
+                   QStringLiteral("Courier New")});
     f.setStyleHint(QFont::Monospace);
-    f.setPixelSize(pixelSize);
+    f.setFixedPitch(true);
     return f;
+}
+
+void applyHeaderFont(QWidget* w) {
+    if (!w) return;
+    w->setFont(scaledFont(kHeaderFactor, QFont::DemiBold, kHeaderSpacing));
+}
+
+} // namespace
+
+namespace {
+
+QFont baseFont() { return scaledFont(1.0, QFont::Normal, 0.0); }
+QFont labelFont() { return scaledFont(kLabelFactor, QFont::Normal, 0.0); }
+QFont headerFont() { return scaledFont(kHeaderFactor, QFont::DemiBold, kHeaderSpacing); }
+QFont noteFont() { return scaledFont(kNoteFactor, QFont::Normal, 0.0); }
+QFont monoFont() { return makeMono(kMonoFactor); }
+
+} // namespace
+
+QFont mono(qreal factor) {
+    return makeMono(factor);
 }
 
 QLabel* header(const QString& text, QWidget* parent) {
     auto* label = new QLabel(text, parent);
-    QFont f = label->font();
-    f.setPixelSize(11);
-    f.setWeight(QFont::Medium);
-    f.setLetterSpacing(QFont::AbsoluteSpacing, 0.3);
-    label->setFont(f);
+    label->setProperty("uikitFontRole", QStringLiteral("header"));
+    label->setFont(headerFont());
     return label;
 }
-/*
+
 QLabel* note(const QString& text, QWidget* parent) {
     auto* label = new QLabel(text, parent);
     label->setWordWrap(true);
-    label->setStyleSheet("color: palette(mid);");
-    QFont f = label->font();
-    f.setPixelSize(10);
-    label->setFont(f);
-    return label;
-}
-*/
-QLabel* note(const QString& text, QWidget* parent) {
-    auto* label = new QLabel(text, parent);
-    label->setWordWrap(true);
-    // Use placeholder-text for accessible secondary text contrast in dark/light themes
-    label->setStyleSheet("color: palette(placeholder-text);");
-    QFont f = label->font();
-    f.setPixelSize(10);
-    label->setFont(f);
+    // Palette role instead of a stylesheet: follows theme changes without a
+    // repolish. Dark (not placeholder-text) keeps persistent help text
+    // readable in both themes.
+    label->setForegroundRole(QPalette::Dark);
+    label->setProperty("uikitFontRole", QStringLiteral("note"));
+    label->setFont(noteFont());
     return label;
 }
 
@@ -186,7 +113,8 @@ QFrame* hline(QWidget* parent) {
     auto* line = new QFrame(parent);
     line->setFrameShape(QFrame::NoFrame);
     line->setFixedHeight(1);
-    line->setStyleSheet("background-color: palette(mid); border: none;");
+    line->setAutoFillBackground(true);
+    line->setBackgroundRole(QPalette::Mid);
     return line;
 }
 
@@ -194,8 +122,63 @@ QFrame* vline(QWidget* parent) {
     auto* line = new QFrame(parent);
     line->setFrameShape(QFrame::NoFrame);
     line->setFixedWidth(1);
-    line->setStyleSheet("background-color: palette(mid); border: none;");
+    line->setAutoFillBackground(true);
+    line->setBackgroundRole(QPalette::Mid);
     return line;
+}
+
+void markNumeric(QWidget* w) {
+    if (!w) return;
+    if (qobject_cast<QLineEdit*>(w) || qobject_cast<QSpinBox*>(w) ||
+        qobject_cast<QDoubleSpinBox*>(w))
+        w->setProperty("uikitNumeric", true);
+}
+
+void applyTypography(QWidget* root) {
+    if (!root) return;
+
+    const QFont base = baseFont();
+    const QFont label = labelFont();
+    const QFont header = headerFont();
+    const QFont note = noteFont();
+    const QFont mono = monoFont();
+
+    for (QLabel* lbl : root->findChildren<QLabel*>()) {
+        const QString role = lbl->property("uikitFontRole").toString();
+        const bool isNote = role == QLatin1String("note");
+        const bool isHeader = role == QLatin1String("header")
+                              || lbl->objectName().endsWith(QLatin1String("Header"));
+        if (isNote) {
+            lbl->setFont(note);
+            if (lbl->styleSheet().isEmpty())
+                lbl->setStyleSheet("background: transparent;");
+        } else if (isHeader) {
+            lbl->setFont(header);
+            if (lbl->styleSheet().isEmpty())
+                lbl->setStyleSheet("background: transparent; padding-top: 8px;");
+        } else {
+            lbl->setFont(label);
+            if (lbl->styleSheet().isEmpty())
+                lbl->setStyleSheet("background: transparent;");
+        }
+    }
+
+    for (QLineEdit* le : root->findChildren<QLineEdit*>())
+        le->setFont(le->property("uikitNumeric").toBool() ? mono : base);
+    for (QSpinBox* sb : root->findChildren<QSpinBox*>()) sb->setFont(mono);
+    for (QDoubleSpinBox* sb : root->findChildren<QDoubleSpinBox*>()) sb->setFont(mono);
+    for (QComboBox* cb : root->findChildren<QComboBox*>()) cb->setFont(base);
+    for (QCheckBox* cb : root->findChildren<QCheckBox*>()) cb->setFont(base);
+    for (QRadioButton* rb : root->findChildren<QRadioButton*>()) rb->setFont(base);
+    for (QPushButton* btn : root->findChildren<QPushButton*>()) btn->setFont(base);
+    for (QSlider* sl : root->findChildren<QSlider*>()) sl->setFont(base);
+    for (QGroupBox* gb : root->findChildren<QGroupBox*>()) gb->setFont(base);
+    for (QToolButton* tb : root->findChildren<QToolButton*>()) {
+        if (tb->objectName().endsWith(QLatin1String("Header")) ||
+            tb->property("uikitFontRole").toString() == QLatin1String("header"))
+            continue;
+        tb->setFont(base);
+    }
 }
 
 QFormLayout* form(QWidget* host) {
@@ -253,6 +236,12 @@ void repolishTheme(QWidget* root) {
     for (QFrame* f : root->findChildren<QFrame*>()) {
         const QString ss = f->styleSheet();
         if (!ss.isEmpty()) f->setStyleSheet(ss);
+    }
+    // Buttons carry stylesheets too (the collapsible header's hover colour)
+    // and are not QFrames, so they need their own pass.
+    for (QAbstractButton* btn : root->findChildren<QAbstractButton*>()) {
+        const QString ss = btn->styleSheet();
+        if (!ss.isEmpty()) btn->setStyleSheet(ss);
     }
 }
 

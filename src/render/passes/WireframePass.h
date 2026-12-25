@@ -24,8 +24,19 @@ public:
               const std::vector<std::pair<GLuint,int>>& drawList,
               const std::vector<std::pair<GLuint,int>>& edgeDrawList);
 
+    // Whole-cell crinkle wireframe: uses the volume cell-edge VAO with owner
+    // cell ids/bounds and the crinkle GS. Falls back to the generic draw when
+    // the program/edges are unavailable.
+    void drawCrinkle(const RenderRenderState& state,
+                     MeshUBOData& ubo,
+                     GLuint meshUbo,
+                     const std::vector<std::pair<GLuint,int>>& cellDraw,
+                     const std::vector<std::pair<GLuint,int>>& cellEdges,
+                     GLuint boundsBuffer);
+
 private:
     GlProgram wireProgram;
+    GlProgram wireCrinkleProgram;
     GLint wireViewportLoc = -1;
     GLint wireHalfWidthLoc = -1;
     GLint wireMvpLoc = -1;
@@ -35,4 +46,13 @@ private:
     GLint wireSliceEnLoc = -1;
     GLint wireInvertLoc = -1;
     GLint wireClipEnabledLoc = -1;
+    GLint wireCrinkleMvpLoc = -1;
+    GLint wireCrinkleModelLoc = -1;
+    GLint wireCrinkleViewportLoc = -1;
+    GLint wireCrinkleHalfWidthLoc = -1;
+    GLint wireCrinkleColorLoc = -1;
+    GLint wireCrinkleClipYLoc = -1;
+    GLint wireCrinkleClipEnLoc = -1;
+    GLint wireCrinkleInvertLoc = -1;
+    GLint wireCrinkleEnabledLoc = -1;
 };

@@ -1,5 +1,5 @@
 #pragma once
-#include "core/mesh_loader.h"   // public RenderMesh only; no parser internals (SRP)
+#include "io/mesh_loader.h"   // public RenderMesh only; no parser internals (SRP)
 #include <cstdint>
 #include <cmath>
 #include <vector>

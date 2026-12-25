@@ -17,6 +17,7 @@
 #include <QVector>
 #include <functional>
 #include <vector>
+#include <memory>
 
 #include "solver_output_sink.h"
 #include <QTextEdit>
@@ -36,6 +37,7 @@ class QColorDialog;
 #include "ui/pages/isosurface_page.h"
 #include "ui/pages/probe_page.h"
 #include "ui/pages/mesh_info_page.h"
+#include "ui/pages/meshing_page.h"
 #include "ui/pages/screenshot_page.h"
 #include "ui/pages/animation_page.h"
 #include "ui/pages/plots_page.h"
@@ -43,6 +45,7 @@ class QColorDialog;
 #include "ui/pages/reports_page.h"
 
 class PlotWindow;
+class QProgressBar;
 
 namespace Ui {
     class MainWindow;
@@ -60,6 +63,8 @@ enum class NavCapability {
     IsosurfaceData,  // 3D grid + scalar field, marching cubes
     PlotData,        // a mesh with scalar data to histogram
     SequenceData,    // a loaded .pvd time-series
+    StlSurface,      // an STL surface available to the Meshing page
+    CfdMesh,         // a runnable CFD mesh/session in the shared controller
 };
 
 // One registered sidebar page. `id` is the stable slug used for lookup and
@@ -90,6 +95,9 @@ private slots:
     void reloadMesh();
     void saveScreenshot();
     void exportAnimation();
+    void exportStl();
+    void exportCgns();
+    void syncExportActions();
     void clearMeshes();
     void showAbout();
     void showShortcuts();
@@ -104,6 +112,11 @@ protected:
 
 private:
     void setupMenus();
+    void openMeshPath(const QString& path);
+    void refreshViewOptions();
+    void syncViewToViewer();
+    void applyViewIndex(int index);
+    void ensureControllerWiring(CfdController* ctrl);
     void setupTopToolbar();
     void setupSidebar();
     void setupNavList();
@@ -112,6 +125,10 @@ private:
     void connectSettings();
     void updateStatusBar();
     void syncTopToolbar();
+    void setupMeshProgressStatusBar();
+    void showMeshProgress(int percent, const QString& state);
+    void finishMeshProgress(bool ok, const QString& message);
+    QString mesherStageLabel(const QString& stage) const;
     void recreateViewport();
     void updatePlaneManipulatorTarget();
     // Show the plot dock on the given monitor canvas (2 residuals, 3 reports).
@@ -138,7 +155,13 @@ private:
     QColorDialog* m_bgColorDialog = nullptr;
     QColorDialog* m_textColorDialog = nullptr;
     QAction* m_clearAction = nullptr;
+    QAction* m_exportStlAction = nullptr;
+    QAction* m_exportCgnsAction = nullptr;
+    bool m_exportActionsConnected = false;
     QToolButton* m_tbUpdatePolicy = nullptr;
+    QComboBox* m_viewCombo = nullptr;
+    std::shared_ptr<const RenderMesh> m_inputStlMesh;
+    QString m_pendingInputStl;
     // Drop-down panel attached to the update-policy button (mode + value).
     QMenu* m_updateMenu = nullptr;
     QWidget* m_updatePanel = nullptr;
@@ -146,6 +169,11 @@ private:
     QComboBox* m_updateModeCombo = nullptr;
     QDoubleSpinBox* m_updateValueSpin = nullptr;
     QLabel* m_updateValueLabel = nullptr;
+    // Generation progress surfaced in the status bar (right aligned).
+    QWidget* m_meshProgressWidget = nullptr;
+    QLabel* m_meshStateLabel = nullptr;
+    QProgressBar* m_meshProgressBar = nullptr;
+    QTimer* m_meshProgressHideTimer = nullptr;
 
     // Sidebar
     QDockWidget* m_sidebarDock = nullptr;

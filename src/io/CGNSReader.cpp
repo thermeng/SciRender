@@ -123,7 +123,7 @@ struct Section {
 
 // Read one NGON/NFACE section into per-element id lists. Standard files
 // carry ElementStartOffset, which cg_poly_elements_read returns; some
-// producers (e.g. STAR-CCM+) omit it and prefix each element's list with
+// some producers omit it and prefix each element's list with
 // its length instead — detected via untouched sentinel offsets.
 std::vector<std::vector<cgsize_t>> readPolyElements(int fn, int B, int Z, int S,
                                                     cgsize_t start, cgsize_t end) {

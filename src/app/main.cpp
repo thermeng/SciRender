@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDebug>
+#include <QFont>
 #include <QIcon>
 #include <QFile>
 #include <QSurfaceFormat>
@@ -62,6 +63,13 @@ int main(int argc, char *argv[]) {
     const char* styleOverride = std::getenv("SCIRENDER_STYLE");
     app.setStyle(styleOverride && *styleOverride ? QString::fromLatin1(styleOverride)
                                                  : QStringLiteral("Fusion"));
+    // Keep the system font and its size (forcing a size shrank captions that
+    // are derived from it), but request full hinting for crisper glyphs.
+    {
+        QFont uiFont = QApplication::font();
+        uiFont.setHintingPreference(QFont::PreferFullHinting);
+        app.setFont(uiFont);
+    }
 
     // Window icon
     {

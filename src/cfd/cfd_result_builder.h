@@ -6,7 +6,7 @@
 
 #include "cfd/cfd_types.h"
 #include "cfd/solution_state.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 namespace fvm {
 template<std::size_t Dim> class Mesh;

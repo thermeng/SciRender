@@ -3,7 +3,7 @@
 // validate that generated geometry points along the local vector direction.
 // Compiles the REAL sources (no Qt/GL, no GL context).
 #include "render/streamlines/StreamlineSet.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "doctest/doctest.h"
 #include "support/test_support.h"
 

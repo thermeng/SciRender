@@ -43,7 +43,7 @@ public:
     // when it is provided it holds, for every cell, the ordered vertex loop of
     // each of its faces. Supplying it is the only way to describe a cell whose
     // topology is not implied by its vertex count (a prism, a pyramid, a general
-    // polyhedron) or whose vertices are not in the VTK/Gmsh element order
+    // polyhedron) or whose vertices are not in the standard element order
     // (hexahedra read from other formats). When it is empty the topology is
     // inferred for exactly two 3D cell types: the four triangles of a
     // tetrahedron and the six VTK-ordered faces of a hexahedron. Any other 3D
@@ -105,6 +105,7 @@ public:
     std::pair<std::size_t, int> neighborOffset(std::size_t idx, std::size_t d, int sign) const;
 
     std::size_t nFaces() const { return nFaces_; }
+    std::size_t nonManifoldFaces() const { return nonManifoldFaces_; }
     std::size_t owner(std::size_t f) const { return owner_[f]; }
     std::size_t neighbor(std::size_t f) const { return neighbor_[f]; }
     double faceArea(std::size_t f) const { return faceArea_[f]; }
@@ -126,6 +127,10 @@ public:
     const std::vector<std::size_t>& faceVertices(std::size_t f) const;
     const std::vector<std::size_t>& cellNeighbors(std::size_t idx) const;
     const std::vector<std::size_t>& cellFaces(std::size_t idx) const;
+    const std::vector<std::vector<std::size_t>>& cellFaceLoops(std::size_t idx) const {
+        static const std::vector<std::vector<std::size_t>> empty;
+        return idx < cellFaceVerts_.size() ? cellFaceVerts_[idx] : empty;
+    }
     const std::size_t* ownerPtr() const noexcept { return owner_.data(); }
     const char* isBoundaryPtr() const noexcept { return isBoundary_.data(); }
     const std::size_t* neighborPtr() const noexcept { return neighbor_.data(); }
@@ -146,6 +151,7 @@ public:
     std::array<std::vector<double>, Dim> faceCoords_;
 
     std::size_t nFaces_ = 0;
+    std::size_t nonManifoldFaces_ = 0; // faces shared by >2 cells (counted, first pair kept)
     std::vector<std::size_t> owner_;
     std::vector<std::size_t> neighbor_;
     std::vector<double> faceArea_;

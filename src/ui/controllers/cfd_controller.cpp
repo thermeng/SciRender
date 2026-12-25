@@ -3,6 +3,7 @@
 #include "cfd/case_codec.h"
 #include "cfd/convergence_policy.h"
 #include "cfd/cfd_mesh_adapter.h"
+#include "cfd/cgns_writer.h"
 #include "cfd/cfd_session.h"
 #include "cfd/solution_state.h"
 #include "cfd/transient_frame.h"
@@ -40,6 +41,12 @@ constexpr qint32 kScfdVersionReadMin = 5; // v5 files are read through a shim
 // Sanity cap for the report-history block: a corrupt count must not reserve
 // gigabytes before the stream runs out.
 constexpr qint64 kMaxReportHistoryPoints = 20'000'000;
+
+// The Meshing page only meshes STLs; a source with any other suffix must not
+// leave a stale STL path behind when a different mesh is loaded.
+bool isStlPath(const QString& path) {
+    return QFileInfo(path).suffix().compare(QStringLiteral("stl"), Qt::CaseInsensitive) == 0;
+}
 
 struct PvdEntry {
     std::string time;
@@ -125,6 +132,12 @@ CfdController::~CfdController() {
         if (m_solveWatcher->isRunning()) m_solveWatcher->waitForFinished();
         m_solveWatcher = nullptr;
     }
+    if (m_genWatcher) {
+        m_genWatcher->disconnect(this);
+        if (m_genWatcher->isRunning()) m_genWatcher->waitForFinished();
+        m_genWatcher = nullptr;
+        m_generating.store(false);
+    }
     stopWorkers();
 }
 
@@ -153,7 +166,9 @@ void CfdController::resetSolutionState() {
     m_latestFrameSlot.store(nullptr);
 }
 
-void CfdController::unload() {
+void CfdController::unload() { unloadInternal(true); }
+
+void CfdController::unloadInternal(bool notifySource) {
     m_cancel.store(true);
     if (m_session) m_session->requestCancel();
     // Disconnect and wait for any in-flight solve before touching anything else:
@@ -164,6 +179,17 @@ void CfdController::unload() {
         if (m_solveWatcher->isRunning()) m_solveWatcher->waitForFinished();
         m_solveWatcher = nullptr;
     }
+    if (m_genWatcher) {
+        // Detach without waiting: the generation worker touches no
+        // controller state except queued progress (token-guarded), and
+        // disconnecting here makes its result stale by construction.
+        // The destructor still waits before teardown.
+        m_genWatcher->disconnect(this);
+        m_genWatcher->deleteLater();
+        m_genWatcher = nullptr;
+        m_generating.store(false);
+    }
+    m_meshIsGenerated = false;
     m_running.store(false);
     m_cancel.store(false);
     resetSolutionState();
@@ -173,6 +199,10 @@ void CfdController::unload() {
     m_patchBCs.clear();
     m_meshPath.clear();
     m_meshName.clear();
+    if (notifySource)
+        setStlSource(QString());
+    else
+        m_stlSourcePath.clear();
     m_embeddedMesh.clear();
     m_casePath.clear();
     m_caseDir.clear();
@@ -240,19 +270,208 @@ bool CfdController::loadMesh(const QString& path) {
         return false;
     }
 
-    unload();
+    return installMeshResult(std::move(res), QFileInfo(path).fileName(), path,
+                              isStlPath(path), false);
+}
+
+bool CfdController::loadStlSource(const QString& path) {
+    m_lastError.clear();
+    if (m_running.load()) {
+        setError("Stop the current run before loading an STL.");
+        return false;
+    }
+    if (m_generating.load()) {
+        setError("Mesh generation is already in progress.");
+        return false;
+    }
+    if (!QFileInfo::exists(path)) {
+        setError("STL file not found: " + path);
+        return false;
+    }
+    // The viewer owns the actual STL parse (one load). We only remember the
+    // path; the Meshing page builds its surface from the viewer's loaded mesh.
+    setStlSource(path);
+    return true;
+}
+
+void CfdController::clearStlSource() { setStlSource(QString()); }
+
+bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
+    m_lastError.clear();
+    if (m_running.load()) {
+        setError("Stop the current run before generating a mesh.");
+        return false;
+    }
+    if (m_generating.load()) {
+        setError("Mesh generation is already in progress.");
+        return false;
+    }
+    const uint64_t gen = m_gen.load();
+    m_generating.store(true);
+    m_lastMesherReport.clear();
+    // Fingerprint of everything the remesh depends on; a stored
+    // preview surface is reused only on an exact match.
+    auto appendRemeshKey = [&](QStringList& key) {
+        const auto& r = req.remesh;
+        key << QString::number(r.iterations)
+            << QString::number(r.splitFactor, 'g', 17)
+            << QString::number(r.collapseFactor, 'g', 17)
+            << QString::number(r.minAngleDeg, 'g', 17)
+            << QString::number(r.minAngleFloorDeg, 'g', 17)
+            << QString::number(r.featureAngleDeg, 'g', 17)
+            << QString::number(r.maxAreaDrift, 'g', 17)
+            << QString::number(r.volumeGrowthRate, 'g', 17)
+            << QString::number(r.targetSurfaceSizePct, 'g', 17)
+            << QString::number(r.maxSizePct, 'g', 17)
+            << (r.lfsScale ? QString::number(*r.lfsScale, 'g', 17)
+                           : QStringLiteral("auto"))
+            << QString::number(r.curvatureAngleDeg, 'g', 17)
+            << QString::number(r.maxChordalError, 'g', 17)
+            << QString::number(r.gradationRate, 'g', 17)
+            << QString::number(r.surfaceGrowthRate, 'g', 17)
+            << QString::number(r.minSurfaceSizeFraction, 'g', 17)
+            << QString::number(r.useGrading ? 1 : 0)
+            << QString::number(r.useQualityCleanup ? 1 : 0)
+            << QString::number(r.gradingPasses)
+            << QString::number(r.cleanupPasses)
+            << QString::number(r.coarsenFactor, 'g', 17)
+            << QString::number(r.minFaceQuality, 'g', 17)
+            << (r.strictMinFaceQuality ? QStringLiteral("strict") : QStringLiteral("warn"));
+    };
+    QStringList previewKeyParts = {
+        QString::fromStdString(req.stlPath), QString::number(req.hMin)};
+    appendRemeshKey(previewKeyParts);
+    const QString previewKey = previewKeyParts.join('|');
+    cfd::MesherRequest reqRun = req;
+    auto* w = new QFutureWatcher<cfd::MesherOutcome>(this);
+    m_genWatcher = w;
+    const QString sourcePath = QString::fromStdString(req.stlPath);
+    connect(w, &QFutureWatcher<cfd::MesherOutcome>::finished, this,
+            [this, w, gen, sourcePath, previewKey]() {
+        auto out = w->result();
+        if (m_genWatcher == w) m_genWatcher = nullptr;
+        w->deleteLater();
+        m_generating.store(false);
+        if (gen != m_gen) return; // stale: superseded by load/unload/reset
+        if (out.mode != MesherMode::Volume && !out.previewSurface.tris.empty()) {
+            // Remesh preview: display-only surface, no solver session.
+            // Stored verbatim: the next volume generation with the
+            // same settings reuses exactly this surface.
+            unloadInternal(false);
+            m_previewSurface = out.previewSurface;
+            m_previewKey = previewKey;
+            m_mesh = std::move(out.result);
+            m_session = nullptr;
+            m_meshIsGenerated = false;
+            m_meshFromStlGeneration = true;
+            m_remeshedSurfaceMesh = m_mesh.renderMesh
+                ? m_mesh.renderMesh
+                : surfaceMeshToRenderMesh(out.previewSurface);
+            m_volumeMesh.reset(); // a surface remesh supersedes any old volume
+            m_meshPath = sourcePath;
+            m_meshName = QStringLiteral("Generated from ") + QFileInfo(sourcePath).fileName();
+            m_embeddedMesh.clear();
+            m_casePath.clear();
+            m_caseDir = QFileInfo(sourcePath).absolutePath();
+            m_tempDir.reset();
+            m_patchBCs.clear();
+            for (const auto& patch : m_mesh.patches) {
+                cfd::PatchBC pbc;
+                pbc.patchName = patch.name;
+                pbc.type = cfd::BCType::WallNoSlip;
+                m_patchBCs.push_back(pbc);
+            }
+            m_lastMesherReport = QString::fromStdString(out.report);
+            setStlSource(sourcePath);
+            emit meshLoaded();
+            emit meshGenerationFinished(true);
+            return;
+        }
+        if (!out.result.error.empty() || (!out.result.mesh2 && !out.result.mesh3)) {
+            setError(QString::fromStdString(
+                out.result.error.empty() ? std::string("Mesh generation failed")
+                                         : out.result.error));
+            emit meshGenerationFinished(false);
+            return;
+        }
+        const QString displayName =
+            QStringLiteral("Generated from ") + QFileInfo(sourcePath).fileName();
+        m_volumeMesh = out.result.mesh3 ? out.result.renderMesh : nullptr;
+        m_remeshedSurfaceMesh = !out.previewSurface.tris.empty()
+            ? surfaceMeshToRenderMesh(out.previewSurface)
+            : (out.result.mesh3 ? nullptr : out.result.renderMesh);
+        const bool ok = installMeshResult(std::move(out.result), displayName, sourcePath,
+                                          true, true);
+        if (ok) {
+            m_meshIsGenerated = true;
+            m_lastMesherReport = QString::fromStdString(out.report);
+        } else {
+            m_volumeMesh.reset();
+            m_remeshedSurfaceMesh.reset();
+        }
+        emit meshGenerationFinished(ok);
+    });
+    auto fut = QtConcurrent::run([this, gen, reqRun]() {
+        cfd::MesherProgress prog = [this, gen](int pct, const char* stage) {
+            const QString stageName = stage ? QString::fromUtf8(stage) : QString();
+            QMetaObject::invokeMethod(
+                this,
+                [this, gen, pct, stageName]() {
+                    if (gen == m_gen) emit meshGenerationProgress(pct, stageName);
+                },
+                Qt::QueuedConnection);
+        };
+        try {
+            return generateMeshFromStl(reqRun, prog);
+        } catch (const std::exception& ex) {
+            cfd::MesherOutcome out;
+            out.result.error = std::string("Mesh generation failed: ") + ex.what();
+            return out;
+        } catch (...) {
+            cfd::MesherOutcome out;
+            out.result.error = "Mesh generation failed: unknown error";
+            return out;
+        }
+    });
+    w->setFuture(fut);
+    emit meshGenerationStarted();
+    return true;
+}
+
+void CfdController::setStlSource(const QString& path) {
+    if (m_stlSourcePath == path) return;
+    if (!m_stlSourcePath.isEmpty()) {
+        // A different input STL invalidates any previously generated views.
+        m_remeshedSurfaceMesh.reset();
+        m_volumeMesh.reset();
+    }
+    m_stlSourcePath = path;
+    emit stlSourceChanged();
+}
+
+bool CfdController::installMeshResult(cfd::MeshLoadResult&& res, const QString& displayName,
+                                      const QString& sourcePath, bool stlSource,
+                                      bool generatedFromStl) {
+    // The install replaces the previous mesh; the STL source is set from the
+    // loaded/generated file below, so the teardown must not emit a spurious
+    // "cleared" that the page would re-parse before the new source arrives.
+    // Set the generation flag before installing/emitting meshLoaded(): the
+    // CFD page reads it to decide whether to keep the source STL in the viewer.
+    m_meshFromStlGeneration = generatedFromStl;
+    unloadInternal(false);
     m_mesh = std::move(res);
     m_session = cfd::makeSession(m_mesh);
     if (!m_session) {
         m_mesh = cfd::MeshLoadResult{};
+        setStlSource(QString());
         setError("Unsupported mesh.");
         return false;
     }
-    m_meshPath = path;
-    m_meshName = QFileInfo(path).fileName();
+    m_meshPath = sourcePath;
+    m_meshName = displayName;
     m_embeddedMesh.clear();
     m_casePath.clear();
-    m_caseDir = QFileInfo(path).absolutePath();
+    m_caseDir = QFileInfo(sourcePath).absolutePath();
     m_tempDir.reset();
 
     m_patchBCs.clear();
@@ -263,6 +482,8 @@ bool CfdController::loadMesh(const QString& path) {
         m_patchBCs.push_back(pbc);
     }
 
+    setStlSource(stlSource ? sourcePath : QString());
+
     emit meshLoaded();
     return true;
 }
@@ -272,6 +493,10 @@ bool CfdController::run(bool continueFromState, bool stepOnce) {
     m_lastError.clear();
     if (m_running.load()) {
         setError("A solve is already running.");
+        return false;
+    }
+    if (m_generating.load()) {
+        setError("Stop mesh generation before running a solve.");
         return false;
     }
     if (!m_session || !m_mesh.renderMesh) {
@@ -704,6 +929,17 @@ void CfdController::exportVtu(const QString& path) {
     }
 }
 
+void CfdController::exportCgns(const QString& path) {
+    m_lastError.clear();
+    if (!m_mesh.mesh3) {
+        setError("No 3D mesh loaded to export.");
+        return;
+    }
+    std::string error;
+    if (!writeCgnsMeshFile(path.toStdString(), *m_mesh.mesh3, error))
+        setError(QString::fromStdString(error));
+}
+
 // --- Case I/O -------------------------------------------------------------
 
 bool CfdController::saveCase(const QString& path) {
@@ -712,6 +948,8 @@ bool CfdController::saveCase(const QString& path) {
         setError("No mesh loaded.");
         return false;
     }
+    // Generated meshes serialize to CGNS from memory below (the STL
+    // source file must not be embedded as the mesh payload).
     if (m_running.load() && !(isPaused() && isPausedSettled())) {
         setError("Pause the run before saving. A Save is allowed once the solver has "
                  "stopped at a step boundary.");
@@ -724,7 +962,18 @@ bool CfdController::saveCase(const QString& path) {
 
     QByteArray meshBytes = m_embeddedMesh;
     QString meshName = m_meshName;
-    if (meshBytes.isEmpty()) {
+    if (m_meshIsGenerated) {
+        std::string error;
+        const std::string bytes =
+            m_mesh.mesh3 ? serializeGeneratedMesh3(*m_mesh.mesh3, error) : std::string();
+        if (bytes.empty()) {
+            setError(QString::fromStdString(
+                error.empty() ? std::string("Could not serialize generated mesh to CGNS.")
+                              : error));
+            return false;
+        }
+        meshBytes = QByteArray(bytes.data(), static_cast<qsizetype>(bytes.size()));
+    } else if (meshBytes.isEmpty()) {
         if (m_meshPath.isEmpty()) {
             setError("The mesh has no source file to embed.");
             return false;
@@ -1284,7 +1533,7 @@ bool CfdController::loadCase(const QString& path) {
     }
 
     // --- Commit (nothing above mutated the controller) --------------------
-    unload();
+    unloadInternal(true);
 
     m_mesh = std::move(newMesh);
     m_session = cfd::makeSession(m_mesh);

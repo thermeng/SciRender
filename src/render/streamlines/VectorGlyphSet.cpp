@@ -1,5 +1,5 @@
 #include "render/streamlines/VectorGlyphSet.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/FieldStore.h"
 
 #include <glad/gl.h>

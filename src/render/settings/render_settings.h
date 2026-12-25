@@ -21,7 +21,7 @@
 #include <vector>
 
 #include "render/foundation/renderer.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/plane_geometry.h"
 #include "core/mesh_quality.h"
 #include "core/Camera.h"
@@ -442,6 +442,13 @@ public:
     bool getWatertight() const { return m_meshData.watertight; }
     QString getMeshDataType() const { return QString::fromStdString(m_meshData.datasetType); }
     QString getMeshFormat() const { return QString::fromStdString(m_meshData.meshFormat); }
+    // The parsed viewer mesh (the single source the Meshing page meshes from).
+    const RenderMesh* getLoadedMesh() const {
+        return m_meshData.loadedMesh ? m_meshData.loadedMesh.get() : nullptr;
+    }
+    std::shared_ptr<const RenderMesh> getLoadedMeshShared() const {
+        return m_meshData.loadedMesh;
+    }
     QColor getBgColorQml() const { return QColor::fromRgbF(m_state.bgColor[0], m_state.bgColor[1], m_state.bgColor[2]); }
     void setBgColorQml(const QColor& c) { m_state.bgColor[0] = c.redF(); m_state.bgColor[1] = c.greenF(); m_state.bgColor[2] = c.blueF(); markStateDirty(); emit viewChanged(ChangeFlag::Display); }
     QColor getTextColorQml() const { return QColor::fromRgbF(m_state.textColor[0], m_state.textColor[1], m_state.textColor[2]); }

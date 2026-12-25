@@ -3,7 +3,7 @@
 // main_window.cpp sampleOne and plot_window.cpp recomputeLine.
 // Structured fast path: brute cell bbox + trilinear. Unstructured fallback: nearest vertex / cell center.
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/FieldStore.h"
 #include "core/cell_topology.h"
 #include <glm/glm.hpp>

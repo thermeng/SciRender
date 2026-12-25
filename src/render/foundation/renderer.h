@@ -32,7 +32,7 @@
 #include <memory>
 #include <cstddef>
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/plane_section.h"
 #include "core/unstructured_volume.h"
 #include "render/overlays/gizmo.h"
@@ -78,6 +78,8 @@ struct ShaderSources {
     std::string meshWireVert;
     std::string meshWireGeo;
     std::string meshWireFrag;
+    std::string meshWireClipVert;
+    std::string meshWireClipGeo;
     std::string glyphVert;
     std::string glyphFrag;
     std::string bboxVert;

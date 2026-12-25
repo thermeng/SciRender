@@ -875,43 +875,6 @@ void checkSyntheticSharedPage(SweepReport& report) {
               QStringLiteral("setContent must not restore/clear conditional visibility"), -1);
     }
 
-    // makeCollapsibleSections hidden-state restoration (real shared helper).
-    {
-        QWidget host;
-        auto* layout = new QVBoxLayout(&host);
-        auto* header = new QLabel(QStringLiteral("Section"), &host);
-        header->setObjectName(QStringLiteral("testHeader"));
-        auto* row1 = new QWidget(&host);
-        auto* row2 = new QWidget(&host);
-        layout->addWidget(header);
-        layout->addWidget(row1);
-        layout->addWidget(row2);
-        host.show();
-        row1->setVisible(true);
-        row2->setVisible(false);
-        QApplication::processEvents();
-
-        uikit::makeCollapsibleSections(layout, {QStringLiteral("testHeader")});
-        QApplication::processEvents();
-        QToolButton* button = host.findChild<QToolButton*>(QStringLiteral("testHeader"));
-        check(report, button != nullptr, pageName, kPageConditionalVisibilityPreserved,
-              kInspectorMinWidth, QStringLiteral("makeCollapsibleSections did not create header button"), -1);
-        if (button) {
-            button->setChecked(false);
-            QApplication::processEvents();
-            // Header owns its items: body hidden => rows not visible, while
-            // their own explicit hidden flags stay untouched.
-            check(report, !row1->isVisible() && !row2->isVisible(), pageName,
-                  kPageConditionalVisibilityPreserved, kInspectorMinWidth,
-                  QStringLiteral("collapse must hide owned rows via body"), -1);
-            button->setChecked(true);
-            QApplication::processEvents();
-            check(report, row1->isVisible() && row2->isHidden(), pageName,
-                  kPageConditionalVisibilityPreserved, kInspectorMinWidth,
-                  QStringLiteral("expand must restore body; rows keep own visibility flags"), -1);
-        }
-    }
-
     // Explicitly supplied shared baseline + uniform regression, not a canonical
     // value inferred from whichever signature currently occurs most often.
     LayoutSignature baseline;

@@ -7,7 +7,7 @@
 #include <string>
 
 #include "render/foundation/renderer.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/isosurface.h"
 
 // IsosurfaceController — owns the isosurface lifecycle for the GUI thread:

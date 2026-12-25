@@ -1,6 +1,6 @@
 // Standalone regression check for the table-free marching-cubes extractor.
 // Compiles the REAL CoreLib sources (no Qt/GL).
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/isosurface.h"
 #include "doctest/doctest.h"
 #include "support/test_support.h"

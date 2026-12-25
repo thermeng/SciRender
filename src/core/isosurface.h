@@ -3,7 +3,7 @@
 #include <vector>
 #include <string>
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/post_fields.h"
 
 namespace isosurface {

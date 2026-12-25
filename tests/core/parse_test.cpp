@@ -2,7 +2,7 @@
 // Compiles the REAL sources through CoreLib (no Qt/GL).
 //
 // One test case per sample fixture, so `ctest` names the file that broke.
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/mesh_quality.h"
 #include "doctest/doctest.h"
 #include "support/test_support.h"

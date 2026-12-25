@@ -1,6 +1,6 @@
 #include "core/post_fields.h"
 #include "core/gradient_estimator.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 #include <algorithm>
 #include <cmath>

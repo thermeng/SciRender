@@ -1,0 +1,21 @@
+# Known-failure registry for the meshgen suite.
+#
+# Every test case listed here encodes a contract the mesher does not yet
+# honour. Such a CTest row runs through cmake/expect_failure.cmake, which
+# inverts the outcome: it passes while the defect is open, and it turns RED
+# as soon as the mesher is fixed - that is the signal to remove the entry.
+#
+#   ctest --test-dir build-tests -L known-broken -V
+#
+# lists the outstanding work with the real diagnostic of every defect.
+#
+# A name that does not match any test case fails the build, so the registry
+# cannot silently rot.
+
+# (empty) meshgen.prism_volume.sliver_wall_recovers_with_steiner was
+# listed here until 2026-12-23: the test teleported verts[0] across the
+# sphere (verts[1] is not its neighbour in the fixture), tearing a hole
+# whose stretched front triangles could not be recovered. The test now
+# nudges verts[0] to its actual nearest neighbour, and encroached front
+# edges are split at midpoints (conforming prism subdivision) in the
+# fill retry loop, so the case passes.

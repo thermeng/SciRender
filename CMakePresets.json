@@ -35,7 +35,7 @@
             "inherits": "base",
             "binaryDir": "${sourceDir}/build/app-release",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CMAKE_BUILD_TYPE": "Release",
                 "SCIRENDER_BUILD_APP": "ON",
                 "SCIRENDER_BUILD_TESTS": "ON",
 

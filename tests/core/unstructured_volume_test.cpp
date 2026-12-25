@@ -14,7 +14,7 @@
 #include "core/unstructured_volume.h"
 
 #include "core/field_sampler.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 #include <doctest/doctest.h>
 

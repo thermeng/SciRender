@@ -9,7 +9,7 @@
 // arrays (ComputedSnapshot, snapshot-shared with the render thread) lives
 // here too; resolution against it is Phase-2 FieldStore integration.
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include <glm/glm.hpp>
 
 #include <memory>

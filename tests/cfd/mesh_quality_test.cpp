@@ -38,6 +38,9 @@ TEST_CASE("cfd.mesh_quality.report_is_plain_text") {
     CHECK(text.find("Mesh quality report (2D)") != std::string::npos);
     CHECK(text.find("non-orthogonality") != std::string::npos);
     CHECK(text.find("cell volume") != std::string::npos);
+    CHECK(text.find("skewness") != std::string::npos);
+    CHECK(text.find("concavity") != std::string::npos);
+    CHECK(text.find("verdict") != std::string::npos);
 }
 
 } // TEST_SUITE("cfd")

@@ -2,6 +2,9 @@
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in float aScalar;
+// Owner cell ids of the face (volume meshes only; absent on the skin).
+layout(location = 3) in uint aCellA;
+layout(location = 4) in uint aCellB;
 
 layout(std140) uniform MeshUBO {
     mat4  uMVP;
@@ -36,9 +39,14 @@ out MeshVarying {
     float vScalar;
 } mv;
 
+flat out uint vCellA;
+flat out uint vCellB;
+
 void main() {
     gl_Position = uMVP * vec4(aPos, 1.0);
     mv.vWorldPos = vec3(uModel * vec4(aPos, 1.0));
     mv.vNormal = aNormal;
     mv.vScalar = aScalar;
+    vCellA = aCellA;
+    vCellB = aCellB;
 }

@@ -14,7 +14,7 @@
 #include <memory>
 #include <array>
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 struct Mesh {
     GlVao vao;
@@ -109,6 +109,13 @@ public:
     bool hasFullSource() const { return hasFullSource_; }
     bool hasIsosurfaceMeshes() const { return !isosurfaceMeshes_.empty(); }
 
+    // Whole-cell clip draw (volume meshes only): a second VAO whose vertices
+    // carry their owner cell ids, plus the cell bounds in an SSBO the clip
+    // shader reads. False for surface meshes.
+    void snapshotVolumeDrawList(std::vector<std::pair<GLuint, int>>& out,
+                                std::vector<std::pair<GLuint, int>>& edgeOut,
+                                GLuint& boundsBuffer) const;
+
     const RenderMesh* getFullSource() const { return fullSource_.get(); }
 
     // GPU compute shader LOD helpers
@@ -172,6 +179,13 @@ private:
     // Plane sections, one slot per section (empty when off), index-aligned with
     // RenderRenderState::slicePlanes. N sections, not a fixed 3.
     std::vector<Mesh> sectionMeshes_;
+
+    // Whole-cell clip geometry of a volume mesh: its own VAO (attributes 0/1
+    // position/normal, 3/4 owner cell ids) plus the cell-bounds SSBO.
+    Mesh volumeMesh_;
+    GlBuffer volumeCellABo_;
+    GlBuffer volumeCellBBo_;
+    GlBuffer volumeBoundsSsbo_;
 
     mutable std::mutex mutex_;
 

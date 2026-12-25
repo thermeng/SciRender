@@ -72,14 +72,18 @@ private:
                        MeshUBOData& ubo,
                        const std::vector<std::pair<GLuint, int>>& drawList,
                        const std::vector<int>& drawVerts,
-                       const std::vector<std::pair<GLuint, int>>& edgeDrawList,
+                       const std::vector<std::pair<GLuint, int>>& cellEdges,
+                       const std::vector<std::pair<GLuint, int>>& cellDraw,
+                       bool volumeClip,
+                       GLuint volumeBounds,
                        const MeshGLManager& meshManager);
     void activateProgram(const RenderRenderState& state, const ColormapManager& colormap);
     void activateLicProgram(const RenderRenderState& state, const ColormapManager& colormap, GLuint licTex);
     MeshUBOData makeUbo(const RenderRenderState& state,
                          const glm::mat4& view,
                          const glm::mat4& proj,
-                         const glm::mat4& model);
+                         const glm::mat4& model,
+                         bool volumeClip = false);
 
 
 

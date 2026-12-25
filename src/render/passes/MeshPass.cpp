@@ -108,7 +108,8 @@ void MeshPass::activateProgram(const RenderRenderState& state, const ColormapMan
 MeshUBOData MeshPass::makeUbo(const RenderRenderState& state,
                               const glm::mat4& view,
                               const glm::mat4& proj,
-                              const glm::mat4& model) {
+                              const glm::mat4& model,
+                              bool volumeClip) {
     if (!meshUbo.has()) {
         glCreateBuffers(1, meshUbo.ptr());
         glNamedBufferData(meshUbo, sizeof(MeshUBOData), nullptr, GL_DYNAMIC_DRAW);
@@ -161,7 +162,8 @@ ubo.surfaceColor_sop = glm::vec4(state.surfaceColor[0], state.surfaceColor[1], s
     ubo.material = glm::vec4(state.lighting.matAmbient, state.lighting.matDiffuse, state.lighting.matSpecular, 0.0f);
     ubo.pbr = glm::vec4(state.lighting.matRoughness, state.lighting.matMetallic, 0.0f, 0.0f);
     const bool useCrinkleClip = state.crinkleClipMode && clipShaderProgram.has();
-    ubo.shadingMode = glm::vec4(state.flatShading ? 1.0f : 0.0f, useCrinkleClip ? 1.0f : 0.0f, 0.0f, 0.0f);
+    ubo.shadingMode = glm::vec4(state.flatShading ? 1.0f : 0.0f, useCrinkleClip ? 1.0f : 0.0f,
+                                volumeClip ? 1.0f : 0.0f, volumeClip ? 1.0f : 0.0f);
     glNamedBufferSubData(meshUbo, 0, sizeof(MeshUBOData), &ubo);
     return ubo;
 }
@@ -178,7 +180,7 @@ void MeshPass::drawOverlaysAfterTransparent(const RenderRenderState& state,
     if (!shaderProgram.has() || drawList.empty()) return;
     activateProgram(state, colormap);
     MeshUBOData ubo = makeUbo(state, view, proj, model);
-    drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, meshManager);
+    drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, drawList, false, 0, meshManager);
     glUseProgram(0);
 }
 
@@ -258,7 +260,28 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
                                     bool deferTransparent) {
     MeshPassResult result;
     activate(state, colormap);
-    MeshUBOData ubo = makeUbo(state, view, proj, model);
+    // Volume meshes: while clipping, draw every cell face (not just the skin)
+    // so the cut goes through the interior, and let the clip shader keep whole
+    // cells in crinkle mode. Falls back to the skin when there is no volume
+    // face set.
+    std::vector<std::pair<GLuint, int>> volumeDraw, volumeEdges;
+    GLuint volumeBounds = 0;
+    if (state.clipEnabled) meshManager.snapshotVolumeDrawList(volumeDraw, volumeEdges, volumeBounds);
+    const bool volumeClip = state.clipEnabled && !volumeDraw.empty();
+    const std::vector<std::pair<GLuint, int>>& cellDraw = volumeClip ? volumeDraw : drawList;
+    const std::vector<std::pair<GLuint, int>>& cellEdges = volumeClip ? volumeEdges : edgeDrawList;
+    MeshUBOData ubo = makeUbo(state, view, proj, model, volumeClip);
+    if (volumeClip && volumeBounds != 0)
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, volumeBounds);
+    // The whole-cell flag applies to the cell draw only; the overlays below
+    // draw the skin, which has no cell ids.
+    auto dropVolumeFlag = [&]() {
+        if (!volumeClip) return;
+        ubo.shadingMode.z = 0.0f;
+        ubo.shadingMode.w = 0.0f;
+        glNamedBufferSubData(meshUbo, GLintptr(offsetof(MeshUBOData, shadingMode)),
+                             sizeof(glm::vec4), &ubo.shadingMode);
+    };
 
     if (state.showSurface) {
         const bool opaque = state.surfaceOpacity >= 1.0f;
@@ -268,10 +291,12 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
         // test is exact.
         const bool fullyTransparent = state.surfaceOpacity <= 0.0f;
         if (fullyTransparent) {
-            drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, meshManager);
+            dropVolumeFlag();
+            drawOverlays(state, ubo, drawList, drawVerts, cellEdges, cellDraw, volumeClip, volumeBounds, meshManager);
         } else if (opaque) {
-            drawOpaque(state, drawList);
-            drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, meshManager);
+            drawOpaque(state, cellDraw);
+            dropVolumeFlag();
+            drawOverlays(state, ubo, drawList, drawVerts, cellEdges, cellDraw, volumeClip, volumeBounds, meshManager);
         } else if (licTransparent || !deferTransparent || !m_oitAvailable) {
             // Single-pass translucent blending. Guaranteed to draw; no
             // dependency on depth-peel shader programs. Order-dependent for
@@ -281,25 +306,27 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_FALSE);
-            for (size_t di = 0; di < drawList.size(); ++di) {
-                glBindVertexArray(drawList[di].first);
+            for (size_t di = 0; di < cellDraw.size(); ++di) {
+                glBindVertexArray(cellDraw[di].first);
                 const bool cull = state.cullMode != 0;
                 if (cull) { glEnable(GL_CULL_FACE); glCullFace(state.cullMode == 2 ? GL_FRONT : GL_BACK); }
                 else glDisable(GL_CULL_FACE);
                 glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-                glDrawElements(GL_TRIANGLES, drawList[di].second, GL_UNSIGNED_INT, 0);
+                glDrawElements(GL_TRIANGLES, cellDraw[di].second, GL_UNSIGNED_INT, 0);
                 if (cull) glDisable(GL_CULL_FACE);
             }
             glBindVertexArray(0);
             glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
             glDepthMask(GL_TRUE);
             glDisable(GL_BLEND);
-            drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, meshManager);
+            dropVolumeFlag();
+            drawOverlays(state, ubo, drawList, drawVerts, cellEdges, cellDraw, volumeClip, volumeBounds, meshManager);
         } else {
             result.transparentMeshes = drawList;
         }
     } else {
-        drawOverlays(state, ubo, drawList, drawVerts, edgeDrawList, meshManager);
+        dropVolumeFlag();
+        drawOverlays(state, ubo, drawList, drawVerts, cellEdges, cellDraw, volumeClip, volumeBounds, meshManager);
     }
     glUseProgram(0);
     return result;
@@ -309,14 +336,17 @@ void MeshPass::drawOverlays(const RenderRenderState& state,
                             MeshUBOData& ubo,
                             const std::vector<std::pair<GLuint, int>>& drawList,
                             const std::vector<int>& drawVerts,
-                            const std::vector<std::pair<GLuint, int>>& edgeDrawList,
+                            const std::vector<std::pair<GLuint, int>>& cellEdges,
+                            const std::vector<std::pair<GLuint, int>>& cellDraw,
+                            bool volumeClip,
+                            GLuint volumeBounds,
                             const MeshGLManager& meshManager) {
     const bool useCrinkleClip = state.crinkleClipMode && clipShaderProgram.has();
 
-
-
-
-    wireframePass.draw(state, ubo, meshUbo, drawList, edgeDrawList);
+    if (volumeClip && state.crinkleClipMode)
+        wireframePass.drawCrinkle(state, ubo, meshUbo, cellDraw, cellEdges, volumeBounds);
+    else
+        wireframePass.draw(state, ubo, meshUbo, cellDraw, cellEdges);
 
 
     for (size_t di = 0; di < drawList.size(); ++di) {

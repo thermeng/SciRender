@@ -6,7 +6,7 @@
 #include "fvm/Residual.h"
 #include "fvm/SSTConstants.h"
 #include "io/Checkpoint.h"
-#include "core/pvd_writer.h"
+#include "io/pvd_writer.h"
 
 #include <iomanip>
 #include <cmath>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 #include <glm/glm.hpp>
 

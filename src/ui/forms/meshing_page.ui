@@ -1,0 +1,465 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<ui version="4.0">
+  <class>MeshingPage</class>
+  <widget class="QWidget" name="MeshingPage">
+    <property name="geometry">
+      <rect>
+        <x>0</x>
+        <y>0</y>
+        <width>280</width>
+        <height>720</height>
+      </rect>
+    </property>
+    <layout class="QVBoxLayout" name="verticalLayout">
+      <property name="spacing">
+        <number>4</number>
+      </property>
+      <property name="leftMargin">
+        <number>10</number>
+      </property>
+      <property name="topMargin">
+        <number>8</number>
+      </property>
+      <property name="rightMargin">
+        <number>10</number>
+      </property>
+      <property name="bottomMargin">
+        <number>8</number>
+      </property>
+      <item>
+        <widget class="QLabel" name="sizingHeader">
+          <property name="text">
+            <string>Sizing</string>
+          </property>
+          <property name="wordWrap">
+            <bool>true</bool>
+          </property>
+        </widget>
+      </item>
+      <item>
+        <widget class="QWidget" name="sizingSection" native="true">
+          <layout class="QVBoxLayout" name="sizingLayout">
+            <property name="spacing">
+              <number>4</number>
+            </property>
+            <property name="leftMargin">
+              <number>0</number>
+            </property>
+            <property name="topMargin">
+              <number>0</number>
+            </property>
+            <property name="rightMargin">
+              <number>0</number>
+            </property>
+            <property name="bottomMargin">
+              <number>0</number>
+            </property>
+            <item>
+              <layout class="QFormLayout" name="sizingForm">
+                <property name="spacing">
+                  <number>6</number>
+                </property>
+                <item row="0" column="0">
+                  <widget class="QLabel" name="mesherHMinLabel">
+                    <property name="text">
+                      <string>Base size</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="0" column="1">
+                  <widget class="QLineEdit" name="mesherHMin"/>
+                </item>
+                <item row="1" column="0">
+                  <widget class="QLabel" name="mesherTargetPctLabel">
+                    <property name="text">
+                      <string>Target size (%)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="1" column="1">
+                  <widget class="QLineEdit" name="mesherTargetPct"/>
+                </item>
+                <item row="2" column="0">
+                  <widget class="QLabel" name="remeshMinSizeFractionLabel">
+                    <property name="text">
+                      <string>Min size (%)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="2" column="1">
+                  <widget class="QLineEdit" name="remeshMinSizeFraction"/>
+                </item>
+                <item row="3" column="0">
+                  <widget class="QLabel" name="remeshMaxSizePctLabel">
+                    <property name="text">
+                      <string>Max size (%)</string>
+                    </property>
+                    <property name="toolTip">
+                      <string>Largest allowed element size as a percentage of Base Size. Caps both the surface remesh and the volume mesh.</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="3" column="1">
+                  <widget class="QLineEdit" name="remeshMaxSizePct"/>
+                </item>
+                <item row="4" column="0">
+                  <widget class="QLabel" name="remeshSurfaceGrowthLabel">
+                    <property name="text">
+                      <string>Surface growth</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="4" column="1">
+                  <widget class="QLineEdit" name="remeshSurfaceGrowth"/>
+                </item>
+                <item row="5" column="0">
+                  <widget class="QLabel" name="remeshVolumeGrowthLabel">
+                    <property name="text">
+                      <string>Volume growth</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="5" column="1">
+                  <widget class="QLineEdit" name="remeshVolumeGrowth"/>
+                </item>
+                <item row="6" column="0">
+                  <widget class="QLabel" name="remeshMinFaceQualityLabel">
+                    <property name="text">
+                      <string>Min quality</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="6" column="1">
+                  <widget class="QLineEdit" name="remeshMinFaceQuality"/>
+                </item>
+              </layout>
+            </item>
+          </layout>
+        </widget>
+      </item>
+      <item>
+        <widget class="QLabel" name="curvatureHeader">
+          <property name="text">
+            <string>Curvature Refinement</string>
+          </property>
+          <property name="wordWrap">
+            <bool>true</bool>
+          </property>
+        </widget>
+      </item>
+      <item>
+        <widget class="QWidget" name="curvatureSection" native="true">
+          <layout class="QVBoxLayout" name="curvatureLayout">
+            <property name="spacing">
+              <number>4</number>
+            </property>
+            <property name="leftMargin">
+              <number>0</number>
+            </property>
+            <property name="topMargin">
+              <number>0</number>
+            </property>
+            <property name="rightMargin">
+              <number>0</number>
+            </property>
+            <property name="bottomMargin">
+              <number>0</number>
+            </property>
+            <item>
+              <widget class="QCheckBox" name="remeshCurvatureOn">
+                <property name="text">
+                  <string>Curvature refinement</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <layout class="QFormLayout" name="curvatureForm">
+                <property name="spacing">
+                  <number>6</number>
+                </property>
+                <item row="0" column="0">
+                  <widget class="QLabel" name="remeshPtsPerCircleLabel">
+                    <property name="text">
+                      <string>Pts/circle</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="0" column="1">
+                  <widget class="QLineEdit" name="remeshPtsPerCircle"/>
+                </item>
+                <item row="1" column="0">
+                  <widget class="QLabel" name="remeshMaxPtsPerCircleLabel">
+                    <property name="text">
+                      <string>Max pts/circle</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="1" column="1">
+                  <widget class="QLineEdit" name="remeshMaxPtsPerCircle"/>
+                </item>
+              </layout>
+            </item>
+            <item>
+              <widget class="QCheckBox" name="remeshCurvatureDeviation">
+                <property name="text">
+                  <string>Limit deviation distance</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <layout class="QFormLayout" name="deviationForm">
+                <property name="spacing">
+                  <number>6</number>
+                </property>
+                <item row="0" column="0">
+                  <widget class="QLabel" name="remeshCurvatureDeviationDistLabel">
+                    <property name="text">
+                      <string>Deviation</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="0" column="1">
+                  <widget class="QLineEdit" name="remeshCurvatureDeviationDist"/>
+                </item>
+              </layout>
+            </item>
+          </layout>
+        </widget>
+      </item>
+      <item>
+        <widget class="QLabel" name="proximityHeader">
+          <property name="text">
+            <string>Proximity Refinement</string>
+          </property>
+          <property name="wordWrap">
+            <bool>true</bool>
+          </property>
+        </widget>
+      </item>
+      <item>
+        <widget class="QWidget" name="proximitySection" native="true">
+          <layout class="QVBoxLayout" name="proximityLayout">
+            <property name="spacing">
+              <number>4</number>
+            </property>
+            <property name="leftMargin">
+              <number>0</number>
+            </property>
+            <property name="topMargin">
+              <number>0</number>
+            </property>
+            <property name="rightMargin">
+              <number>0</number>
+            </property>
+            <property name="bottomMargin">
+              <number>0</number>
+            </property>
+            <item>
+              <widget class="QCheckBox" name="remeshProximityOn">
+                <property name="text">
+                  <string>Proximity refinement</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <layout class="QFormLayout" name="proximityForm">
+                <property name="spacing">
+                  <number>6</number>
+                </property>
+                <item row="0" column="0">
+                  <widget class="QLabel" name="remeshPointsInGapLabel">
+                    <property name="text">
+                      <string>Points in gap</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="0" column="1">
+                  <widget class="QLineEdit" name="remeshPointsInGap"/>
+                </item>
+                <item row="1" column="0">
+                  <widget class="QLabel" name="remeshSearchFloorLabel">
+                    <property name="text">
+                      <string>Floor</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="1" column="1">
+                  <widget class="QLineEdit" name="remeshSearchFloor"/>
+                </item>
+                <item row="2" column="0">
+                  <widget class="QLabel" name="remeshSearchCeilingLabel">
+                    <property name="text">
+                      <string>Ceiling</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="2" column="1">
+                  <widget class="QLineEdit" name="remeshSearchCeiling"/>
+                </item>
+                <item row="3" column="0">
+                  <widget class="QLabel" name="remeshSearchDirectionLabel">
+                    <property name="text">
+                      <string>Direction</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="3" column="1">
+                  <widget class="QComboBox" name="remeshSearchDirection">
+                    <item>
+                      <property name="text">
+                        <string>Inside</string>
+                      </property>
+                    </item>
+                    <item>
+                      <property name="text">
+                        <string>Outside</string>
+                      </property>
+                    </item>
+                    <item>
+                      <property name="text">
+                        <string>Both</string>
+                      </property>
+                    </item>
+                  </widget>
+                </item>
+              </layout>
+            </item>
+          </layout>
+        </widget>
+      </item>
+      <item>
+        <widget class="QLabel" name="volumePrismsHeader">
+          <property name="text">
+            <string>Volume / Boundary Layer</string>
+          </property>
+          <property name="wordWrap">
+            <bool>true</bool>
+          </property>
+        </widget>
+      </item>
+      <item>
+        <widget class="QWidget" name="volumePrismsSection" native="true">
+          <layout class="QVBoxLayout" name="volumePrismsLayout">
+            <property name="spacing">
+              <number>4</number>
+            </property>
+            <property name="leftMargin">
+              <number>0</number>
+            </property>
+            <property name="topMargin">
+              <number>0</number>
+            </property>
+            <property name="rightMargin">
+              <number>0</number>
+            </property>
+            <property name="bottomMargin">
+              <number>0</number>
+            </property>
+            <item>
+              <widget class="QCheckBox" name="mesherVolumeMesh">
+                <property name="text">
+                  <string>Volume mesh</string>
+                </property>
+                <property name="toolTip">
+                  <string>Build a volume mesh of the fluid domain from the remeshed surface instead of showing the surface preview. Prism settings are enabled only when both Volume mesh and Prisms are on.</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <widget class="QCheckBox" name="remeshPrisms">
+                <property name="text">
+                  <string>Prisms</string>
+                </property>
+                <property name="toolTip">
+                  <string>Build boundary-layer prisms at the wall (requires Volume mesh). Off: the fluid fill starts at the wall itself.</string>
+                </property>
+                <property name="checked">
+                  <bool>true</bool>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <layout class="QFormLayout" name="prismForm">
+                <property name="spacing">
+                  <number>6</number>
+                </property>
+                <item row="0" column="0">
+                  <widget class="QLabel" name="remeshPrismLayersLabel">
+                    <property name="text">
+                      <string>Layers (max)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="0" column="1">
+                  <widget class="QLineEdit" name="remeshPrismLayers"/>
+                </item>
+                <item row="1" column="0">
+                  <widget class="QLabel" name="remeshPrismExpansionLabel">
+                    <property name="text">
+                      <string>Prism expansion</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="1" column="1">
+                  <widget class="QLineEdit" name="remeshPrismExpansion"/>
+                </item>
+                <item row="2" column="0">
+                  <widget class="QLabel" name="remeshPrismThicknessLabel">
+                    <property name="text">
+                      <string>Total thickness (% base)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="2" column="1">
+                  <widget class="QLineEdit" name="remeshPrismThickness"/>
+                </item>
+                <item row="3" column="0">
+                  <widget class="QLabel" name="remeshPrismMinThicknessLabel">
+                    <property name="text">
+                      <string>Min stack (% of total)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="3" column="1">
+                  <widget class="QLineEdit" name="remeshPrismMinThickness"/>
+                </item>
+                <item row="4" column="0">
+                  <widget class="QLabel" name="remeshPrismGapFillLabel">
+                    <property name="text">
+                      <string>Gap fill (% of gap)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="4" column="1">
+                  <widget class="QLineEdit" name="remeshPrismGapFill"/>
+                </item>
+                <item row="5" column="0">
+                  <widget class="QLabel" name="remeshPrismMaxLayerEdgeLabel">
+                    <property name="text">
+                      <string>Max height (× wall edge)</string>
+                    </property>
+                  </widget>
+                </item>
+                <item row="5" column="1">
+                  <widget class="QLineEdit" name="remeshPrismMaxLayerEdge"/>
+                </item>
+              </layout>
+            </item>
+          </layout>
+        </widget>
+      </item>
+      <item>
+        <widget class="QPushButton" name="mesherGenerate">
+          <property name="text">
+            <string>Generate Mesh</string>
+          </property>
+          <property name="enabled">
+            <bool>false</bool>
+          </property>
+        </widget>
+      </item>
+    </layout>
+  </widget>
+  <resources/>
+  <connections/>
+</ui>

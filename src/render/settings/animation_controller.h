@@ -13,8 +13,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
-#include "core/mesh_loader.h"
-#include "core/pvd_parser.h"
+#include "io/mesh_loader.h"
+#include "io/pvd_parser.h"
 
 // AnimationController — streaming playback engine for .pvd time sequences.
 //

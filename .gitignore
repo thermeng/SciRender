@@ -112,6 +112,7 @@ vendor/hdf5/
 /.hermes/
 CONTEXT.md
 /.kilo/
+/.opencode/
 arch_readme.md
 /.vscode/
 /.opencode/tools/
@@ -119,6 +120,7 @@ arch_readme.md
 /.superpowers/
 AGENT.md
 GLOSSARY.md
+/design/
 
 
 /tmp/

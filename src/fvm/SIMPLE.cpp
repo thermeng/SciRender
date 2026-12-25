@@ -5,7 +5,7 @@
 #include "fvm/VelocityCorrection.h"
 #include "fvm/SSTConstants.h"
 #include "io/VTKXMLWriter.h"
-#include "core/pvd_writer.h"
+#include "io/pvd_writer.h"
 
 #include <iomanip>
 #include <cmath>

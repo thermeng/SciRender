@@ -3,7 +3,7 @@
 // Also verifies helicity/Q non-blank for helical flow and LSQ unstructured.
 #include "core/post_fields.h"
 #include "core/FieldStore.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "doctest/doctest.h"
 #include "support/mesh_fixtures.h"
 

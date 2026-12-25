@@ -94,7 +94,7 @@ private:
     // The face records carry the face nodes in order around the face, so
     // the loops can be handed to the mesh as an explicit topology. Without it
     // the mesh has to infer the topology from the cell vertex count, which is
-    // wrong for every element whose nodes are not in VTK/Gmsh order.
+    // wrong for every element whose nodes are not in standard order.
     static std::vector<std::vector<std::vector<std::size_t>>> reconstructCellFaces(
         const std::vector<FaceRecord>& faces,
         std::size_t cellCount);

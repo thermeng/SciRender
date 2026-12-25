@@ -71,22 +71,25 @@ void fixLayoutOverflow(QWidget* root) {
     // unbounded numeric fields are capped at the shared spin width so they
     // do not stretch across the panel. Path/text fields keep authored
     // policy/maximum (they grow via the form growth policy).
+    // Numeric fields stretch to the field column like combos do (no width
+    // cap): at wide sidebar widths a capped field leaves dead space at the
+    // right. Narrow widths are handled by WrapLongRows + minimumWidth(0):
+    // fields shrink, and rows whose label+field no longer fit wrap the
+    // label above the field instead of overflowing the viewport.
     for (QLineEdit* le : root->findChildren<QLineEdit*>()) {
         le->setMinimumWidth(0);
-        if (le->validator() && le->maximumWidth() == QWIDGETSIZE_MAX)
-            le->setMaximumWidth(uikit::kSpinWidth);
+        if (le->validator())
+            le->setMaximumWidth(QWIDGETSIZE_MAX);
     }
     for (QSpinBox* sbx : root->findChildren<QSpinBox*>()) {
-        sbx->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        sbx->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         sbx->setMinimumWidth(0);
-        if (sbx->maximumWidth() == QWIDGETSIZE_MAX)
-            sbx->setMaximumWidth(uikit::kSpinWidth);
+        sbx->setMaximumWidth(QWIDGETSIZE_MAX);
     }
     for (QDoubleSpinBox* dsb : root->findChildren<QDoubleSpinBox*>()) {
-        dsb->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        dsb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         dsb->setMinimumWidth(0);
-        if (dsb->maximumWidth() == QWIDGETSIZE_MAX)
-            dsb->setMaximumWidth(uikit::kSpinWidth);
+        dsb->setMaximumWidth(QWIDGETSIZE_MAX);
     }
     // Combos were missed: their content-sized minimum (longest item text)
     // forced whole rows past the panel edge instead of shrinking.
@@ -155,24 +158,11 @@ void fixLayoutOverflow(QWidget* root) {
 void applyPanelStyling(QWidget* root) {
     if (!root) return;
 
-    // Establish a clear size distinction
-    const int kHeaderFontSize = 11; // 11px Uppercase + Bold works well for headers
-    const int kParamFontSize = 10;  // Slightly smaller muted text for parameters
+    // Typography is role-based and applied centrally by uikit::applyTypography.
+    // This pass only owns the section divider layout.
 
     // Collect all child labels once
     const auto allLabels = root->findChildren<QLabel*>();
-
-    // ── Phase 1: Style Parameter Labels ──────────────────────────────────────
-    for (QLabel* lbl : allLabels) {
-        const QString name = lbl->objectName();
-        if (name.endsWith("Label") && !name.endsWith("Header")) {
-            QFont f = lbl->font();
-            f.setPixelSize(kParamFontSize);
-            f.setBold(false);
-            lbl->setFont(f);
-            lbl->setStyleSheet("background: transparent;");
-        }
-    }
 
     // ── Phase 2: Identify Section Headers ────────────────────────────────────
     struct HeaderEntry {
@@ -252,15 +242,7 @@ void applyPanelStyling(QWidget* root) {
         }
     }
 
-    // ── Phase 4: Apply Subtle Header Typography ───────────────────────────────
-    for (const auto& e : headers) {
-        QFont f = e.label->font();
-        f.setWeight(QFont::Medium);  // or f.setBold(true) with 10px
-        f.setPixelSize(11);
-        f.setLetterSpacing(QFont::AbsoluteSpacing, 0.3);
-        e.label->setFont(f);
-        e.label->setStyleSheet("background: transparent; padding-top: 6px;");
-    }
+    // Header typography is applied by uikit::applyTypography in setContent.
 }
 
 QPushButton* createSwatchButton(const QString& text, const QColor& color,
@@ -298,6 +280,7 @@ void addCtlRow(QFormLayout* lay, const QString& labelObjName,
 
     auto* lbl = new QLabel(text);
     lbl->setObjectName(labelObjName);
+    lbl->setProperty("uikitFontRole", QStringLiteral("label"));
     lbl->setProperty("scirenderResponsive", true);
     lbl->setWordWrap(true);
     lbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
@@ -498,6 +481,7 @@ void InspectorBuilder::addHeader(const QString& objectName, const QString& text)
     m_form = nullptr;
     auto* lbl = new QLabel(text);
     lbl->setObjectName(objectName);
+    lbl->setProperty("uikitFontRole", QStringLiteral("header"));
     lbl->setWordWrap(true);
     if (m_box) m_box->addWidget(lbl);
 }

@@ -37,21 +37,26 @@ inline constexpr int kGroupMargin = 8;
 inline constexpr int kGroupSpacing = 4;
 
 // The only non-default face in the app: fixed-pitch digits so residual and
-// coefficient columns do not wander as values change width.
-QFont mono(int pixelSize = 11);
+// coefficient columns do not wander as values change width. `factor` is
+// relative to the base font (11/12 by default), so it follows text scaling.
+QFont mono(qreal factor = 11.0 / 12.0);
 
-// Turn the QLabel section captions named in `headerNames` into collapsible
-// grouped sections: the header button and the layout items that follow it
-// (until the next header) are moved into a bordered group frame, with the
-// items indented inside a body widget owned by the header. Toggling the
-// header shows/hides the body as a whole, so per-row visibility driven by
-// other logic (e.g. mode-dependent option groups) is preserved untouched.
-void makeCollapsibleSections(QVBoxLayout* layout, const QStringList& headerNames);
+// Mark a numeric editor so the sidebar typography pass uses the mono face.
+// Only line edits and spin boxes are marked; combos stay proportional.
+void markNumeric(QWidget* w);
 
-// Section caption inside a group or dialog: 11 px, medium, slight tracking.
+// Apply the central sidebar type scale to an existing widget tree. Labels are
+// role-based (header/note/label, with *Header as a .ui compatibility marker);
+// numeric editors use mono, other controls use the base face. Call after the
+// content tree is fully built.
+void applyTypography(QWidget* root);
+
+// Section caption: the shared header face (DemiBold, title case, tracked).
+// Used by header() and by the collapsible section buttons so the two can
+// never drift apart.
 QLabel* header(const QString& text, QWidget* parent = nullptr);
-// Muted line: 10 px, palette(mid), wrapped. Use for captions and hints, not for
-// values the user must read as data.
+// Muted line: palette Dark, wrapped, one step smaller than body text. Use
+// for captions and hints, not for values the user must read as data.
 QLabel* note(const QString& text, QWidget* parent = nullptr);
 // 1 px rules. Palette-driven so they follow light/dark without a stylesheet.
 QFrame* hline(QWidget* parent = nullptr);
@@ -62,6 +67,7 @@ template <typename W>
 W* numeric(W* w, int width = kSpinWidth) {
     w->setFixedWidth(width);
     w->setFont(mono());
+    markNumeric(w);
     return w;
 }
 
@@ -79,6 +85,7 @@ template <typename W>
 W* sidebarNumeric(W* w, int minWidth = 60) {
     sidebarControl(w, minWidth);
     w->setFont(mono());
+    markNumeric(w);
     return w;
 }
 

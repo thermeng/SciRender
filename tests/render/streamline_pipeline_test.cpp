@@ -5,7 +5,7 @@
 #include "render/streamlines/integrate/Integration.h"
 #include "render/streamlines/geometry/GeometryBuilder.h"
 #include "render/streamlines/StreamlineSet.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "doctest/doctest.h"
 #include "support/test_support.h"
 #include <cstdio>

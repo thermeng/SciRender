@@ -7,8 +7,6 @@
 #include "ui/cfd_initialize_dialog.h"
 #include "ui/controllers/cfd_controller.h"
 #include "ui/panel_helpers.h"
-#include "ui/uikit.h"
-#include "ui/widgets/wheel_guard.h"
 #include "ui/widgets/scientific_spin_box.h"
 #include "ui_cfd_case_page.h"
 
@@ -55,9 +53,6 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     Ui::CfdCasePage cfdUi;
     cfdUi.setupUi(content);
     sb::fixLayoutOverflow(content);
-    uikit::makeCollapsibleSections(cfdUi.verticalLayout,
-        {"turbulenceHeader", "energyHeader", "timeHeader", "physicsHeader",
-         "solverHeader", "runHeader"});
 
     m_ctrl = new CfdController(this);
     connect(m_ctrl, &CfdController::meshLoaded, this, &CfdCasePage::onMeshLoaded);
@@ -140,10 +135,15 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
 
     // SST-only controls follow the turbulence radio.
     QWidget* wallTreatmentRow = cfdUi.wallTreatmentRow;
-    auto syncTurbulence = [this, wallTreatmentRow]() {
+    auto* alphaForm = qobject_cast<QFormLayout*>(cfdUi.alphaURow->layout());
+    auto syncTurbulence = [this, alphaForm, wallTreatmentRow]() {
         const bool on = m_turbulenceRadio && m_turbulenceRadio->isChecked();
-        if (m_alphaK && m_alphaK->parentWidget()) m_alphaK->parentWidget()->setVisible(on);
-        if (m_alphaW && m_alphaW->parentWidget()) m_alphaW->parentWidget()->setVisible(on);
+        // alpha K/W live in rows 2/3 of the Solver form. Hide those rows
+        // only: hiding alphaURow itself would also hide the combos below.
+        if (alphaForm) {
+            alphaForm->setRowVisible(2, on);   // alpha K
+            alphaForm->setRowVisible(3, on);   // alpha W
+        }
         if (wallTreatmentRow) wallTreatmentRow->setVisible(on);
     };
     syncTurbulence();
@@ -151,9 +151,27 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
         syncTurbulence();
         emit settingsChanged();
     });
-    connect(m_energyCheck, &QCheckBox::toggled, this, [this](bool) {
+    // Passive temperature gates the whole thermal/buoyancy block: cp, k,
+    // the Boussinesq checkbox, gravity, Beta and T reference. Keep the
+    // Boussinesq children enabled/disabled by their own checkbox.
+    auto* materialForm = qobject_cast<QFormLayout*>(cfdUi.materialRow->layout());
+    auto applyEnergyDependent = [this, materialForm]() {
+        const bool energyOn = m_energyCheck && m_energyCheck->isChecked();
+        if (materialForm) {
+            // materialRow rows: 4 cp, 5 thermal k, 6 Boussinesq, 7 gravity
+            // preset, 8-10 gravity X/Y/Z, 11 Beta, 12 T reference.
+            // Use row indices: four of these fields live inside an HBox
+            // layout, so the widget overload reports them as invalid.
+            for (int row = 4; row <= 12; ++row)
+                materialForm->setRowVisible(row, energyOn);
+        }
+        syncBuoyancyControls();
+    };
+    connect(m_energyCheck, &QCheckBox::toggled, this, [this, applyEnergyDependent](bool) {
+        applyEnergyDependent();
         emit settingsChanged();
     });
+    applyEnergyDependent();
     // Turbulence freestream values are now edited in the Initialize dialog.
 
     // ── Time mode (steady / transient) ───────────────────────────────
@@ -240,15 +258,12 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
             emit settingsChanged();
         });
     }
-    if (m_energyCheck) {
-        connect(m_energyCheck, &QCheckBox::toggled, this, [this](bool) { syncBuoyancyControls(); });
-    }
     syncBuoyancyControls();
     m_alphaP->setRange(0.01, 1.0); m_alphaP->setDecimals(2); m_alphaP->setValue(0.3);
-    m_scheme->addItems({"Upwind", "Central", "Second-Order Upwind"});
+    // Convection/Gradient choices are defined in cfd_case_page.ui so the
+    // combos are populated in the UI as well as at runtime.
     m_scheme->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_scheme->setMinimumContentsLength(8);
-    m_gradientScheme->addItems({"Least Squares", "Green-Gauss Cell", "Green-Gauss Node"});
     m_gradientScheme->setCurrentIndex(0);
     // Rhie-Chow is always on (no toggle).
 
@@ -380,8 +395,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     setRunning(false);
 
     qobject_cast<QVBoxLayout*>(content->layout())->addStretch();
-    installWheelGuard(content);
-    setContent(content, true);
+    setContent(content, true); // installs the wheel guard centrally
 }
 
 void CfdCasePage::syncBuoyancyControls() {
@@ -449,20 +463,6 @@ void CfdCasePage::setRunning(bool running) {
     }
     refreshRunControls();
     emit runningChanged(running);
-}
-
-void CfdCasePage::onLoadMesh() {
-    if (m_running) {
-        log("Stop the current run before loading a mesh.");
-        return;
-    }
-    const QString path = QFileDialog::getOpenFileName(
-        this, "Load CFD Mesh", QString(), "Mesh (*.msh *.vtk *.vtu *.cgns);;All files (*)");
-    if (path.isEmpty()) return;
-    log("Loading " + QFileInfo(path).fileName() + "...");
-    if (m_ctrl->loadMesh(path)) {
-        if (S()) S()->addRecentFile(path);
-    }
 }
 
 void CfdCasePage::refreshMaterialCombo(const QString& selectName) {
@@ -662,7 +662,25 @@ void CfdCasePage::onMeshLoaded() {
         // hasVolumeData() return false for volume/slice rendering.
         auto rm = m_ctrl->resultMesh();
         if (rm && !rm->scalars.empty()) return;
-        S()->applyLoadedMesh(res.renderMesh, m_meshName.isEmpty() ? "CFD Mesh" : m_meshName);
+        // After generating a volume mesh from an STL, keep the original surface
+        // in the viewer so the user can remesh it again. The generated volume
+        // mesh stays in the controller for solving/export; only replace the
+        // viewer when it isn't showing that STL (e.g. controller-only load).
+        const QString stlSource = m_ctrl->stlSourcePath();
+        const bool viewerShowsSourceStl = !stlSource.isEmpty()
+            && S()->getHasMeshLoaded()
+            && S()->getMeshFormat() == "STL"
+            && S()->getCurrentMeshNameQStr()
+                   .compare(QFileInfo(stlSource).fileName(), Qt::CaseInsensitive)
+                   == 0;
+        if (m_ctrl->isGeneratedFromStl() && viewerShowsSourceStl
+                && m_ctrl->hasVolumeMesh()) {
+            log(QString("Keeping %1 in the viewer; the volume mesh is available "
+                        "via View > Volume Mesh.")
+                    .arg(QFileInfo(stlSource).fileName()));
+        } else {
+            S()->applyLoadedMesh(res.renderMesh, m_meshName.isEmpty() ? "CFD Mesh" : m_meshName);
+        }
     }
     log(QString("%1 — %2D, %3 patches")
                           .arg(m_meshName.isEmpty() ? "Mesh" : m_meshName)

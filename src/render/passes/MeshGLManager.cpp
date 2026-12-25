@@ -1,6 +1,6 @@
 #include "render/passes/MeshGLManager.h"
 #include "render/foundation/render_config.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 #include <cmath>
 #include <cstdio>
@@ -394,6 +394,59 @@ void MeshGLManager::upload(std::shared_ptr<const RenderMesh> renderMesh) {
     // Full-resolution mesh.
     buildMeshGL(*fullSource_, newFull);
 
+    // Whole-cell clip geometry: a second VAO carrying the owner cell ids per
+    // vertex, plus the cell bounds in an SSBO. Only volume meshes have it.
+    Mesh newVolume;
+    GlBuffer newCellA, newCellB, newBounds;
+    if (fullSource_->volumeFaces) {
+        const auto& vf = *fullSource_->volumeFaces;
+        RenderMesh vm;
+        vm.vertices = vf.vertices;
+        vm.normals = vf.normals;
+        vm.indices = vf.indices;
+        vm.cellEdgeIndices = vf.edgeIndices; // wireframe of the same cells
+        std::vector<Mesh> tmp;
+        buildMeshGL(vm, tmp);
+        if (!tmp.empty()) {
+            newVolume = std::move(tmp.front());
+            glCreateBuffers(1, newCellA.ptr());
+            glNamedBufferData(newCellA, static_cast<GLsizeiptr>(vf.cellA.size() * sizeof(uint32_t)),
+                              vf.cellA.data(), GL_STATIC_DRAW);
+            glEnableVertexArrayAttrib(newVolume.vao, 3);
+            glVertexArrayAttribIFormat(newVolume.vao, 3, 1, GL_UNSIGNED_INT, 0);
+            glVertexArrayAttribBinding(newVolume.vao, 3, 3);
+            glVertexArrayVertexBuffer(newVolume.vao, 3, newCellA, 0, sizeof(uint32_t));
+
+            glCreateBuffers(1, newCellB.ptr());
+            glNamedBufferData(newCellB, static_cast<GLsizeiptr>(vf.cellB.size() * sizeof(uint32_t)),
+                              vf.cellB.data(), GL_STATIC_DRAW);
+            glEnableVertexArrayAttrib(newVolume.vao, 4);
+            glVertexArrayAttribIFormat(newVolume.vao, 4, 1, GL_UNSIGNED_INT, 0);
+            glVertexArrayAttribBinding(newVolume.vao, 4, 4);
+            glVertexArrayVertexBuffer(newVolume.vao, 4, newCellB, 0, sizeof(uint32_t));
+
+            // The cell-edge VAO needs the same owner ids for whole-cell
+            // crinkle wireframe culling. The generic buildMeshGL edge VAO only
+            // carries position/normal/scalar, so bind the cell buffers here.
+            if (newVolume.edgeVao.has() && newVolume.edgeCount > 0) {
+                glEnableVertexArrayAttrib(newVolume.edgeVao, 3);
+                glVertexArrayAttribIFormat(newVolume.edgeVao, 3, 1, GL_UNSIGNED_INT, 0);
+                glVertexArrayAttribBinding(newVolume.edgeVao, 3, 3);
+                glVertexArrayVertexBuffer(newVolume.edgeVao, 3, newCellA, 0, sizeof(uint32_t));
+
+                glEnableVertexArrayAttrib(newVolume.edgeVao, 4);
+                glVertexArrayAttribIFormat(newVolume.edgeVao, 4, 1, GL_UNSIGNED_INT, 0);
+                glVertexArrayAttribBinding(newVolume.edgeVao, 4, 4);
+                glVertexArrayVertexBuffer(newVolume.edgeVao, 4, newCellB, 0, sizeof(uint32_t));
+            }
+
+            glCreateBuffers(1, newBounds.ptr());
+            glNamedBufferData(newBounds,
+                              static_cast<GLsizeiptr>(vf.cellBounds.size() * sizeof(float)),
+                              vf.cellBounds.data(), GL_STATIC_DRAW);
+        }
+    }
+
     // LOD: a coarsely decimated mesh, used only while the camera is moving.
     // Eligible surface/STL meshes are additionally screened by
     // surfaceDecimationSafe() so disconnected/overlapping shells are never
@@ -416,6 +469,10 @@ void MeshGLManager::upload(std::shared_ptr<const RenderMesh> renderMesh) {
         decimatedMeshes_ = std::move(newDec);
         hasDecimated_ = !decimatedMeshes_.empty();
         decimatedFromGpu_ = false;   // CPU-built by decimate() above
+        volumeMesh_ = std::move(newVolume);
+        volumeCellABo_ = std::move(newCellA);
+        volumeCellBBo_ = std::move(newCellB);
+        volumeBoundsSsbo_ = std::move(newBounds);
     }
 
     meshChanged = true;
@@ -473,8 +530,23 @@ void MeshGLManager::clear() {
         isosurfaceDecimatedMeshes_.shrink_to_fit();
         hasIsoDecimated_ = false;
 
+        volumeMesh_ = Mesh{};
+        volumeCellABo_.reset();
+        volumeCellBBo_.reset();
+        volumeBoundsSsbo_.reset();
+
         for (auto& m : sectionMeshes_) m = Mesh{};
     }
+}
+
+void MeshGLManager::snapshotVolumeDrawList(std::vector<std::pair<GLuint, int>>& out,
+                                           std::vector<std::pair<GLuint, int>>& edgeOut,
+                                           GLuint& boundsBuffer) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    boundsBuffer = volumeBoundsSsbo_.get();
+    if (volumeMesh_.indexCount > 0) out.push_back({volumeMesh_.vao.get(), volumeMesh_.indexCount});
+    if (volumeMesh_.edgeCount > 0)
+        edgeOut.push_back({volumeMesh_.edgeVao.get(), volumeMesh_.edgeCount});
 }
 
 void MeshGLManager::uploadSections(

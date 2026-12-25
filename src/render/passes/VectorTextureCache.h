@@ -1,7 +1,7 @@
 #pragma once
 
 #include "render/foundation/gl_raii.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/post_fields.h"
 #include <glm/glm.hpp>
 #include <string>

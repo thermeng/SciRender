@@ -8,6 +8,7 @@
 
 #include "cfd/cfd_mesh_adapter.h"
 #include "cfd/cfd_session.h"
+#include "cfd/cgns_writer.h"
 #include "core/isosurface.h"
 #include "core/unstructured_volume.h"
 #include "io/VTKXMLWriter.h"
@@ -21,6 +22,48 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+
+TEST_CASE("cfd.cgns.writer_sections_use_the_global_element_numbering") {
+    // CGNS SIDS: elements are numbered globally per zone, so the NFACE
+    // (cell) section must continue after the NGON (face) section, not
+    // restart at 1 - overlapping ranges make face and cell ids ambiguous
+    // for external readers.
+    const std::string dir = SCIRENDER_TEST_TMP_DIR;
+    std::filesystem::create_directories(dir);
+    const std::string path = dir + "/cgns_writer_sections.cgns";
+    const fvm::Mesh<3> mesh({{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0},
+                             {0.2, 0.2, -1.0}},
+                            {{0, 2, 1, 3}, {0, 1, 2, 4}});
+    std::string error;
+    REQUIRE_MESSAGE(cfd::writeCgnsMeshFile(path, mesh, error), error);
+
+    int fn = 0;
+    REQUIRE(cg_open(path.c_str(), CG_MODE_READ, &fn) == CG_OK);
+    int nsections = 0;
+    REQUIRE(cg_nsections(fn, 1, 1, &nsections) == CG_OK);
+    REQUIRE(nsections == 2);
+    cgsize_t ngonStart = 0, ngonEnd = 0, nfaceStart = 0, nfaceEnd = 0;
+    for (int s = 1; s <= nsections; ++s) {
+        char name[33] = {0};
+        ElementType_t type = CGNS_ENUMV(ElementTypeNull);
+        cgsize_t start = 0, end = 0;
+        int nbndry = 0, parentFlag = 0;
+        REQUIRE(cg_section_read(fn, 1, 1, s, name, &type, &start, &end, &nbndry, &parentFlag) == CG_OK);
+        if (type == CGNS_ENUMV(NGON_n)) { ngonStart = start; ngonEnd = end; }
+        if (type == CGNS_ENUMV(NFACE_n)) { nfaceStart = start; nfaceEnd = end; }
+    }
+    cg_close(fn);
+    CHECK(ngonStart == 1);
+    CHECK(ngonEnd == static_cast<cgsize_t>(mesh.nFaces()));
+    CHECK(nfaceStart == static_cast<cgsize_t>(mesh.nFaces()) + 1);
+    CHECK(nfaceEnd == static_cast<cgsize_t>(mesh.nFaces() + mesh.nCells()));
+
+    // And the file still loads back through the CFD adapter.
+    auto res = cfd::loadMesh(path);
+    REQUIRE_MESSAGE(res.error.empty(), res.error);
+    REQUIRE(res.mesh3);
+    CHECK(res.mesh3->nCells() == 2);
+}
 
 TEST_CASE("cfd.cgns.loadmesh_produces_solver_and_render_mesh") {
     const std::string dir = SCIRENDER_TEST_TMP_DIR;

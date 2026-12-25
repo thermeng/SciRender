@@ -61,6 +61,8 @@ set(scirender_core_sources
     core/cell_topology_test.cpp
     core/unstructured_volume_test.cpp
     core/pvd_test.cpp
+    core/stl_writer_test.cpp
+    core/mesh_utils_test.cpp
     core/field_names_test.cpp
     core/anim_range_test.cpp
     core/post_fields_test.cpp
@@ -95,12 +97,45 @@ scirender_add_test_suite(scirender_fvm_tests
         fvm/cavity_msh_test.cpp
         fvm/energy_solve_test.cpp
         fvm/skewed_tet_solve_test.cpp
+        fvm/mesh_cell_geometry_test.cpp
         fvm/buoyancy_test.cpp
         fvm/thermal_cavity_test.cpp
     LIBRARIES
         FvmCore
         CfdLib
         CoreLib)
+
+# ---------------------------------------------------------------------------
+# meshgen — surface remesher (Qt-free)
+# ---------------------------------------------------------------------------
+scirender_add_test_suite(scirender_meshgen_tests
+    SOURCES
+        meshgen/classify3d_test.cpp
+        meshgen/surface_repair_test.cpp
+        meshgen/solid_normalization_test.cpp
+        meshgen/surface_halfedge_test.cpp
+        meshgen/size_field_test.cpp
+        meshgen/triangle_quality_test.cpp
+        meshgen/surface_remesh_test.cpp
+        meshgen/surface_remesh_staged_test.cpp
+        meshgen/fix_edge_folds_test.cpp
+        meshgen/thin_surface_test.cpp
+        meshgen/curve_remesh_test.cpp
+        meshgen/surface_growth_test.cpp
+        meshgen/surface_quality_test.cpp
+        meshgen/octree_test.cpp
+        meshgen/volume_mesh_test.cpp
+        meshgen/layers_test.cpp
+        meshgen/delaunay_test.cpp
+        meshgen/front_recovery_test.cpp
+
+    LIBRARIES
+        MeshGenLib
+        FvmCore
+        CfdLib
+        CoreLib
+    REGISTRIES
+        "${CMAKE_CURRENT_SOURCE_DIR}/meshgen/known_failures.txt")
 
 # ---------------------------------------------------------------------------
 # render — CPU-side render helpers (no GL context required)
@@ -144,6 +179,7 @@ scirender_add_test_suite(scirender_cfd_tests
         cfd/convergence_policy_test.cpp
         cfd/case_codec_transient_test.cpp
         cfd/mesh_quality_test.cpp
+        cfd/mesh_quality_metrics_test.cpp
         cfd/amg_settings_test.cpp
         cfd/amg_hierarchy_test.cpp
         cfd/face_pressure_correction_test.cpp
@@ -153,6 +189,7 @@ scirender_add_test_suite(scirender_cfd_tests
         cfd/cgns_adapter_test.cpp
         cfd/material_test.cpp
         cfd/reports_test.cpp
+        cfd/mesher_service_test.cpp
         ${SCIRENDER_FVM_TEST_SUPPORT_SOURCES}
     LIBRARIES
         FvmCore
@@ -188,13 +225,24 @@ if(SCIRENDER_BUILD_APP)
         ${PROJECT_SOURCE_DIR}/src/ui/pages/sidebar_page.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/uikit.cpp
         ${PROJECT_SOURCE_DIR}/src/ui/widgets/range_editor.cpp
-        ${PROJECT_SOURCE_DIR}/src/ui/widgets/wheel_guard.h)
+        ${PROJECT_SOURCE_DIR}/src/ui/widgets/wheel_guard.h
+        ${PROJECT_SOURCE_DIR}/src/ui/controllers/cfd_controller.h
+        ${PROJECT_SOURCE_DIR}/src/ui/controllers/cfd_controller.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/pages/cfd_case_page.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/pages/meshing_page.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/cfd_bc_dialog.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/cfd_initialize_dialog.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/cfd_advanced_dialog.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/cfd_material_library.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/widgets/stopping_criteria_dialog.cpp
+        ${PROJECT_SOURCE_DIR}/src/ui/widgets/stopping_criteria_model.cpp)
     target_include_directories(scirender_sidebar_layout_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/src"
         "${PROJECT_SOURCE_DIR}/src/ui")
     target_compile_features(scirender_sidebar_layout_tests PRIVATE cxx_std_20)
     target_link_libraries(scirender_sidebar_layout_tests PRIVATE
-        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg RenderLib)
+        Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Svg Qt6::Concurrent RenderLib
+        FvmCore CfdLib CoreLib OpenMP::OpenMP_CXX)
     add_test(NAME render.sidebar_page COMMAND scirender_sidebar_layout_tests)
     set_tests_properties(render.sidebar_page PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -205,3 +253,21 @@ if(SCIRENDER_BUILD_APP)
             -DROOT=${PROJECT_SOURCE_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/render/sidebar_layout_contract.cmake)
 endif()
+
+
+# ---------------------------------------------------------------------------
+# CPU-only reproduction/calibration probe (not a doctest/CTest test).
+# Built in the tests preset; run manually: remesh_probe --stl ... [--preset star]
+# ---------------------------------------------------------------------------
+add_executable(remesh_probe "${PROJECT_SOURCE_DIR}/tools/remesh_probe.cpp")
+target_link_libraries(remesh_probe PRIVATE CfdLib CoreLib FvmCore MeshGenLib)
+target_compile_features(remesh_probe PRIVATE cxx_std_20)
+target_include_directories(remesh_probe PRIVATE "${PROJECT_SOURCE_DIR}/src"
+                                              "${PROJECT_SOURCE_DIR}/tests"
+                                              "${PROJECT_SOURCE_DIR}/vendor/eigen-3.4.0")
+
+
+
+
+
+

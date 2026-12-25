@@ -26,7 +26,12 @@ layout(std140) uniform MeshUBO {
     vec4  uMaterial;
     vec4  uIntensities;
     vec4  uPBR;
-    vec4  uShadingMode;
+    vec4  uShadingMode;     // z = 1.0 when drawing the volume face set
+};
+
+// Cell bounds of the volume face set: 6 floats per cell (min xyz, max xyz).
+layout(std430, binding = 0) readonly buffer CellBounds {
+    float cellBounds[];
 };
 
 in MeshVarying {
@@ -35,44 +40,58 @@ in MeshVarying {
     float vScalar;
 } gs_in[];
 
+flat in uint vCellA[];
+flat in uint vCellB[];
+
 out MeshVarying {
     vec3 vWorldPos;
     vec3 vNormal;
     float vScalar;
 } gs_out;
 
+// True when cell `id` lies entirely behind the plane at `clip` on `axis`.
+bool cellBehind(uint id, int axis, float clip, bool invert) {
+    if (id == 0xffffffffu) return true; // no owner on that side
+    uint base = 6u * id + uint(axis);
+    float lo = cellBounds[base];
+    float hi = cellBounds[base + 3u];
+    return invert ? (hi < clip) : (lo > clip);
+}
+
+bool vertBehind(int i, int axis, float clip, bool invert) {
+    float x = axis == 0 ? gs_in[i].vWorldPos.x
+                       : (axis == 1 ? gs_in[i].vWorldPos.y : gs_in[i].vWorldPos.z);
+    return invert ? (x < clip) : (x > clip);
+}
+
 void main() {
     if (uPointClip.w > 0.5) {
         bool cull = false;
-        if (bool(uClipEn.x)) {
-            bool allBehind = true;
-            for (int i = 0; i < 3; ++i) {
-                bool behind = (uInvert.x > 0.5)
-                    ? (gs_in[i].vWorldPos.x < uClipY.x)
-                    : (gs_in[i].vWorldPos.x > uClipY.x);
-                if (!behind) { allBehind = false; break; }
+        if (uShadingMode.z > 0.5) {
+            // Whole-cell crinkle: keep the face while one of its cells is not
+            // entirely behind every enabled plane.
+            for (int a = 0; a < 3; ++a) {
+                if ((a == 0 ? uClipEn.x : a == 1 ? uClipEn.y : uClipEn.z) < 0.5) continue;
+                const float clip = a == 0 ? uClipY.x : a == 1 ? uClipY.y : uClipY.z;
+                const bool inv = (a == 0 ? uInvert.x : a == 1 ? uInvert.y : uInvert.z) > 0.5;
+                if (cellBehind(vCellA[0], a, clip, inv) && cellBehind(vCellB[0], a, clip, inv)) {
+                    cull = true;
+                    break;
+                }
             }
-            if (allBehind) cull = true;
-        }
-        if (!cull && bool(uClipEn.y)) {
-            bool allBehind = true;
-            for (int i = 0; i < 3; ++i) {
-                bool behind = (uInvert.y > 0.5)
-                    ? (gs_in[i].vWorldPos.y < uClipY.y)
-                    : (gs_in[i].vWorldPos.y > uClipY.y);
-                if (!behind) { allBehind = false; break; }
+        } else {
+            for (int a = 0; a < 3 && !cull; ++a) {
+                if ((a == 0 ? uClipEn.x : a == 1 ? uClipEn.y : uClipEn.z) < 0.5) continue;
+                const float clip = a == 0 ? uClipY.x : a == 1 ? uClipY.y : uClipY.z;
+                const bool inv = (a == 0 ? uInvert.x : a == 1 ? uInvert.y : uInvert.z) > 0.5;
+                bool allBehind = true;
+                for (int i = 0; i < 3; ++i)
+                    if (!vertBehind(i, a, clip, inv)) {
+                        allBehind = false;
+                        break;
+                    }
+                if (allBehind) cull = true;
             }
-            if (allBehind) cull = true;
-        }
-        if (!cull && bool(uClipEn.z)) {
-            bool allBehind = true;
-            for (int i = 0; i < 3; ++i) {
-                bool behind = (uInvert.z > 0.5)
-                    ? (gs_in[i].vWorldPos.z < uClipY.z)
-                    : (gs_in[i].vWorldPos.z > uClipY.z);
-                if (!behind) { allBehind = false; break; }
-            }
-            if (allBehind) cull = true;
         }
         if (cull) return;
     }

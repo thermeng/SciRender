@@ -101,6 +101,9 @@ SciRender includes a finite-volume CFD solver for steady and transient incompres
 - Material library (Air, Water, user-defined) supplying density/viscosity/cp/conductivity presets.
 - Transient: backward-Euler or BDF2 time stepping, adaptive CFL-limited dt, PISO outer correctors, non-orthogonal correctors, `.pvd`/`.vtu` per-step output.
 
+**Mesh generation (STL → volume mesh)**
+- In-house octree cut-cell mesher (`src/meshgen/`): a watertight STL surface inside a cuboid domain is meshed into conforming polyhedral cells — surface-refined octree, exact STL facets as the named wall patch, domain faces as `inlet`/`outlet`/`left`/`right`/`top`/`bottom`. 2D and 3D pipelines share the design; generation is exposed in the CFD page ("Generate mesh from STL") with a watertightness gate, auto-padded domain, base/min resolution, flow-direction and wall-name controls, and runs asynchronously.
+
 **Boundary conditions**
 - Velocity inlet, pressure outlet (with optional backflow suppression), outlet, no-slip wall, slip wall, symmetry, moving wall.
 - Per-patch velocity (u/v/w), pressure, backflow values, and turbulence inlet values.

@@ -1,6 +1,8 @@
 #include "mesh/Mesh.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <unordered_map>
 #include <utility>
 
 namespace fvm {
@@ -375,7 +377,7 @@ std::vector<std::vector<std::size_t>> Mesh<Dim>::cellFaceLoops_(std::size_t ci) 
                      {cell[0], cell[2], cell[3]},
                      {cell[1], cell[2], cell[3]}};
         } else if (nv == 8) {
-            // Hexahedron in VTK/Gmsh element order: 0-3 bottom, 4-7 top.
+            // Hexahedron in standard element order: 0-3 bottom, 4-7 top.
             loops = {{cell[0], cell[1], cell[2], cell[3]},
                      {cell[4], cell[5], cell[6], cell[7]},
                      {cell[0], cell[1], cell[5], cell[4]},
@@ -435,9 +437,19 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
     }
     const double mag = std::sqrt(nw[0] * nw[0] + nw[1] * nw[1] + nw[2] * nw[2]);
 
-    // Fan triangulation centroid (area-weighted triangle centroids).
+    // Fan triangulation centroid, weighted by each triangle's *signed* area
+    // along the Newell normal. Unsigned weights are only correct for convex
+    // faces: on a non-convex cap (a cell plane minus a sphere bite) the fan
+    // triangles overlap, their unsigned areas double-count the overlap and
+    // the centroid drifts outside the face. The signed sum is the exact
+    // projected area and centroid of any simple polygon.
+    double signedArea = 0.0;
     double fanArea = 0.0;
     double c[3] = {0.0, 0.0, 0.0};
+    const bool haveNormal = mag > 0.0;
+    const double nx = haveNormal ? nw[0] / mag : 0.0;
+    const double ny = haveNormal ? nw[1] / mag : 0.0;
+    const double nz = haveNormal ? nw[2] / mag : 0.0;
     for (std::size_t i = 1; i + 1 < n; ++i) {
         const auto& p0 = vertices_[loop[0]];
         const auto& p1 = vertices_[loop[i]];
@@ -447,15 +459,22 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
         const double cr[3] = {e1[1] * e2[2] - e1[2] * e2[1],
                               e1[2] * e2[0] - e1[0] * e2[2],
                               e1[0] * e2[1] - e1[1] * e2[0]};
-        const double triArea = 0.5 * std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
-        if (triArea <= 0.0) continue;
-        fanArea += triArea;
+        fanArea += 0.5 * std::sqrt(cr[0] * cr[0] + cr[1] * cr[1] + cr[2] * cr[2]);
+        const double s = 0.5 * (cr[0] * nx + cr[1] * ny + cr[2] * nz);
+        if (s == 0.0) continue;
+        signedArea += s;
         for (std::size_t d = 0; d < 3; ++d) {
-            c[d] += triArea * (p0[d] + p1[d] + p2[d]) / 3.0;
+            c[d] += s * (p0[d] + p1[d] + p2[d]) / 3.0;
         }
     }
-    if (fanArea > 0.0) {
-        for (std::size_t d = 0; d < 3; ++d) centroid[d] = c[d] / fanArea;
+    if (std::abs(signedArea) > 0.0) {
+        for (std::size_t d = 0; d < 3; ++d) centroid[d] = c[d] / signedArea;
+    } else if (fanArea > 0.0) {
+        for (std::size_t d = 0; d < 3; ++d) {
+            centroid[d] = 0.0;
+            for (std::size_t v = 0; v < n; ++v) centroid[d] += vertices_[loop[v]][d];
+            centroid[d] /= static_cast<double>(n);
+        }
     } else {
         for (std::size_t d = 0; d < 3; ++d) {
             centroid[d] = 0.0;
@@ -463,10 +482,10 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
             centroid[d] /= static_cast<double>(n);
         }
     }
-    if (mag > 0.0) {
-        normal[0] = nw[0] / mag;
-        normal[1] = nw[1] / mag;
-        normal[2] = nw[2] / mag;
+    if (haveNormal) {
+        normal[0] = nx;
+        normal[1] = ny;
+        normal[2] = nz;
     }
     // Area is |vector area| (0.5*|Newell|), not the fan surface area: every
     // caller multiplies area by the unit normal (face fluxes, divergence
@@ -474,7 +493,7 @@ void Mesh<Dim>::polygonGeometry3D_(const std::vector<std::size_t>& loop,
     // warped face the fan area exceeds |S| by a per-face factor, breaking
     // sum(S) = 0 over a closed cell and corrupting cell volumes/centroids
     // (measured 1000x off on trimmed polyhedra with warped faces).
-    area = mag > 0.0 ? 0.5 * mag : fanArea;
+    area = haveNormal ? 0.5 * mag : fanArea;
 }
 
 template<std::size_t Dim>
@@ -523,41 +542,138 @@ void Mesh<Dim>::computeUnstructuredCellData_() {
             // the right volume and centroid.
             const auto loops = cellFaceLoops_(ci);
             const std::array<double, Dim> guess = computeCellCenter_(cells_[ci]);
-            double vol = 0.0;
-            double mom[3] = {0.0, 0.0, 0.0};
-            for (const auto& loop : loops) {
-                double area = 0.0;
-                std::array<double, 3> nrm{};
-                std::array<double, 3> fc{};
-                polygonGeometry3D_(loop, area, nrm, fc);
-                if (area <= 0.0) continue;
-                // Orient the face away from the cell (outward).
-                double s = 0.0;
-                for (std::size_t d = 0; d < 3; ++d) s += (fc[d] - guess[d]) * nrm[d];
-                const double flip = s < 0.0 ? -1.0 : 1.0;
-                const auto& p0 = vertices_[loop[0]];
+
+            // Sum the divergence theorem over one oriented face loop.
+            auto accumulate = [&](const std::vector<std::size_t>& loop, double& vol,
+                                  double mom[3]) {
+                if (loop.size() < 3) return;
                 for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
+                    const auto& p0 = vertices_[loop[0]];
                     const auto& p1 = vertices_[loop[i]];
                     const auto& p2 = vertices_[loop[i + 1]];
                     const double e1[3] = {p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]};
                     const double e2[3] = {p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]};
-                    double tr = 0.0;
-                    double tcent[3];
-                    for (std::size_t d = 0; d < 3; ++d) tcent[d] = (p0[d] + p1[d] + p2[d]) / 3.0;
-                    tr = flip * 0.5 * ((e1[1] * e2[2] - e1[2] * e2[1]) * tcent[0] +
-                                       (e1[2] * e2[0] - e1[0] * e2[2]) * tcent[1] +
-                                       (e1[0] * e2[1] - e1[1] * e2[0]) * tcent[2]);
-                    vol += tr / 3.0;
-                    for (std::size_t d = 0; d < 3; ++d) mom[d] += tr * tcent[d] / 4.0;
+                    const double S[3] = {e1[1] * e2[2] - e1[2] * e2[1],
+                                         e1[2] * e2[0] - e1[0] * e2[2],
+                                         e1[0] * e2[1] - e1[1] * e2[0]};
+                    const double sd = S[0] * p0[0] + S[1] * p0[1] + S[2] * p0[2];
+                    vol += sd / 6.0;
+                    for (std::size_t d = 0; d < 3; ++d)
+                        mom[d] += sd * (p0[d] + p1[d] + p2[d]) / 24.0;
+                }
+            };
+
+            // Orient the cell's face loops into one consistent winding before
+            // applying the divergence theorem. Different producers (octree
+            // caps, clipped STL facets, CGNS readers) hand us loops with
+            // independent winding, and a per-face "point away from the vertex
+            // average" test is not enough: on a non-convex cell the average can
+            // lie outside the cell and reverse a correctly wound face, which
+            // cancels most of the signed volume and throws the centroid outside
+            // the cell (measured 0.25 outside on trimmed octree cells).
+            // Propagating the orientation through shared edges uses topology
+            // only, so it is exact for any closed, orientable polyhedron.
+            std::unordered_map<std::uint64_t, std::vector<std::pair<int, int>>> edge;
+            auto edgeKey = [](std::size_t a, std::size_t b) {
+                return (static_cast<std::uint64_t>(std::min(a, b)) << 32)
+                       | static_cast<std::uint64_t>(std::max(a, b));
+            };
+            for (std::size_t fi = 0; fi < loops.size(); ++fi) {
+                const auto& loop = loops[fi];
+                if (loop.size() < 3) continue;
+                for (std::size_t i = 0; i < loop.size(); ++i) {
+                    const std::size_t a = loop[i];
+                    const std::size_t b = loop[(i + 1) % loop.size()];
+                    if (a == b) continue;
+                    edge[edgeKey(a, b)].push_back({static_cast<int>(fi), a < b ? 1 : -1});
                 }
             }
-            cellVolumes_[ci] = std::abs(vol);
-            if (std::abs(vol) > 1e-30) {
-                // The outward orientation makes both the volume and the first
-                // moment flip together, so the ratio is sign independent.
-                for (std::size_t d = 0; d < 3; ++d) cellCenters_[ci][d] = mom[d] / vol;
+            bool consistent = loops.size() >= 4;
+            for (const auto& [key, inc] : edge) {
+                (void)key;
+                if (inc.size() != 2) consistent = false;
+            }
+            std::vector<int> flip(loops.size(), -1);
+            for (std::size_t seed = 0; seed < loops.size() && consistent; ++seed) {
+                if (flip[seed] != -1) continue;
+                flip[seed] = 0;
+                std::vector<int> stack{static_cast<int>(seed)};
+                while (!stack.empty() && consistent) {
+                    const int fi = stack.back();
+                    stack.pop_back();
+                    const auto& loop = loops[static_cast<std::size_t>(fi)];
+                    for (std::size_t i = 0; i < loop.size(); ++i) {
+                        const std::size_t a = loop[i];
+                        const std::size_t b = loop[(i + 1) % loop.size()];
+                        if (a == b) continue;
+                        const int dir = a < b ? 1 : -1;
+                        for (const auto& [fi2, dir2] : edge[edgeKey(a, b)]) {
+                            if (fi2 == fi) continue;
+                            const int s1 = flip[static_cast<std::size_t>(fi)] ? -1 : 1;
+                            const int want = (-s1 * dir * dir2 < 0) ? 1 : 0;
+                            int& f2 = flip[static_cast<std::size_t>(fi2)];
+                            if (f2 == -1) {
+                                f2 = want;
+                                stack.push_back(fi2);
+                            } else if (f2 != want) {
+                                consistent = false;
+                            }
+                        }
+                    }
+                }
+            }
+            for (int f : flip)
+                if (f == -1) consistent = false;
+
+            if (consistent) {
+                std::vector<std::vector<std::size_t>> oriented(loops.size());
+                for (std::size_t fi = 0; fi < loops.size(); ++fi) {
+                    oriented[fi] = loops[fi];
+                    if (flip[fi]) std::reverse(oriented[fi].begin(), oriented[fi].end());
+                }
+                double vol = 0.0;
+                double mom[3] = {0.0, 0.0, 0.0};
+                for (const auto& loop : oriented) accumulate(loop, vol, mom);
+                if (vol < 0.0) {
+                    // Consistently inward: flip every loop so the stored
+                    // topology is outward, as the CGNS writer's SIDS face
+                    // sign and the face normal convention both assume.
+                    vol = -vol;
+                    for (std::size_t d = 0; d < 3; ++d) mom[d] = -mom[d];
+                    for (auto& loop : oriented) std::reverse(loop.begin(), loop.end());
+                }
+                cellVolumes_[ci] = vol;
+                if (vol > 1e-30) {
+                    for (std::size_t d = 0; d < 3; ++d) cellCenters_[ci][d] = mom[d] / vol;
+                    if (!cellFaceVerts_.empty() && ci < cellFaceVerts_.size())
+                        cellFaceVerts_[ci] = std::move(oriented);
+                } else {
+                    cellCenters_[ci] = guess;
+                }
             } else {
-                cellCenters_[ci] = guess;
+                // Open/non-manifold cell (a producer bug): no well-defined
+                // polyhedron. Fall back to the old per-face guess heuristic;
+                // the caller can still detect the bad cell by its volume.
+                double vol = 0.0;
+                double mom[3] = {0.0, 0.0, 0.0};
+                for (const auto& loop : loops) {
+                    double area = 0.0;
+                    std::array<double, 3> nrm{};
+                    std::array<double, 3> fc{};
+                    polygonGeometry3D_(loop, area, nrm, fc);
+                    if (area <= 0.0) continue;
+                    double s = 0.0;
+                    for (std::size_t d = 0; d < 3; ++d) s += (fc[d] - guess[d]) * nrm[d];
+                    std::vector<std::size_t> oriented = loop;
+                    if (s < 0.0) std::reverse(oriented.begin(), oriented.end());
+                    accumulate(oriented, vol, mom);
+                }
+                cellVolumes_[ci] = std::abs(vol);
+                if (std::abs(vol) > 1e-30) {
+                    for (std::size_t d = 0; d < 3; ++d) cellCenters_[ci][d] = mom[d] / vol;
+                } else {
+                    cellCenters_[ci] = guess;
+                }
             }
         }
     }
@@ -577,6 +693,7 @@ void Mesh<Dim>::computeUnstructuredFaceData_() {
         FaceKey key;
         std::size_t owner = 0;
         std::size_t neighbor = std::size_t(-1);
+        std::size_t uses = 1;
         std::vector<std::size_t> loop;
     };
     std::vector<FaceRecord> faces;
@@ -594,14 +711,19 @@ void Mesh<Dim>::computeUnstructuredFaceData_() {
             auto it = faceIndex.find(key);
             if (it == faceIndex.end()) {
                 faceIndex.emplace(key, faces.size());
-                faces.push_back(FaceRecord{std::move(key), ci, std::size_t(-1), loop});
-            } else if (faces[it->second].neighbor == std::size_t(-1)) {
-                faces[it->second].neighbor = ci;
+                faces.push_back(FaceRecord{std::move(key), ci, std::size_t(-1), 1, loop});
+            } else {
+                FaceRecord& rec = faces[it->second];
+                ++rec.uses;
+                if (rec.neighbor == std::size_t(-1)) rec.neighbor = ci;
             }
             // A face shared by more than two cells is non-manifold: the first
-            // neighbour is kept and the extra one ignored.
+            // neighbour is kept, extras are counted in nonManifoldFaces_.
         }
     }
+    nonManifoldFaces_ = 0;
+    for (const auto& rec : faces)
+        if (rec.uses > 2) ++nonManifoldFaces_;
 
     // Deterministic face numbering: sorting by the key makes the face indices
     // independent of the hash order of the lookup table, so a mesh rebuilt from

@@ -4,7 +4,7 @@
 #include "render/settings/AnimationExporter.h"
 #include "core/Colormaps.h"
 #include "core/FieldStore.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/mesh_quality.h"
 #include "core/isosurface.h"
 #include "core/post_fields.h"

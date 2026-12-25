@@ -9,7 +9,7 @@
 #include <vector>
 
 #include "render/foundation/renderer.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/plane_section.h"
 
 // PlaneSectionController — owns the exact plane-section lifecycle for the GUI

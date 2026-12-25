@@ -10,9 +10,10 @@
 #include <thread>
 #include <chrono>
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "cfd/cfd_types.h"
 #include "cfd/cfd_mesh_adapter.h"
+#include "cfd/mesher_service.h"
 #include "cfd/cfd_session.h"
 #include "cfd/reports.h"
 #include "cfd/solution_state.h"
@@ -71,11 +72,45 @@ public:
     // File operations. All of them refuse while a solve is in flight (a Save
     // is allowed once a pause has settled at a step boundary).
     bool loadMesh(const QString& path);
+    // Load and validate an STL as the Meshing page's source (not as the
+    // solver mesh): the page regenerates a volume/surface mesh from it.
+    bool loadStlSource(const QString& path);
+    // Drop the STL source (e.g. when a non-STL mesh is opened). The Meshing
+    // page stays unavailable until an STL is loaded again.
+    void clearStlSource();
+    // Generates a mesh from an STL via the mesher service on a worker
+    // thread. Refuses while a solve or another generation is running.
+    bool generateFromStl(const cfd::MesherRequest& req);
     bool saveCase(const QString& path);
     bool loadCase(const QString& path);
     void exportVtu(const QString& path);
+    // Writes the current 3D mesh as CGNS (generated or loaded).
+    void exportCgns(const QString& path);
 
     const cfd::MeshLoadResult& meshResult() const { return m_mesh; }
+    // True when the controller owns a runnable solver mesh/session (a loaded
+    // CFD mesh or a generated volume mesh). A remesh preview leaves no
+    // session, so the CFD page correctly stays unavailable for it.
+    // True when the installed mesh came from STL volume generation (not a
+    // file load). The CFD page uses this to keep the source STL in the viewer.
+    bool isGeneratedMesh() const { return m_meshIsGenerated; }
+    // True when the current mesh came from generateFromStl() (volume or
+    // preview). The CFD page keeps the source STL in the viewer in that case.
+    bool isGeneratedFromStl() const { return m_meshFromStlGeneration; }
+    bool hasSession() const { return m_session != nullptr; }
+    // Remeshed preview surface (empty until a remesh preview has generated).
+    const meshgen::SurfaceMesh& previewSurface() const { return m_previewSurface; }
+    // Meshes retained for the View selector (input STL is held by MainWindow).
+    std::shared_ptr<const RenderMesh> remeshedSurfaceMesh() const {
+        return m_remeshedSurfaceMesh;
+    }
+    std::shared_ptr<const RenderMesh> volumeMesh() const { return m_volumeMesh; }
+    bool hasRemeshedSurface() const { return m_remeshedSurfaceMesh != nullptr; }
+    bool hasVolumeMesh() const { return m_volumeMesh != nullptr; }
+    void clearGeneratedViewMeshes() {
+        m_remeshedSurfaceMesh.reset();
+        m_volumeMesh.reset();
+    }
     const cfd::CaseSettings& settings() const { return m_settings; }
     void setSettings(const cfd::CaseSettings& s) { m_settings = s; }
     // Targeted setter for the live-update cadence so the toolbar can change it
@@ -96,6 +131,12 @@ public:
     // Display name of the loaded mesh (the embedded name for a .scfd file,
     // never the temporary extraction path).
     QString meshName() const { return m_meshName; }
+    // The STL the Meshing page can regenerate from: set when an STL is loaded
+    // or a mesh is generated from one, cleared when a non-STL mesh is loaded
+    // or the controller is unloaded. The page reads this so a stale file can
+    // never be meshed while another mesh is current.
+    QString stlSourcePath() const { return m_stlSourcePath; }
+    QString lastMesherReport() const { return m_lastMesherReport; }
     QString casePath() const { return m_casePath; }
     QString lastError() const { return m_lastError; }
 
@@ -118,6 +159,7 @@ public:
     void unload();
 
     bool isRunning() const { return m_running.load(std::memory_order_acquire); }
+    bool isGenerating() const { return m_generating.load(std::memory_order_acquire); }
     // Copy under the monitor lock: samples are pushed by the solve thread, so
     // the GUI must never iterate the live vector.
     std::vector<MonitorPoint> monitorHistorySnapshot() const {
@@ -220,7 +262,13 @@ public:
 
 signals:
     void meshLoaded();
+    // The STL source used by the Meshing page changed (loaded, replaced or
+    // cleared); the page re-parses it and updates its gating.
+    void stlSourceChanged();
     void caseLoaded();
+    void meshGenerationProgress(int percent, const QString& stage);
+    void meshGenerationStarted();
+    void meshGenerationFinished(bool ok);
     void progress(int iteration, double continuity, double momentum);
     void reportSamplesRecorded(const std::vector<cfd::ReportSample>& samples);
     void reportRecordingChanged(bool on);
@@ -246,6 +294,14 @@ private:
     // Lifecycle helpers (GUI thread only).
     void stopWorkers();
     void setError(const QString& msg);
+    // Shared install path for loadMesh()/generateFromStl() (GUI thread).
+    bool installMeshResult(cfd::MeshLoadResult&& res, const QString& displayName,
+                           const QString& sourcePath, bool stlSource, bool generatedFromStl);
+    // Sets (or clears, when empty) the STL source and emits stlSourceChanged
+    // when it actually changes.
+    void setStlSource(const QString& path);
+    // Full teardown used by File > Clear/loadCase: also clears the STL source.
+    void unloadInternal(bool notifySource);
     // Copies the live solver state into m_state so Save and a subsequent Run
     // both see the state a paused/just-finished run wrote.
     void captureLiveState();
@@ -261,14 +317,26 @@ private:
     std::atomic<bool> m_running{false};
     std::atomic<double> m_lastTime{0.0}; // simulated time reached, for the summary
     QString m_meshPath;                  // temp/current mesh source
+    QString m_stlSourcePath;            // STL available to the Meshing page
     QString m_meshName;                  // display name (never the temp path)
     QByteArray m_embeddedMesh;           // exact .scfd mesh bytes, if loaded
     QString m_casePath;                  // last loaded/saved .scfd
     QString m_caseDir;                   // dir used to resolve relative .pvd paths
     std::unique_ptr<QTemporaryDir> m_tempDir; // owns the extracted .scfd mesh
     QString m_lastError;
+    QString m_lastMesherReport;
+    bool m_meshIsGenerated = false; // current mesh came from the mesher (not a file)
+    bool m_meshFromStlGeneration = false; // current mesh came from generateFromStl()
+    // Last remesh-preview surface + settings key: the next volume
+    // generation reuses it verbatim when settings are unchanged.
+    meshgen::SurfaceMesh m_previewSurface;
+    QString m_previewKey;
+    std::shared_ptr<const RenderMesh> m_remeshedSurfaceMesh;
+    std::shared_ptr<const RenderMesh> m_volumeMesh;
 
     QFutureWatcher<void>* m_solveWatcher = nullptr;
+    QFutureWatcher<cfd::MesherOutcome>* m_genWatcher = nullptr;
+    std::atomic<bool> m_generating{false};
     // Read from the solver and both worker threads; must be atomic.
     std::atomic<uint64_t> m_gen{0};
     // Frame bus (Phase 2)

@@ -6,9 +6,10 @@
 #include "io/GmshReader.h"
 #include "mesh/Mesh.h"
 #include "core/cell_topology.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -204,6 +205,7 @@ std::shared_ptr<const RenderMesh> buildRenderMesh(const fvm::Mesh<Dim>& m,
         for (std::size_t i = 2; i < rm.normals.size(); i += 3) rm.normals[i] = 1.0f;
     }
     mesh_utils::finalizeGeometrySignatures(rm);
+    if constexpr (Dim == 3) rm.volumeFaces = buildVolumeDisplayFaces(m);
     return std::make_shared<const RenderMesh>(std::move(rm));
 }
 
@@ -219,8 +221,100 @@ void fillResult(const fvm::Mesh<Dim>& mesh, MeshLoadResult& res) {
 
 } // namespace
 
-MeshLoadResult loadMesh(const std::string& path) {
+std::shared_ptr<RenderMesh::VolumeFaces> buildVolumeDisplayFaces(const fvm::Mesh<3>& mesh) {
+    if (mesh.nFaces() == 0) return nullptr;
+    auto vf = std::make_shared<RenderMesh::VolumeFaces>();
+    constexpr auto kNoCell = RenderMesh::VolumeFaces::kNoCell;
+    const auto& verts = mesh.vertices();
+
+    // Per-cell AABB, indexed by cell id in the shader's bounds lookup.
+    vf->cellBounds.assign(mesh.nCells() * 6, 0.0f);
+    for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+        float mn[3] = {1e30f, 1e30f, 1e30f};
+        float mx[3] = {-1e30f, -1e30f, -1e30f};
+        for (const auto vi : mesh.cellVertices(c))
+            for (int d = 0; d < 3; ++d) {
+                mn[d] = std::min(mn[d], static_cast<float>(verts[vi][static_cast<std::size_t>(d)]));
+                mx[d] = std::max(mx[d], static_cast<float>(verts[vi][static_cast<std::size_t>(d)]));
+            }
+        for (int d = 0; d < 3; ++d) {
+            vf->cellBounds[c * 6 + static_cast<std::size_t>(d)] = mn[d];
+            vf->cellBounds[c * 6 + 3 + static_cast<std::size_t>(d)] = mx[d];
+        }
+    }
+
+    // One triangle fan per face, once: a face shared by two cells is drawn a
+    // single time and carries both owners. Each face also emits its loop
+    // edges (once per incident face, duplicates across faces included):
+    // the crinkle wireframe culls an emission by its endpoint copies'
+    // owners, so an edge must be re-emitted by every bordering face to
+    // survive whenever any of those faces is kept. A deduplicated edge
+    // would inherit one arbitrary face's owners and vanish from the cut
+    // while its neighbouring faces are drawn.
+    for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
+        const auto& loop = mesh.faceVertices(f);
+        if (loop.size() < 3) continue;
+        // Newell normal (the loop is an ordered polygon).
+        double n[3] = {0.0, 0.0, 0.0};
+        for (std::size_t i = 0; i < loop.size(); ++i) {
+            const auto& p = verts[loop[i]];
+            const auto& q = verts[loop[(i + 1) % loop.size()]];
+            n[0] += p[1] * q[2] - p[2] * q[1];
+            n[1] += p[2] * q[0] - p[0] * q[2];
+            n[2] += p[0] * q[1] - p[1] * q[0];
+        }
+        const double nl = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        const float nrm[3] = {nl > 0.0 ? static_cast<float>(n[0] / nl) : 0.0f,
+                              nl > 0.0 ? static_cast<float>(n[1] / nl) : 0.0f,
+                              nl > 0.0 ? static_cast<float>(n[2] / nl) : 1.0f};
+        const auto a = static_cast<std::uint32_t>(mesh.owner(f));
+        const auto b = mesh.neighbor(f) == std::size_t(-1)
+                           ? kNoCell
+                           : static_cast<std::uint32_t>(mesh.neighbor(f));
+        // First emitted copy of each loop vertex in THIS face: the loop
+        // edges below connect these copies, so they carry this face's
+        // owner cells in their cellA/cellB attribs.
+        std::vector<std::uint32_t> loopCopy(loop.size(), kNoCell);
+        for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
+            const std::size_t loopIdx[3] = {0, i, i + 1};
+            for (const std::size_t li : loopIdx) {
+                const auto id = static_cast<std::uint32_t>(vf->vertices.size() / 3);
+                if (loopCopy[li] == kNoCell) loopCopy[li] = id;
+                vf->indices.push_back(id);
+                const auto& p = verts[loop[li]];
+                vf->vertices.push_back(static_cast<float>(p[0]));
+                vf->vertices.push_back(static_cast<float>(p[1]));
+                vf->vertices.push_back(static_cast<float>(p[2]));
+                vf->normals.insert(vf->normals.end(), nrm, nrm + 3);
+                vf->cellA.push_back(a);
+                vf->cellB.push_back(b);
+            }
+        }
+        for (std::size_t i = 0; i < loop.size(); ++i) {
+            const std::size_t j = (i + 1) % loop.size();
+            vf->edgeIndices.push_back(loopCopy[i]);
+            vf->edgeIndices.push_back(loopCopy[j]);
+        }
+    }
+    return vf;
+}
+
+MeshLoadResult adoptMesh(std::shared_ptr<const fvm::Mesh<3>> mesh) {
     MeshLoadResult res;
+    res.dim = 3;
+    if (!mesh) {
+        res.error = "The volume mesh is empty.";
+        return res;
+    }
+    fillResult(*mesh, res);
+    res.renderMesh = buildRenderMesh(*mesh, "MESH");
+    res.mesh3 = std::move(mesh);
+    if (!res.renderMesh || res.renderMesh->vertices.empty())
+        res.error = "The mesh contains no geometry to render.";
+    return res;
+}
+
+MeshLoadResult loadMesh(const std::string& path) {    MeshLoadResult res;
     const std::string fmt = sniffFormat(path);
 #ifndef SCIRENDER_HAVE_CGNS
     if (fmt == "cgns") {

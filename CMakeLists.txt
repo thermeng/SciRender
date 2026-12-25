@@ -72,7 +72,7 @@ if(SCIRENDER_BUILD_APP)
     set(CMAKE_AUTOUIC ON)
     set(CMAKE_AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/forms")
 
-    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGLWidgets Svg)
+    find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets OpenGLWidgets Svg Concurrent)
     find_package(OpenGL REQUIRED)
 endif()
 
@@ -123,7 +123,7 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
     add_library(CoreLib STATIC
         src/core/Camera.cpp
         src/core/camera_math.cpp
-        src/core/mesh_loader.cpp
+        src/io/mesh_loader.cpp
         src/core/mesh_quality.cpp
         src/core/FieldStore.cpp
         src/core/post_fields.cpp
@@ -136,14 +136,16 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/core/plane_manipulator_math.cpp
         src/core/plane_manipulator_model.h
         src/core/plane_manipulator_model.cpp
-        src/core/mesh_utils.cpp
-        src/core/vtk_parser.cpp
-        src/core/vtk_common.cpp
-        src/core/stl_parser.cpp
-        src/core/obj_parser.cpp
-        src/core/vtk_xml_parser.cpp
-        src/core/pvd_parser.cpp
-        src/core/pvd_writer.h
+        src/io/mesh_utils.cpp
+        src/io/vtk_parser.cpp
+        src/io/vtk_common.cpp
+        src/io/stl_parser.cpp
+        src/io/stl_writer.cpp
+        src/io/stl_writer.h
+        src/io/obj_parser.cpp
+        src/io/vtk_xml_parser.cpp
+        src/io/pvd_parser.cpp
+        src/io/pvd_writer.h
     )
     target_include_directories(CoreLib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(CoreLib PUBLIC glm pugixml zlib lz4 lzma)
@@ -235,6 +237,10 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/cfd/mesh_quality.cpp
         src/cfd/cfd_mesh_adapter.h
         src/cfd/cfd_mesh_adapter.cpp
+        src/cfd/mesher_service.h
+        src/cfd/mesher_service.cpp
+        src/cfd/cgns_writer.h
+        src/cfd/cgns_writer.cpp
         src/cfd/cfd_result_builder.h
         src/cfd/cfd_result_builder.cpp
         src/cfd/solution_state.h
@@ -244,7 +250,33 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS)
         src/cfd/stopping_criteria.cpp
     )
     target_include_directories(CfdLib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
-    target_link_libraries(CfdLib PUBLIC CoreLib FvmCore)
+    target_link_libraries(CfdLib PUBLIC CoreLib FvmCore MeshGenLib)
+
+    # -----------------------------------------------------------------------
+    # 3b. MeshGenLib — surface remesher (Qt-free)
+    # -----------------------------------------------------------------------
+    add_library(MeshGenLib STATIC
+        src/meshgen/size_field.cpp
+        src/meshgen/surface_halfedge.cpp
+        src/meshgen/classify3d.cpp
+        src/meshgen/surface_remesh.cpp
+        src/meshgen/thin_surface.cpp
+        src/meshgen/curve_remesh.cpp
+        src/meshgen/fix_edge_folds.cpp
+        src/meshgen/surface_repair.cpp
+        src/meshgen/solid_normalization.cpp
+        src/meshgen/surface_remesh_staged.cpp
+        src/meshgen/triangle_quality.cpp
+        src/meshgen/octree.cpp
+        src/meshgen/volume_mesh.cpp
+        src/meshgen/layers.cpp
+        src/meshgen/delaunay.cpp
+        src/meshgen/prism_volume.cpp
+        src/meshgen/front_recovery.cpp
+    )
+    target_include_directories(MeshGenLib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(MeshGenLib PUBLIC CoreLib FvmCore)
+    target_compile_features(MeshGenLib PUBLIC cxx_std_20)
 
     # -----------------------------------------------------------------------
     # 3c. RenderCore — the CPU-side of the render layer   (Qt-free)
@@ -425,6 +457,8 @@ if(SCIRENDER_BUILD_APP)
         src/ui/pages/plots_page.cpp
         src/ui/pages/cfd_case_page.h
         src/ui/pages/cfd_case_page.cpp
+        src/ui/pages/meshing_page.h
+        src/ui/pages/meshing_page.cpp
         src/ui/pages/reports_page.h
         src/ui/pages/reports_page.cpp
         src/ui/controllers/cfd_controller.h
@@ -456,6 +490,8 @@ if(SCIRENDER_BUILD_APP)
         src/shaders/wire.vert
         src/shaders/wire.geo
         src/shaders/wire.frag
+        src/shaders/wire_clip.vert
+        src/shaders/wire_clip.geo
         src/shaders/glyph.vert
         src/shaders/glyph.frag
         src/shaders/bbox.vert
@@ -548,4 +584,10 @@ if(SCIRENDER_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+
+
+
+
+
 

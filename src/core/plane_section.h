@@ -9,7 +9,7 @@
 //
 // Qt-free and GL-free: the renderer runs this on a worker thread.
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/post_fields.h"
 
 #include <glm/glm.hpp>

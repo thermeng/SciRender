@@ -47,7 +47,6 @@ public:
     void loadCaseFromPath(const QString& path);
 
 public slots:
-    void onLoadMesh();
     void onExport();
     void onSaveCase();
     void onLoadCase();
@@ -120,7 +119,6 @@ private:
     QLineEdit* m_gravityZ = nullptr;
     QLineEdit* m_beta = nullptr;
     QLineEdit* m_tRef = nullptr;
-
 
     QPushButton* m_bcEditBtn = nullptr;
     QPushButton* m_advancedBtn = nullptr;

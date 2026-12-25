@@ -100,7 +100,9 @@ void main() {
 
     // baseColor is resolved before lighting: it drives F0 (metals) and the diffuse albedo.
     vec3 baseColor = uSurfaceColor_Op.xyz;
-    if (hasScalars && (uScalars.x != uScalars.y)) {
+    // The volume face set carries no scalar attribute (uShadingMode.w marks
+    // that draw): keep the surface colour there instead of scalar 0's colour.
+    if (hasScalars && uShadingMode.w < 0.5 && (uScalars.x != uScalars.y)) {
         float t = clamp((mv.vScalar - uScalars.x) / (uScalars.y - uScalars.x), 0.0, 1.0);
         if (uNumBands > 1.0) {
             t = floor(t * uNumBands) / (uNumBands - 1.0);

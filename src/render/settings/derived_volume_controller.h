@@ -7,7 +7,7 @@
 #include <memory>
 
 #include "render/foundation/renderer.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/unstructured_volume.h"
 
 // DerivedVolumeController — builds the voxel grid that volume rendering and

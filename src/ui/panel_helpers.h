@@ -66,7 +66,8 @@ SliderRow createLightSlider(const QString& label, double value, double from, dou
 // sidebar width < 220px.
 void fixLayoutOverflow(QWidget* root);
 
-// Apply panel styling (section headers, parameter labels, dividers).
+// Apply section divider layout. Typography is role-based and applied by
+// uikit::applyTypography (called by SidebarPage::setContent).
 void applyPanelStyling(QWidget* root);
 
 // Swatch button (color swatch + label).

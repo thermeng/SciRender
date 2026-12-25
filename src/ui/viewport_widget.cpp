@@ -212,6 +212,8 @@ void ViewportWidget::loadShaders() {
     sources.meshWireVert    = loadShader(":/src/shaders/wire.vert");
     sources.meshWireGeo     = loadShader(":/src/shaders/wire.geo");
     sources.meshWireFrag    = loadShader(":/src/shaders/wire.frag");
+    sources.meshWireClipVert = loadShader(":/src/shaders/wire_clip.vert");
+    sources.meshWireClipGeo  = loadShader(":/src/shaders/wire_clip.geo");
     sources.glyphVert       = loadShader(":/src/shaders/glyph.vert");
     sources.glyphFrag       = loadShader(":/src/shaders/glyph.frag");
     sources.bboxVert        = loadShader(":/src/shaders/bbox.vert");

@@ -1,0 +1,1149 @@
+#include "io/mesh_loader.h"
+#include "io/vtk_common.h"
+#include "core/cell_topology.h"
+#include <fstream>
+#include <iostream>
+#include <cstring>
+#include <cmath>
+#include <vector>
+#include <algorithm>
+#include <limits>
+#include <map>
+#include <unordered_map>
+#include <charconv>
+
+
+void alignStream4(std::ifstream& f, size_t bytesRead) {
+    std::streamoff pad = (static_cast<std::streamoff>(4) - (static_cast<std::streamoff>(bytesRead) & 3)) & 3;
+    if (pad) {
+        std::streampos p = f.tellg();
+        if (p == std::streampos(-1)) return;
+        f.seekg(p + pad);
+    }
+}
+
+// ── Parser Context ──────────────────────────────────────────────────────────
+
+class VTKParserContext {
+public:
+    explicit VTKParserContext(const std::string& filePath) : filePath(filePath) {}
+
+    RenderMesh parse() {
+        // Nested under the bounds structure now
+        mesh.bounds.centerX = mesh.bounds.centerY = mesh.bounds.centerZ = 0.0;
+        mesh.bounds.extent = 1.0;
+
+        std::ifstream file(filePath, std::ios::in | std::ios::binary);
+        if (!file.is_open()) {
+            std::cerr << "VTK Parser Error: Failed to open: " << filePath << std::endl;
+            return mesh;
+        }
+
+        std::string line;
+        while (std::getline(file, line)) {
+            const char* raw = line.data();
+            const char* rawEnd = raw + line.size();
+
+            // Skip leading whitespace (zero-alloc trim)
+            const char* p = mesh_utils::skipWhitespace(raw, rawEnd);
+            if (p >= rawEnd || *p == '#') continue;
+
+            // Extract first token via pointer scan (zero-alloc)
+            const char* tokStart = p;
+            p = mesh_utils::skipToken(p, rawEnd);
+            std::string_view token(tokStart, p - tokStart);
+
+            // Skip whitespace before rest of line
+            p = mesh_utils::skipWhitespace(p, rawEnd);
+
+            processToken(token, p, rawEnd, file);
+        }
+        file.close();
+
+        buildTopology();
+        finalizeMeshData();
+
+        mesh.datasetType = datasetType.empty() ? "UNKNOWN" : datasetType;
+        mesh.fileFormat = "VTK";
+        if (datasetType == "STRUCTURED_POINTS" || datasetType == "STRUCTURED_GRID" || datasetType == "RECTILINEAR_GRID") {
+            mesh.gridDimX = dimX;
+            mesh.gridDimY = dimY;
+            mesh.gridDimZ = dimZ;
+        }
+        return mesh;
+    }
+
+private:
+    std::string filePath;
+    RenderMesh mesh;
+    std::string datasetType = "";
+    bool isBinary = false;
+    bool isLittleEndianFile = false;
+
+    int dimX = 0, dimY = 0, dimZ = 0;
+    int numPoints = 0, numCells = 0, cellSize = 0;
+    float origin[3] = { 0.0f, 0.0f, 0.0f };
+    float spacing[3] = { 1.0f, 1.0f, 1.0f };
+
+    bool readingPointData = true;
+    bool readingFieldData = false;
+    int attributeTargetCount = 0;
+    int fieldDataCount = 0;
+
+    std::vector<float> rectX, rectY, rectZ;
+    std::vector<int32_t> rawCellData, cellTypes;
+
+    // Intermediate storage cache specifically tracking split configurations
+    std::unordered_map<std::string, std::vector<float>> cellScalarsStorage;
+    std::unordered_map<std::string, std::vector<float>> cellVectorsStorage; // CELL_DATA VECTORS, extrapolated to points
+    std::vector<std::vector<uint32_t>> globalCellToVertices;
+
+    template<typename T>
+    bool readBinaryArray(std::ifstream& f, size_t count, std::vector<T>& out) {
+        out.resize(count);
+        if (count == 0) return true;
+        const std::streamsize want = static_cast<std::streamsize>(count * sizeof(T));
+        f.read(reinterpret_cast<char*>(out.data()), want);
+        if (f.gcount() != want) return false;
+        if (mesh_utils::isLittleEndian() != isLittleEndianFile) {
+            if constexpr (sizeof(T) == 4) {
+                uint32_t* words = reinterpret_cast<uint32_t*>(out.data());
+                for (size_t i = 0; i < count; ++i) {
+                    uint32_t v = words[i];
+                    words[i] = ((v >> 24) & 0x000000FF)
+                             | ((v >>  8) & 0x0000FF00)
+                             | ((v <<  8) & 0x00FF0000)
+                             | ((v << 24) & 0xFF000000);
+                }
+            } else if constexpr (sizeof(T) == 8) {
+                uint64_t* words = reinterpret_cast<uint64_t*>(out.data());
+                for (size_t i = 0; i < count; ++i) {
+                    uint64_t v = words[i];
+                    words[i] = ((v >> 56) & 0x00000000000000FFULL)
+                             | ((v >> 40) & 0x000000000000FF00ULL)
+                             | ((v >> 24) & 0x0000000000FF0000ULL)
+                             | ((v >>  8) & 0x00000000FF000000ULL)
+                             | ((v <<  8) & 0x000000FF00000000ULL)
+                             | ((v << 24) & 0x0000FF0000000000ULL)
+                             | ((v << 40) & 0x00FF000000000000ULL)
+                             | ((v << 56) & 0xFF00000000000000ULL);
+                }
+            } else if constexpr (sizeof(T) == 2) {
+                uint16_t* words = reinterpret_cast<uint16_t*>(out.data());
+                for (size_t i = 0; i < count; ++i) {
+                    uint16_t v = words[i];
+                    words[i] = static_cast<uint16_t>((v >> 8) | (v << 8));
+                }
+            } else {
+                for (size_t i = 0; i < count; ++i) mesh_utils::byteSwap(&out[i]);
+            }
+        }
+        alignStream4(f, count * sizeof(T));
+        return true;
+    }
+
+    template<typename T>
+    bool readBlock(std::ifstream& f, size_t count, std::vector<T>& out, const char* label, bool checkAscii = true) {
+        if (isBinary) {
+            if (!readBinaryArray(f, count, out)) {
+                std::cerr << "VTK Parser Warning: short read on binary " << label << "." << std::endl;
+                out.clear();
+                return false;
+            }
+        } else {
+            size_t n = mesh_utils::readAsciiValues(f, count, out);
+            if (checkAscii && n != count) {
+                std::cerr << "VTK Parser Warning: short read on ASCII " << label << "." << std::endl;
+                out.clear();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void processToken(std::string_view token, const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        // First-char dispatch + iequal for remaining — avoids string copies entirely.
+        if (token == "BINARY") { isBinary = true; isLittleEndianFile = false; }
+        else if (token == "BINARY_LE") { isBinary = true; isLittleEndianFile = true; }
+        else if (token == "ASCII") { isBinary = false; }
+        else if (token[0] == 'D' && mesh_utils::iequal(token, "DATASET")) {
+            // Read dataset type from rest of line
+            const char* p = mesh_utils::skipWhitespace(lineRest, lineEnd);
+            const char* tStart = p;
+            p = mesh_utils::skipToken(p, lineEnd);
+            datasetType = std::string(tStart, p - tStart);
+            mesh_utils::toUpperInPlace(datasetType);
+        }
+        else if (token[0] == 'D' && mesh_utils::iequal(token, "DIMENSIONS")) { handleDimensions(lineRest, lineEnd); }
+        else if (token[0] == 'O' && mesh_utils::iequal(token, "ORIGIN")) {
+            const char* p = lineRest;
+            p = mesh_utils::skipWhitespace(p, lineEnd);
+            auto [p0, e0] = std::from_chars(p, lineEnd, origin[0]); p = p0;
+            p = mesh_utils::skipWhitespace(p, lineEnd);
+            auto [p1, e1] = std::from_chars(p, lineEnd, origin[1]); p = p1;
+            p = mesh_utils::skipWhitespace(p, lineEnd);
+            std::from_chars(p, lineEnd, origin[2]);
+        }
+        else if (token[0] == 'S' && (mesh_utils::iequal(token, "SPACING") || mesh_utils::iequal(token, "ASPECT_RATIO"))) {
+            const char* p = lineRest;
+            p = mesh_utils::skipWhitespace(p, lineEnd);
+            auto [p0, e0] = std::from_chars(p, lineEnd, spacing[0]); p = p0;
+            p = mesh_utils::skipWhitespace(p, lineEnd);
+            auto [p1, e1] = std::from_chars(p, lineEnd, spacing[1]); p = p1;
+            p = mesh_utils::skipWhitespace(p, lineEnd);
+            std::from_chars(p, lineEnd, spacing[2]);
+        }
+        else if (token[0] == 'X' && mesh_utils::iequal(token, "X_COORDINATES")) { parseRectilinearAxis(file, rectX, lineRest, lineEnd); }
+        else if (token[0] == 'Y' && mesh_utils::iequal(token, "Y_COORDINATES")) { parseRectilinearAxis(file, rectY, lineRest, lineEnd); }
+        else if (token[0] == 'Z' && mesh_utils::iequal(token, "Z_COORDINATES")) { parseRectilinearAxis(file, rectZ, lineRest, lineEnd); }
+        else if (token[0] == 'P' && mesh_utils::iequal(token, "POINT_DATA")) {
+            const char* p = mesh_utils::skipWhitespace(lineRest, lineEnd);
+            std::from_chars(p, lineEnd, attributeTargetCount);
+            readingPointData = true;
+            readingFieldData = false;
+        }
+        else if (token[0] == 'C' && mesh_utils::iequal(token, "CELL_DATA")) {
+            const char* p = mesh_utils::skipWhitespace(lineRest, lineEnd);
+            std::from_chars(p, lineEnd, attributeTargetCount);
+            readingPointData = false;
+            readingFieldData = false;
+        }
+        else if (token[0] == 'P' && mesh_utils::iequal(token, "POINTS")) { parsePointsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'C' && mesh_utils::iequal(token, "CELLS")) { parseCellsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'C' && mesh_utils::iequal(token, "CELL_TYPES")) { parseCellTypesBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'P' && mesh_utils::iequal(token, "POLYGONS")) { parsePolygonsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'V' && mesh_utils::iequal(token, "VERTICES")) { parseVerticesBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'L' && mesh_utils::iequal(token, "LINES")) { parseLinesBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'T' && mesh_utils::iequal(token, "TRIANGLE_STRIPS")) { parseTriangleStripsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'T' && mesh_utils::iequal(token, "TEXTURE_COORDINATES")) { parseTexCoordBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'T' && mesh_utils::iequal(token, "TENSORS")) { parseTensorsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'S' && mesh_utils::iequal(token, "SCALARS")) { parseScalarsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'N' && mesh_utils::iequal(token, "NORMALS")) { parseNormalsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'V' && mesh_utils::iequal(token, "VECTORS")) { parseVectorsBlock(lineRest, lineEnd, file); }
+        else if (token[0] == 'F' && mesh_utils::iequal(token, "FIELD_DATA")) {
+            const char* p = mesh_utils::skipWhitespace(lineRest, lineEnd);
+            auto [np, ec] = std::from_chars(p, lineEnd, fieldDataCount);
+            if (ec != std::errc()) fieldDataCount = 0;
+            readingFieldData = true;
+        }
+        else if (token[0] == 'F' && mesh_utils::iequal(token, "FIELD")) { parseFieldBlock(lineRest, lineEnd, file); }
+    }
+
+    void handleDimensions(const char* lineRest, const char* lineEnd) {
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, dimX); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p1, e1] = std::from_chars(p, lineEnd, dimY); p = p1;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, dimZ);
+        numPoints = dimX * dimY * dimZ;
+        if (datasetType == "STRUCTURED_POINTS" || datasetType == "STRUCTURED_GRID" || datasetType == "RECTILINEAR_GRID") {
+            numCells = std::max(1, dimX - 1) * std::max(1, dimY - 1) * std::max(1, dimZ - 1);
+        }
+    }
+
+    void parseRectilinearAxis(std::ifstream& file, std::vector<float>& axisCoords, const char* lineRest, const char* lineEnd) {
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        int count = 0;
+        auto [p0, e0] = std::from_chars(p, lineEnd, count); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        std::string type(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(type);
+        axisCoords.resize(count);
+        if (isBinary) {
+            std::vector<float> tmpFloat;
+            if (!readBinaryFloatArray(file, type, count, tmpFloat) || tmpFloat.size() != static_cast<size_t>(count)) {
+                std::cerr << "VTK Parser Warning: short read or unsupported type on binary X/Y/Z_COORDINATES (" << type << ")." << std::endl;
+                return;
+            }
+            for (float v : tmpFloat) {
+                if (!std::isfinite(v)) {
+                    std::cerr << "VTK Parser Warning: non-finite coordinate in X/Y/Z_COORDINATES; clearing axis." << std::endl;
+                    axisCoords.clear();
+                    return;
+                }
+            }
+            axisCoords = std::move(tmpFloat);
+        }
+        else {
+            if (type == "DOUBLE") {
+                std::vector<double> tmp;
+                mesh_utils::readAsciiValues(file, count, tmp);
+                axisCoords.resize(tmp.size());
+                for (size_t i = 0; i < tmp.size(); ++i) axisCoords[i] = static_cast<float>(tmp[i]);
+            } else {
+                mesh_utils::readAsciiValues(file, count, axisCoords);
+            }
+        }
+    }
+
+    void parsePointsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        long long parsedPoints = 0;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, parsedPoints); p = p0;
+     
+        if (datasetType == "STRUCTURED_POINTS" || datasetType == "STRUCTURED_GRID" ||
+            datasetType == "RECTILINEAR_GRID") {
+            const long long expected = static_cast<long long>(dimX) *
+                                       static_cast<long long>(dimY) *
+                                       static_cast<long long>(dimZ);
+            if (expected > 0 && parsedPoints != expected) {
+                std::cerr << "VTK Parser Warning: POINTS count (" << parsedPoints
+                          << ") != DIMENSIONS product (" << expected
+                          << "); using the POINTS count." << std::endl;
+            }
+        }
+        if (parsedPoints <= 0 || parsedPoints > 2000000000LL) {
+            std::cerr << "VTK Parser Warning: invalid POINTS count (" << parsedPoints
+                      << "); skipping POINTS block." << std::endl;
+            
+            clearTrailingLine(file);
+            mesh.vertices.clear();
+            numPoints = 0;
+            return;
+        }
+        numPoints = static_cast<int>(parsedPoints);
+        // Read data type from rest of line
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        std::string dataType(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+        mesh.vertices.resize(static_cast<size_t>(numPoints) * 3);
+
+        if (isBinary) {
+            std::vector<float> tempVerts(static_cast<size_t>(numPoints) * 3);
+            if (!readBinaryFloatArray(file, dataType, tempVerts.size(), tempVerts)) {
+                std::cerr << "VTK Parser Warning: short read or unsupported type on binary POINTS (" << dataType << ")." << std::endl;
+                mesh.vertices.clear();
+                return;
+            }
+            for (float v : tempVerts) {
+                if (!std::isfinite(v)) {
+                    std::cerr << "VTK Parser Warning: non-finite POINTS coordinate; dropping mesh." << std::endl;
+                    mesh.vertices.clear();
+                    return;
+                }
+            }
+            mesh.vertices = std::move(tempVerts);
+        }
+        else {
+            size_t expected = static_cast<size_t>(numPoints) * 3;
+            size_t n = mesh_utils::readAsciiValues(file, expected, mesh.vertices);
+            if (n != expected) {
+                std::cerr << "VTK Parser Warning: short read on ASCII POINTS; dropping mesh." << std::endl;
+                mesh.vertices.clear();
+                return;
+            }
+            for (float v : mesh.vertices) {
+                if (!std::isfinite(v)) {
+                    std::cerr << "VTK Parser Warning: non-finite POINTS coordinate; dropping mesh." << std::endl;
+                    mesh.vertices.clear();
+                    return;
+                }
+            }
+        }
+    }
+
+    void parseCellsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, numCells); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, cellSize);
+        if (!readBlock(file, cellSize, rawCellData, "CELLS", false)) return;
+    }
+
+    void parseCellTypesBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, numCells);
+        if (!readBlock(file, numCells, cellTypes, "CELL_TYPES", false)) { cellTypes.clear(); return; }
+    }
+
+    void parsePolygonsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        int numPolys = 0, sizeOfPolysBlock = 0;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, numPolys); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, sizeOfPolysBlock);
+        std::vector<int32_t> polyData;
+        if (!readBlock(file, sizeOfPolysBlock, polyData, "POLYGONS", false)) polyData.clear();
+        else {
+            auto cells = vtk_common::triangulatePolygons(mesh, polyData, numPolys);
+            globalCellToVertices.insert(globalCellToVertices.end(), cells.begin(), cells.end());
+            numCells += numPolys;
+        }
+    }
+
+    void parseVerticesBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        int numVerts = 0, sizeOfVertsBlock = 0;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, numVerts); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, sizeOfVertsBlock);
+        std::vector<int32_t> vertData;
+        if (!readBlock(file, sizeOfVertsBlock, vertData, "VERTICES", false)) vertData.clear();
+        auto cells = vtk_common::triangulatePolygons(mesh, vertData, numVerts);
+        globalCellToVertices.insert(globalCellToVertices.end(), cells.begin(), cells.end());
+        numCells += numVerts;
+    }
+
+
+    void parseLinesBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        int numLines = 0, sizeOfLinesBlock = 0;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, numLines); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, sizeOfLinesBlock);
+        std::vector<int32_t> lineData;
+        if (!readBlock(file, sizeOfLinesBlock, lineData, "LINES", false)) lineData.clear();
+        // LINES is its own topology source (see parsePolygonsBlock).
+        auto cells = vtk_common::triangulateLines(mesh, lineData, numLines);
+        globalCellToVertices.insert(globalCellToVertices.end(), cells.begin(), cells.end());
+        numCells += numLines;
+    }
+
+    void parseTriangleStripsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        int numStrips = 0, sizeOfStripsBlock = 0;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        auto [p0, e0] = std::from_chars(p, lineEnd, numStrips); p = p0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        std::from_chars(p, lineEnd, sizeOfStripsBlock);
+        std::vector<int32_t> stripData;
+        if (!readBlock(file, sizeOfStripsBlock, stripData, "TRIANGLE_STRIPS", false)) stripData.clear();
+        auto cells = vtk_common::triangulateTriangleStrips(mesh, stripData, numStrips);
+        globalCellToVertices.insert(globalCellToVertices.end(), cells.begin(), cells.end());
+        // ponytail: cells are now per-triangle (see triangulateTriangleStrips),
+        // so numCells tracks the real cell count, not the raw strip count.
+        numCells += static_cast<int>(cells.size());
+    }
+
+    void parseScalarsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        std::string scalarName, dataType; int numComponents = 1;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        // Read scalar name
+        const char* nStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        scalarName = std::string(nStart, p - nStart);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        // Read data type
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        dataType = std::string(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        // Read numComponents (optional, defaults to 1)
+        if (p < lineEnd) {
+            auto [np, ec] = std::from_chars(p, lineEnd, numComponents);
+            if (ec != std::errc()) numComponents = 1;
+        }
+        if (numComponents < 1) numComponents = 1;
+
+        std::string lutName = "default";
+        int lutCount = 0;
+        {
+            std::string lutLine;
+            std::getline(file, lutLine);
+            // Parse "LOOKUP_TABLE name n" (n optional — "default" has no trailing count)
+            const char* lp = lutLine.data();
+            const char* le = lp + lutLine.size();
+            lp = mesh_utils::skipToken(lp, le); // skip "LOOKUP_TABLE"
+            lp = mesh_utils::skipWhitespace(lp, le);
+            const char* nameStart = lp;
+            lp = mesh_utils::skipToken(lp, le);
+            lutName = std::string(nameStart, lp - nameStart);
+            lp = mesh_utils::skipWhitespace(lp, le);
+            if (lp < le) {
+                auto [nres, ec] = std::from_chars(lp, le, lutCount);
+                if (ec != std::errc()) lutCount = 0;
+            }
+            if (lutName == "default") lutCount = 0;
+        }
+        if (lutCount > 0) consumeLookupTable(file, dataType, lutCount);
+
+        int activeElementCount = readingFieldData ? fieldDataCount : (readingPointData ? numPoints : numCells);
+        if (activeElementCount == 0 && attributeTargetCount > 0) {
+            activeElementCount = attributeTargetCount;
+        }
+
+        if (!readingFieldData && readingPointData && numComponents == 1 && mesh.scalarName.empty()) {
+            mesh.scalarName = scalarName;
+        }
+
+        if (numComponents != 1) {
+            std::cerr << "VTK Parser Warning: SCALARS '" << scalarName
+                      << "' has " << numComponents << " components; only 1-component "
+                      << "scalars are colorable, storing as field data." << std::endl;
+            const size_t total = static_cast<size_t>(activeElementCount) * static_cast<size_t>(numComponents);
+            std::vector<float> multiCompData(total);
+            bool readOk = false;
+            if (isBinary) {
+                if (dataType == "DOUBLE") {
+                    std::vector<double> temp(total);
+                    if (readBinaryArray(file, temp.size(), temp)) {
+                        for (size_t i = 0; i < temp.size(); ++i) multiCompData[i] = static_cast<float>(temp[i]);
+                        readOk = true;
+                    }
+                }
+                else if (dataType == "FLOAT") {
+                    if (readBinaryArray(file, multiCompData.size(), multiCompData)) readOk = true;
+                }
+                else if (dataType == "INT" || dataType == "UNSIGNED_INT" || dataType == "LONG") {
+                    std::vector<int32_t> temp(total);
+                    if (readBinaryArray(file, temp.size(), temp)) {
+                        for (size_t i = 0; i < temp.size(); ++i) multiCompData[i] = static_cast<float>(temp[i]);
+                        readOk = true;
+                    }
+                }
+                else if (dataType == "LONG_LONG" || dataType == "UNSIGNED_LONG_LONG") {
+                    std::vector<int64_t> temp(total);
+                    if (readBinaryArray(file, temp.size(), temp)) {
+                        for (size_t i = 0; i < temp.size(); ++i) multiCompData[i] = static_cast<float>(temp[i]);
+                        readOk = true;
+                    }
+                }
+                else if (dataType == "SHORT" || dataType == "UNSIGNED_SHORT") {
+                    std::vector<int16_t> temp(total);
+                    if (readBinaryArray(file, temp.size(), temp)) {
+                        for (size_t i = 0; i < temp.size(); ++i) multiCompData[i] = static_cast<float>(temp[i]);
+                        readOk = true;
+                    }
+                }
+                else if (dataType == "UNSIGNED_CHAR") {
+                    std::vector<uint8_t> temp(total);
+                    if (readBinaryArray(file, temp.size(), temp)) {
+                        for (size_t i = 0; i < temp.size(); ++i) multiCompData[i] = static_cast<float>(temp[i]);
+                        readOk = true;
+                    }
+                }
+                else {
+                    std::cerr << "VTK Parser Warning: unsupported SCALARS type '" << dataType
+                              << "' for binary data; skipping field." << std::endl;
+                }
+                if (!readOk) {
+                    std::cerr << "VTK Parser Warning: short read on binary multi-component SCALARS '" << scalarName
+                              << "'; skipping field to avoid stream desync." << std::endl;
+                    multiCompData.clear();
+                }
+            }
+            else {
+                mesh_utils::readAsciiValues(file, total, multiCompData);
+                if (multiCompData.size() != total) {
+                    std::cerr << "VTK Parser Warning: short read consuming multi-component ASCII SCALARS '" << scalarName << "'." << std::endl;
+                    multiCompData.clear();
+                }
+            }
+
+            if (!multiCompData.empty()) {
+                mesh_utils::ensureAttributes(mesh);
+                if (readingFieldData) {
+                    mesh.attributes->fieldData[scalarName] = std::move(multiCompData);
+                    if (numComponents > 1) mesh.attributes->pointFieldComponents[scalarName] = numComponents;
+                }
+                else if (readingPointData) {
+                    mesh.attributes->pointFieldData[scalarName] = std::move(multiCompData);
+                    mesh.attributes->pointFieldComponents[scalarName] = numComponents;
+                }
+                else {
+                    mesh.attributes->cellFieldData[scalarName] = std::move(multiCompData);
+                    mesh.attributes->cellFieldComponents[scalarName] = numComponents;
+                }
+            }
+            return;
+        }
+
+        std::vector<float> readScalars(activeElementCount);
+
+      
+        bool binaryReadOk = false;
+        bool badField = false;
+
+        if (isBinary) {
+            if (dataType == "DOUBLE") {
+                std::vector<double> tempDouble(readScalars.size());
+                if (readBinaryArray(file, tempDouble.size(), tempDouble)) {
+                    for (size_t i = 0; i < tempDouble.size(); ++i) readScalars[i] = static_cast<float>(tempDouble[i]);
+                    binaryReadOk = true;
+                }
+            }
+            else if (dataType == "FLOAT") {
+                if (readBinaryArray(file, readScalars.size(), readScalars)) binaryReadOk = true;
+            }
+            else if (dataType == "INT" || dataType == "UNSIGNED_INT" || dataType == "LONG") {
+                std::vector<int32_t> tempInts(readScalars.size());
+                if (readBinaryArray(file, tempInts.size(), tempInts)) {
+                    for (size_t i = 0; i < tempInts.size(); ++i) readScalars[i] = static_cast<float>(tempInts[i]);
+                    binaryReadOk = true;
+                }
+            }
+            else if (dataType == "LONG_LONG" || dataType == "UNSIGNED_LONG_LONG") {
+                std::vector<int64_t> tempLongs(readScalars.size());
+                if (readBinaryArray(file, tempLongs.size(), tempLongs)) {
+                    for (size_t i = 0; i < tempLongs.size(); ++i) readScalars[i] = static_cast<float>(tempLongs[i]);
+                    binaryReadOk = true;
+                }
+            }
+            else if (dataType == "SHORT" || dataType == "UNSIGNED_SHORT") {
+                std::vector<int16_t> tempShorts(readScalars.size());
+                if (readBinaryArray(file, tempShorts.size(), tempShorts)) {
+                    for (size_t i = 0; i < tempShorts.size(); ++i) readScalars[i] = static_cast<float>(tempShorts[i]);
+                    binaryReadOk = true;
+                }
+            }
+            else if (dataType == "UNSIGNED_CHAR") {
+                std::vector<uint8_t> tempBytes(readScalars.size());
+                if (readBinaryArray(file, tempBytes.size(), tempBytes)) {
+                    for (size_t i = 0; i < tempBytes.size(); ++i) readScalars[i] = static_cast<float>(tempBytes[i]);
+                    binaryReadOk = true;
+                }
+            }
+            else {
+                std::cerr << "VTK Parser Warning: unsupported SCALARS type '" << dataType
+                          << "' for binary data; skipping field." << std::endl;
+            }
+
+            if (!binaryReadOk) {
+                std::cerr << "VTK Parser Warning: short read on binary SCALARS '" << scalarName
+                          << "'; skipping field to avoid stream desync." << std::endl;
+                mesh_utils::ensureAttributes(mesh);
+                if (readingFieldData) mesh.attributes->fieldData[scalarName];
+                else if (readingPointData) mesh.attributes->pointScalars[scalarName];
+                else { mesh.attributes->cellScalars[scalarName]; cellScalarsStorage[scalarName]; }
+                return;
+            }
+        }
+        else {
+            std::vector<double> tmpVals;
+            size_t nRead = mesh_utils::readAsciiValues(file, readScalars.size(), tmpVals);
+            if (nRead != readScalars.size()) {
+                std::cerr << "VTK Parser Warning: short read on ASCII SCALARS '" << scalarName
+                          << "'; dropping field." << std::endl;
+                readScalars.clear();
+                badField = true;
+            } else {
+                for (size_t i = 0; i < tmpVals.size(); ++i) {
+                    double tmp = tmpVals[i];
+                    if (!std::isfinite(tmp)) {
+                        std::cerr << "VTK Parser Warning: non-finite ASCII SCALARS '" << scalarName
+                                  << "'; dropping field." << std::endl;
+                        readScalars.clear();
+                        badField = true;
+                        break;
+                    }
+                    if (tmp >  std::numeric_limits<float>::max())      readScalars[i] =  std::numeric_limits<float>::max();
+                    else if (tmp < -std::numeric_limits<float>::max()) readScalars[i] = -std::numeric_limits<float>::max();
+                    else                                               readScalars[i] = static_cast<float>(tmp);
+                }
+            }
+        }
+
+        if (!mesh.attributes.has_value()) {
+            mesh.attributes = DatasetAttributes();
+        }
+
+        if (badField) {
+            if (readingFieldData) mesh.attributes->fieldData[scalarName];
+            else if (readingPointData) mesh.attributes->pointScalars[scalarName];
+            else { mesh.attributes->cellScalars[scalarName]; cellScalarsStorage[scalarName]; }
+            return;
+        }
+
+        if (readingFieldData) {
+            mesh.attributes->fieldData[scalarName] = std::move(readScalars);
+        }
+        else if (readingPointData) {
+            mesh.attributes->pointScalars[scalarName] = std::move(readScalars);
+        }
+        else {
+            mesh.attributes->cellScalars[scalarName] = readScalars;
+            cellScalarsStorage[scalarName] = std::move(readScalars);
+        }
+    }
+
+    bool consumeBinaryScalars(std::ifstream& file, const std::string& dataType, size_t count) {
+        if (count == 0) return true;
+        if (dataType == "DOUBLE") {
+            std::vector<double> tmp; return readBinaryArray(file, count, tmp);
+        } else if (dataType == "FLOAT") {
+            std::vector<float> tmp; return readBinaryArray(file, count, tmp);
+        } else if (dataType == "INT" || dataType == "UNSIGNED_INT" || dataType == "LONG") {
+            std::vector<int32_t> tmp; return readBinaryArray(file, count, tmp);
+        } else if (dataType == "LONG_LONG" || dataType == "UNSIGNED_LONG_LONG") {
+            std::vector<int64_t> tmp; return readBinaryArray(file, count, tmp);
+        } else if (dataType == "SHORT" || dataType == "UNSIGNED_SHORT") {
+            std::vector<int16_t> tmp; return readBinaryArray(file, count, tmp);
+        } else if (dataType == "UNSIGNED_CHAR") {
+            std::vector<uint8_t> tmp; return readBinaryArray(file, count, tmp);
+        }
+        // Unknown type: best-effort skip is impossible without a known size;
+        // report failure so the caller can stop parsing this file.
+        return false;
+    }
+
+    bool readBinaryFloatArray(std::ifstream& file, const std::string& dataType, size_t count, std::vector<float>& out) {
+        out.clear();
+        if (count == 0) return true;
+        if (dataType == "DOUBLE") {
+            std::vector<double> tmp(count);
+            if (!readBinaryArray(file, tmp.size(), tmp)) return false;
+            out.resize(tmp.size());
+            for (size_t i = 0; i < tmp.size(); ++i) out[i] = static_cast<float>(tmp[i]);
+            return true;
+        } else if (dataType == "FLOAT") {
+            out.resize(count);
+            return readBinaryArray(file, out.size(), out);
+        } else if (dataType == "INT" || dataType == "UNSIGNED_INT" || dataType == "LONG" ||
+                   dataType == "SIGNED_CHAR" || dataType == "UNSIGNED_CHAR" ||
+                   dataType == "SHORT" || dataType == "UNSIGNED_SHORT" ||
+                   dataType == "LONG_LONG" || dataType == "UNSIGNED_LONG_LONG") {
+            if (dataType == "INT" || dataType == "UNSIGNED_INT" || dataType == "LONG") {
+                std::vector<int32_t> tmp(count);
+                if (!readBinaryArray(file, tmp.size(), tmp)) return false;
+                out.resize(tmp.size());
+                for (size_t i = 0; i < tmp.size(); ++i) out[i] = static_cast<float>(tmp[i]);
+                return true;
+            } else if (dataType == "LONG_LONG" || dataType == "UNSIGNED_LONG_LONG") {
+                std::vector<int64_t> tmp(count);
+                if (!readBinaryArray(file, tmp.size(), tmp)) return false;
+                out.resize(tmp.size());
+                for (size_t i = 0; i < tmp.size(); ++i) out[i] = static_cast<float>(tmp[i]);
+                return true;
+            } else if (dataType == "SHORT" || dataType == "UNSIGNED_SHORT") {
+                std::vector<int16_t> tmp(count);
+                if (!readBinaryArray(file, tmp.size(), tmp)) return false;
+                out.resize(tmp.size());
+                for (size_t i = 0; i < tmp.size(); ++i) out[i] = static_cast<float>(tmp[i]);
+                return true;
+            } else {
+                std::vector<uint8_t> tmp(count);
+                if (!readBinaryArray(file, tmp.size(), tmp)) return false;
+                out.resize(tmp.size());
+                for (size_t i = 0; i < tmp.size(); ++i) out[i] = static_cast<float>(tmp[i]);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void consumeLookupTable(std::ifstream& file, const std::string& dataType, size_t count) {
+        if (count == 0) {
+            std::string dummy; std::getline(file, dummy);
+            return;
+        }
+        std::vector<float> colors;
+        if (isBinary) {
+            readBinaryFloatArray(file, dataType, count * 4, colors);
+        } else {
+            mesh_utils::readAsciiValues(file, count * 4, colors);
+            for (float v : colors) {
+                if (!std::isfinite(v)) { colors.clear(); break; }
+            }
+        }
+    }
+
+    void parseTensorsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        std::string tensorName, dataType;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* nStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        tensorName = std::string(nStart, p - nStart);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        dataType = std::string(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+
+        int activeElementCount = readingFieldData ? fieldDataCount : (readingPointData ? numPoints : numCells);
+        if (activeElementCount == 0 && attributeTargetCount > 0) {
+            activeElementCount = attributeTargetCount;
+        }
+
+        std::vector<float> readTens(static_cast<size_t>(activeElementCount) * 9);
+
+        if (isBinary) {
+            if (!readBinaryFloatArray(file, dataType, readTens.size(), readTens)) {
+                std::cerr << "VTK Parser Warning: short read on binary TENSORS '" << tensorName
+                          << "'; skipping field to avoid stream desync." << std::endl;
+                return;
+            }
+        } else {
+            size_t nRead = mesh_utils::readAsciiValues(file, readTens.size(), readTens);
+            if (nRead != readTens.size()) {
+                std::cerr << "VTK Parser Warning: short read on ASCII TENSORS '" << tensorName << "'." << std::endl;
+                readTens.clear();
+            }
+        }
+
+        if (readTens.empty()) return;
+        mesh_utils::ensureAttributes(mesh);
+        if (readingFieldData) {
+            mesh.attributes->fieldData[tensorName] = std::move(readTens);
+            mesh.attributes->pointTensorComponents[tensorName] = 9;
+        } else if (readingPointData) {
+            mesh.attributes->pointTensors[tensorName] = std::move(readTens);
+            mesh.attributes->pointTensorComponents[tensorName] = 9;
+        } else {
+            mesh.attributes->cellTensors[tensorName] = std::move(readTens);
+            mesh.attributes->cellTensorComponents[tensorName] = 9;
+        }
+    }
+
+    void parseTexCoordBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        std::string tcName, dataType; int numCoords = 2;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* nStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        tcName = std::string(nStart, p - nStart);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        dataType = std::string(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        if (p < lineEnd) {
+            auto [np, ec] = std::from_chars(p, lineEnd, numCoords);
+            if (ec != std::errc()) numCoords = 2;
+        }
+        if (numCoords < 2) numCoords = 2;
+        if (numCoords > 3) numCoords = 3;
+
+        int activeElementCount = readingFieldData ? fieldDataCount : (readingPointData ? numPoints : numCells);
+        if (activeElementCount == 0 && attributeTargetCount > 0) {
+            activeElementCount = attributeTargetCount;
+        }
+
+        std::vector<float> readTC(static_cast<size_t>(activeElementCount) * numCoords);
+
+        if (isBinary) {
+            if (!readBinaryFloatArray(file, dataType, readTC.size(), readTC)) {
+                std::cerr << "VTK Parser Warning: short read on binary TEXTURE_COORDINATES '" << tcName
+                          << "'; skipping field to avoid stream desync." << std::endl;
+                return;
+            }
+        } else {
+            size_t nRead = mesh_utils::readAsciiValues(file, readTC.size(), readTC);
+            if (nRead != readTC.size()) {
+                std::cerr << "VTK Parser Warning: short read on ASCII TEXTURE_COORDINATES '" << tcName << "'." << std::endl;
+                readTC.clear();
+            }
+        }
+
+        if (readTC.empty()) return;
+        mesh_utils::ensureAttributes(mesh);
+        if (readingFieldData) {
+            mesh.attributes->fieldData[tcName] = std::move(readTC);
+            mesh.attributes->pointTexCoordComponents[tcName] = numCoords;
+        } else if (readingPointData) {
+            mesh.attributes->pointTexCoords[tcName] = std::move(readTC);
+            mesh.attributes->pointTexCoordComponents[tcName] = numCoords;
+        } else {
+            mesh.attributes->cellTexCoords[tcName] = std::move(readTC);
+            mesh.attributes->cellTexCoordComponents[tcName] = numCoords;
+        }
+    }
+
+    void parseFieldBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        std::string fieldName, dataType; int ntuples = 0, ncomponents = 1;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* nStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        fieldName = std::string(nStart, p - nStart);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        dataType = std::string(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        if (p < lineEnd) {
+            auto [n1, e1] = std::from_chars(p, lineEnd, ntuples); p = n1;
+            if (e1 != std::errc()) ntuples = 0;
+        } else ntuples = 0;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        if (p < lineEnd) {
+            auto [n2, e2] = std::from_chars(p, lineEnd, ncomponents);
+            if (e2 != std::errc()) ncomponents = 1;
+        }
+        if (ncomponents < 1) ncomponents = 1;
+
+        mesh_utils::ensureAttributes(mesh);
+
+        const size_t total = static_cast<size_t>(ntuples) * static_cast<size_t>(ncomponents);
+        std::vector<float> fieldDataFlat;
+
+        if (isBinary) {
+            if (!readBinaryFloatArray(file, dataType, total, fieldDataFlat)) {
+                std::cerr << "VTK Parser Warning: short read on binary FIELD '" << fieldName
+                          << "'; skipping field to avoid stream desync." << std::endl;
+                return;
+            }
+        } else {
+            size_t nRead = mesh_utils::readAsciiValues(file, total, fieldDataFlat);
+            if (nRead != total) {
+                std::cerr << "VTK Parser Warning: short read on ASCII FIELD '" << fieldName << "'." << std::endl;
+                fieldDataFlat.clear();
+            }
+        }
+
+        if (!fieldDataFlat.empty()) {
+            mesh.attributes->fieldData[fieldName] = std::move(fieldDataFlat);
+            if (ncomponents > 1) {
+                mesh.attributes->pointFieldComponents[fieldName] = ncomponents;
+            }
+        }
+    }
+    void parseNormalsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        std::string normName, dataType;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* nStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        normName = std::string(nStart, p - nStart);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        dataType = std::string(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+
+        int activeElementCount = readingFieldData ? fieldDataCount : (readingPointData ? numPoints : numCells);
+        if (activeElementCount == 0 && attributeTargetCount > 0) {
+            activeElementCount = attributeTargetCount;
+        }
+
+        std::vector<float> readNorms(static_cast<size_t>(activeElementCount) * 3);
+
+        if (isBinary) {
+            std::vector<float> tmpNorms;
+            if (!readBinaryFloatArray(file, dataType, readNorms.size(), tmpNorms) || tmpNorms.size() != readNorms.size()) {
+                std::cerr << "VTK Parser Warning: short read or unsupported type on binary NORMALS '" << normName
+                          << "' (" << dataType << "); skipping field to avoid stream desync." << std::endl;
+                return;
+            }
+            readNorms = std::move(tmpNorms);
+        } else {
+            size_t nRead = mesh_utils::readAsciiValues(file, readNorms.size(), readNorms);
+            if (nRead != readNorms.size()) {
+                std::cerr << "VTK Parser Warning: non-finite ASCII NORMALS '" << normName
+                          << "'; dropping field." << std::endl;
+                readNorms.clear();
+            }
+        }
+
+        if (readNorms.empty()) return;
+        if (readingFieldData) {
+            mesh_utils::ensureAttributes(mesh);
+            mesh.attributes->fieldData[normName] = std::move(readNorms);
+        } else {
+            mesh.normals = std::move(readNorms);
+        }
+    }
+
+    void parseVectorsBlock(const char* lineRest, const char* lineEnd, std::ifstream& file) {
+        std::string vecName, dataType;
+        const char* p = lineRest;
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* nStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        vecName = std::string(nStart, p - nStart);
+        p = mesh_utils::skipWhitespace(p, lineEnd);
+        const char* tStart = p;
+        p = mesh_utils::skipToken(p, lineEnd);
+        dataType = std::string(tStart, p - tStart);
+        mesh_utils::toUpperInPlace(dataType);
+
+        if (mesh.vectorName.empty()) mesh.vectorName = vecName;
+
+        int activeElementCount = readingFieldData ? fieldDataCount : (readingPointData ? numPoints : numCells);
+        if (activeElementCount == 0 && attributeTargetCount > 0) {
+            activeElementCount = attributeTargetCount;
+        }
+
+        std::vector<float> readVecs(static_cast<size_t>(activeElementCount) * 3);
+
+        if (isBinary) {
+            std::vector<float> tmpVecs;
+            if (!readBinaryFloatArray(file, dataType, readVecs.size(), tmpVecs) || tmpVecs.size() != readVecs.size()) {
+                std::cerr << "VTK Parser Warning: short read or unsupported type on binary VECTORS '" << vecName
+                          << "' (" << dataType << "); skipping field to avoid stream desync." << std::endl;
+                return;
+            }
+            readVecs = std::move(tmpVecs);
+            for (float v : readVecs) {
+                if (!std::isfinite(v)) {
+                    std::cerr << "VTK Parser Warning: non-finite binary VECTORS '" << vecName
+                              << "'; dropping field." << std::endl;
+                    readVecs.clear();
+                    break;
+                }
+            }
+        } else {
+            size_t expected = readVecs.size();
+            size_t nRead = mesh_utils::readAsciiValues(file, expected, readVecs);
+            if (nRead != expected) {
+                std::cerr << "VTK Parser Warning: short read on ASCII VECTORS '" << vecName
+                          << "'; dropping field." << std::endl;
+                readVecs.clear();
+            } else {
+                for (float v : readVecs) {
+                    if (!std::isfinite(v)) {
+                        std::cerr << "VTK Parser Warning: non-finite ASCII VECTORS '" << vecName
+                                  << "'; dropping field." << std::endl;
+                        readVecs.clear();
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (readVecs.empty()) {
+            mesh_utils::ensureAttributes(mesh);
+            if (readingFieldData) mesh.attributes->fieldData[vecName];
+            else if (readingPointData) mesh.attributes->pointVectors[vecName];
+            else cellVectorsStorage[vecName];
+            return;
+        }
+        if (readingFieldData) {
+            mesh_utils::ensureAttributes(mesh);
+            mesh.attributes->fieldData[vecName] = std::move(readVecs);
+        }
+        else if (readingPointData) {
+            mesh_utils::ensureAttributes(mesh);
+            mesh.attributes->pointVectors[vecName] = std::move(readVecs);
+        } else {
+            mesh_utils::ensureAttributes(mesh);
+            cellVectorsStorage[vecName] = std::move(readVecs);
+        }
+    }
+
+    void clearTrailingLine(std::ifstream& file) {
+        std::string dummy; std::getline(file, dummy);
+    }
+
+    // ── Grid Topologies Generators ──────────────────────────────────────────
+
+    void buildTopology() {
+        if (datasetType == "STRUCTURED_POINTS") {
+            generateStructuredPointsGeometry();
+            vtk_common::generateStructuredGridSurface(mesh, dimX, dimY, dimZ);
+            globalCellToVertices = vtk_common::generateStructuredGridCells(dimX, dimY, dimZ);
+            numCells = static_cast<int>(globalCellToVertices.size());
+            mesh.renderAsPoints = true;
+        }
+        else if (datasetType == "RECTILINEAR_GRID" && !rectX.empty() && !rectY.empty() && !rectZ.empty()) {
+            generateRectilinearGridGeometry();
+            vtk_common::generateStructuredGridSurface(mesh, dimX, dimY, dimZ);
+            globalCellToVertices = vtk_common::generateStructuredGridCells(dimX, dimY, dimZ);
+            numCells = static_cast<int>(globalCellToVertices.size());
+        }
+        else if (datasetType == "UNSTRUCTURED_GRID" && !rawCellData.empty()) {
+            globalCellToVertices = vtk_common::triangulateUnstructuredCells(mesh, rawCellData, cellTypes, numCells);
+
+            // Retain raw cell topology for derived volume/slice/isosurface paths.
+            mesh.cellConnectivity.clear();
+            mesh.cellOffsets.clear();
+            mesh.cellTypes.clear();
+            mesh.unstructuredVolumeCellCount = 0;
+            int idx = 0;
+            for (int c = 0; c < numCells; ++c) {
+                if (idx >= static_cast<int>(rawCellData.size())) break;
+                int n = static_cast<int>(rawCellData[idx++]);
+                if (n < 0 || idx + n > static_cast<int>(rawCellData.size())) break;
+                for (int i = 0; i < n; ++i) {
+                    mesh.cellConnectivity.push_back(static_cast<std::uint32_t>(rawCellData[idx + i]));
+                }
+                idx += n;
+                mesh.cellOffsets.push_back(static_cast<std::uint32_t>(mesh.cellConnectivity.size()));
+                std::uint8_t type = 0;
+                if (c < static_cast<int>(cellTypes.size())) type = static_cast<std::uint8_t>(cellTypes[c]);
+                if (type == 0) {
+                    if (n == 4) type = cell_topology::kTetra;
+                    else if (n == 5) type = cell_topology::kPyramid;
+                    else if (n == 6) type = cell_topology::kWedge;
+                    else if (n == 8) type = cell_topology::kHexahedron;
+                }
+                mesh.cellTypes.push_back(type);
+                if (cell_topology::isVolumeCell(type)) ++mesh.unstructuredVolumeCellCount;
+            }
+        }
+        else if (datasetType == "STRUCTURED_GRID") {
+            if (!mesh.vertices.empty()) {
+                vtk_common::generateStructuredGridSurface(mesh, dimX, dimY, dimZ);
+                globalCellToVertices = vtk_common::generateStructuredGridCells(dimX, dimY, dimZ);
+                numCells = static_cast<int>(globalCellToVertices.size());
+            }
+        }
+        else if (datasetType == "POLYDATA") {
+            if (mesh.indices.empty() && !mesh.vertices.empty()) {
+                std::cerr << "VTK Parser Warning: POLYDATA has points but no VERTICES/LINES/POLYGONS/TRIANGLE_STRIPS; rendering points only." << std::endl;
+                mesh.renderAsPoints = true; // ponytail: mark as point cloud
+            }
+        }
+
+        // Extract cell-boundary edges for cell-edge wireframe mode. Must run
+        // before computeNormals() (which only appends vertices, so the
+        // pre-split vertex indices remain valid in the final mesh).
+        if (!globalCellToVertices.empty()) {
+            mesh.cellEdgeIndices = mesh_utils::extractCellEdges(globalCellToVertices, cellTypes);
+        } else if (!mesh.indices.empty() && mesh.indices.size() % 3 == 0) {
+            mesh.cellEdgeIndices = mesh_utils::extractTriEdges(mesh.indices);
+        }
+    }
+
+    void generateStructuredPointsGeometry() {
+        mesh.vertices.resize(static_cast<size_t>(numPoints) * 3);
+        int vIdx = 0;
+        for (int z = 0; z < dimZ; ++z) {
+            for (int y = 0; y < dimY; ++y) {
+                for (int x = 0; x < dimX; ++x) {
+                    mesh.vertices[vIdx++] = origin[0] + x * spacing[0];
+                    mesh.vertices[vIdx++] = origin[1] + y * spacing[1];
+                    mesh.vertices[vIdx++] = origin[2] + z * spacing[2];
+                }
+            }
+        }
+    }
+
+    void generateRectilinearGridGeometry() {
+        mesh.vertices.resize(static_cast<size_t>(numPoints) * 3);
+        int vIdx = 0;
+        for (int z = 0; z < dimZ; ++z) {
+            for (int y = 0; y < dimY; ++y) {
+                for (int x = 0; x < dimX; ++x) {
+                    mesh.vertices[vIdx++] = rectX[x];
+                    mesh.vertices[vIdx++] = rectY[y];
+                    mesh.vertices[vIdx++] = rectZ[z];
+                }
+            }
+        }
+    }
+
+    // ── Post Processing & Metrics Finalization ──────────────────────────────
+
+    void finalizeMeshData() {
+        vtk_common::FinalizeContext ctx{
+            globalCellToVertices, cellScalarsStorage, cellVectorsStorage,
+            "VTK Parser", datasetType};
+        vtk_common::finalizeVTKMesh(mesh, ctx);
+    }
+
+    // extrapolateCellDataToPointsMerged is now in mesh_utils (shared implementation).
+
+};
+
+RenderMesh parseVTK(const std::string& filePath) {
+    VTKParserContext parser(filePath);
+    return parser.parse();
+}

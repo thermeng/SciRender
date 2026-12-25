@@ -3,7 +3,7 @@
 // arbitrary meshes. Structured path uses weighted finite differences;
 // unstructured path uses moving least-squares on 1-ring + spatial neighbors.
 
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include <glm/glm.hpp>
 #include <vector>
 

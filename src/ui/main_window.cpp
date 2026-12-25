@@ -5,6 +5,7 @@
 #include "ui/widgets/plot_window.h"
 #include "ui/panel_helpers.h"
 #include "ui/uikit.h"
+#include "io/stl_writer.h"
 #include <cmath>
 #include <QApplication>
 #include <QClipboard>
@@ -19,6 +20,7 @@
 #include <QStatusBar>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
+#include <QProgressBar>
 #include <QScrollArea>
 #include <QLabel>
 #include <QToolButton>
@@ -41,6 +43,7 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QShortcut>
+#include <iostream>
 #include <QActionGroup>
 #include <QAction>
 #include <QStyle>
@@ -254,8 +257,9 @@ void MainWindow::setupMenus() {
     m_clearAction = fileMenu->addAction("&Clear", this, &MainWindow::clearMeshes);
     if (m_clearAction) m_clearAction->setEnabled(m_settings->getHasMeshLoaded());
     fileMenu->addSeparator();
-    fileMenu->addAction("Load CFD &Mesh...", this, [this]() { ensureCfdPage()->onLoadMesh(); });
     fileMenu->addAction("&Export Solution...", this, [this]() { ensureCfdPage()->onExport(); });
+    m_exportStlAction = fileMenu->addAction("&Export Remeshed Surface Mesh...", this, &MainWindow::exportStl);
+    m_exportCgnsAction = fileMenu->addAction("&Export Generated CFD Mesh...", this, &MainWindow::exportCgns);
     fileMenu->addAction("&Save Case...", this, [this]() { ensureCfdPage()->onSaveCase(); });
     fileMenu->addAction("&Load Case...", this, [this]() { ensureCfdPage()->onLoadCase(); });
     fileMenu->addSeparator();
@@ -458,7 +462,10 @@ static const PageSpec kSeedPageSpecs[] = {
     { "plots",           "Plots",           NavCapability::PlotData,
       QT_TRANSLATE_NOOP("MainWindow", "Histograms need a mesh with scalar data. "
                                       "Load a mesh with scalars, for example a .vtu.") },
-    { "cfd",             "CFD",             NavCapability::Always,        nullptr },
+    { "cfd",             "CFD",             NavCapability::CfdMesh,
+      QT_TRANSLATE_NOOP("MainWindow", "CFD needs a runnable mesh. Load a CFD mesh (.msh/.cgns) or a case via File > Open Mesh / Load Case.") },
+    { "meshing",        "Meshing",        NavCapability::StlSurface,
+      QT_TRANSLATE_NOOP("MainWindow", "Meshing needs an STL surface. Load an STL via File > Open Mesh.") },
     { "reports",         "Reports",         NavCapability::Always,        nullptr },
 };
 
@@ -584,6 +591,12 @@ void MainWindow::setupSidebar() {
         return plotsPage;
     });
     registerPageById("cfd", [this]() -> sidebar::SidebarPage* { return ensureCfdPage(); });
+    registerPageById("meshing", [this]() -> sidebar::SidebarPage* {
+        // The page is a view over the CFD controller (shared mesh/session), not
+        // an owner: build the CFD page first so the controller lifetime is
+        // guaranteed by the cached section page.
+        return new sidebar::MeshingPage(m_settings, ensureCfdPage()->controller());
+    });
     registerPageById("reports", [this]() -> sidebar::SidebarPage* {
         // Reports read the CFD controller's mesh and solution state and feed
         // the shared Monitor Plot (no private chart in the page).
@@ -829,7 +842,10 @@ void MainWindow::wireCfdMonitor() {
 }
 
 sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
-    if (m_cfdPage) return m_cfdPage;
+    if (m_cfdPage) {
+        ensureControllerWiring(m_cfdPage->controller());
+        return m_cfdPage;
+    }
     ensureSectionPage(findSectionById("cfd"));
     if (!m_cfdPage) {
         // Fallback if the cfd factory was not registered (should not happen).
@@ -852,9 +868,63 @@ sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
                 this, [this]() { updateUpdatePolicyLabel(); });
         updateUpdatePolicyLabel();
     }
+    ensureControllerWiring(m_cfdPage->controller());
     return m_cfdPage;
 }
 
+
+// Controller wiring: export actions and the CFD page's data-gated nav badge.
+// Wired the first time the CFD page (and therefore the shared controller)
+// exists; until then there is no mesh to export or run.
+void MainWindow::ensureControllerWiring(CfdController* ctrl) {
+    if (m_exportActionsConnected || !m_exportStlAction || !ctrl) return;
+    connect(ctrl, &CfdController::meshLoaded, this, &MainWindow::syncExportActions);
+    connect(ctrl, &CfdController::meshGenerationStarted, this, &MainWindow::syncExportActions);
+    connect(ctrl, &CfdController::meshGenerationFinished, this, &MainWindow::syncExportActions);
+    connect(ctrl, &CfdController::progress, this, &MainWindow::syncExportActions);
+    connect(ctrl, &CfdController::finished, this, &MainWindow::syncExportActions);
+    connect(ctrl, &CfdController::failed, this, &MainWindow::syncExportActions);
+    // Keep the CFD page's availability badge in sync with controller loads,
+    // case loads and generation results.
+    connect(ctrl, &CfdController::meshLoaded, this, &MainWindow::refreshSidebarCapabilityBadges);
+    connect(ctrl, &CfdController::caseLoaded, this, &MainWindow::refreshSidebarCapabilityBadges);
+    connect(ctrl, &CfdController::meshLoaded, this, [this]() { refreshViewOptions(); syncViewToViewer(); });
+    connect(ctrl, &CfdController::meshGenerationFinished, this, [this]() { refreshViewOptions(); syncViewToViewer(); });
+    connect(ctrl, &CfdController::stlSourceChanged, this, [this]() { refreshViewOptions(); syncViewToViewer(); });
+    connect(ctrl, &CfdController::meshGenerationStarted, this, [this]() {
+        showMeshProgress(0, tr("Preparing mesh..."));
+    });
+    connect(ctrl, &CfdController::meshGenerationProgress, this,
+            [this](int percent, const QString& stage) {
+                showMeshProgress(percent, mesherStageLabel(stage));
+            });
+    connect(ctrl, &CfdController::meshGenerationFinished, this, [this, ctrl](bool ok) {
+        if (ok) {
+            const auto& res = ctrl->meshResult();
+            QString msg = tr("Done");
+            if (res.mesh3)
+                msg = tr("Done — %1 cells").arg(static_cast<qlonglong>(res.mesh3->nCells()));
+            else if (res.renderMesh)
+                msg = tr("Done — %1 triangles")
+                          .arg(static_cast<qlonglong>(res.renderMesh->indices.size() / 3));
+            finishMeshProgress(true, msg);
+        } else {
+            const QString err = ctrl->lastError();
+            finishMeshProgress(false, err.isEmpty() ? tr("Failed") : tr("Failed: %1").arg(err));
+        }
+    });
+    m_exportActionsConnected = true;
+    syncExportActions();
+}
+
+void MainWindow::syncExportActions() {
+    auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+    const bool idle = ctrl && !ctrl->isGenerating() && !ctrl->isRunning();
+    if (m_exportStlAction)
+        m_exportStlAction->setEnabled(idle && ctrl && !ctrl->previewSurface().tris.empty());
+    if (m_exportCgnsAction)
+        m_exportCgnsAction->setEnabled(idle && ctrl && ctrl->meshResult().mesh3 != nullptr);
+}
 
 
 // Is this section's backing data present? Empty reason means supported.
@@ -891,6 +961,16 @@ QString MainWindow::sectionUnavailableReason(int section) const {
         case NavCapability::SequenceData:
             available = m_settings->anim()->hasSequence();
             break;
+        case NavCapability::StlSurface: {
+            const auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+            available = ctrl && !ctrl->stlSourcePath().isEmpty();
+            break;
+        }
+        case NavCapability::CfdMesh: {
+            const auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+            available = ctrl && ctrl->hasSession();
+            break;
+        }
     }
 
     if (available || !s.unavailableReason) return {};
@@ -993,7 +1073,13 @@ void MainWindow::setSidebarSection(int section) {
             m_sidebarDock->resize(restoreWidth, m_sidebarDock->height());
             resizeDocks(QList<QDockWidget*>{m_sidebarDock}, QList<int>{restoreWidth}, Qt::Horizontal);
         }
-        // expanded -> expanded page changes leave width untouched.
+        // Expanded -> expanded page changes keep the user's width as-is;
+        // only enforce the expanded minimum.
+        if (m_sidebarExpanded && m_sidebarDock->width() < expandedMinimumWidth) {
+            m_sidebarDock->resize(expandedMinimumWidth, m_sidebarDock->height());
+            resizeDocks(QList<QDockWidget*>{m_sidebarDock}, QList<int>{expandedMinimumWidth},
+                        Qt::Horizontal);
+        }
     }
     m_settings->setSidebarWidth(m_sidebarExpanded ? m_sidebarDock->width() : m_navWidth);
     updatePlaneManipulatorTarget();
@@ -1219,6 +1305,21 @@ void MainWindow::setupTopToolbar() {
 
     m_topToolbar->addSeparator();
 
+    // View selector: Imported STL / Remeshed Surface Mesh / Volume Mesh, enabled
+    // according to which meshes the controller and the last loaded STL provide.
+    auto* viewLabel = new QLabel("View:", m_topToolbar);
+    m_topToolbar->addWidget(viewLabel);
+    m_viewCombo = new QComboBox(m_topToolbar);
+    m_viewCombo->addItems({"Imported STL", "Remeshed Surface Mesh", "Volume Mesh"});
+    // Size to the contents instead of a fixed width.
+    m_viewCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_viewCombo->setToolTip("Switch between the loaded meshes");
+    connect(m_viewCombo, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this](int index) { applyViewIndex(index); });
+    m_topToolbar->addWidget(m_viewCombo);
+    refreshViewOptions();
+    syncViewToViewer();
+
     // Result update policy: a tool button with a drop-down panel (mode + value)
     // anchored to it. Disabled while a run is active (see runningChanged).
     m_tbUpdatePolicy = new QToolButton(m_topToolbar);
@@ -1395,11 +1496,102 @@ void MainWindow::setupKeyboardShortcuts() {
 
 // Connect settings signals
 
+void MainWindow::refreshViewOptions() {
+    if (!m_viewCombo) return;
+    auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+    struct Item {
+        int type;
+        std::shared_ptr<const RenderMesh> mesh;
+        QString name;
+    };
+    std::vector<Item> items;
+    if (m_inputStlMesh)
+        items.push_back({0, m_inputStlMesh, QStringLiteral("Imported STL")});
+    if (ctrl && ctrl->remeshedSurfaceMesh())
+        items.push_back({1, ctrl->remeshedSurfaceMesh(),
+                        QStringLiteral("Remeshed Surface Mesh")});
+    if (ctrl && ctrl->volumeMesh())
+        items.push_back({2, ctrl->volumeMesh(), QStringLiteral("Volume Mesh")});
+
+    const auto current = m_settings->getLoadedMeshShared();
+    int target = -1;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i)
+        if (current && items[i].mesh == current) { target = i; break; }
+    if (target < 0) {
+        int prevType = -1;
+        if (m_viewCombo->count() > 0 && m_viewCombo->currentIndex() >= 0)
+            prevType = m_viewCombo->itemData(m_viewCombo->currentIndex()).toInt();
+        for (int i = 0; i < static_cast<int>(items.size()); ++i)
+            if (items[i].type == prevType) { target = i; break; }
+    }
+    if (target < 0 && !items.empty()) target = 0;
+
+    m_viewCombo->blockSignals(true);
+    m_viewCombo->clear();
+    for (const auto& item : items)
+        m_viewCombo->addItem(item.name, item.type);
+    if (target >= 0 && target < static_cast<int>(items.size()))
+        m_viewCombo->setCurrentIndex(target);
+    m_viewCombo->setEnabled(!items.empty());
+    m_viewCombo->blockSignals(false);
+}
+
+void MainWindow::syncViewToViewer() {
+    if (!m_viewCombo) return;
+    const auto current = m_settings->getLoadedMeshShared();
+    auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+    int type = -1;
+    if (current && m_inputStlMesh && current == m_inputStlMesh) type = 0;
+    else if (current && ctrl && ctrl->remeshedSurfaceMesh()
+             && current == ctrl->remeshedSurfaceMesh()) type = 1;
+    else if (current && ctrl && ctrl->volumeMesh()
+             && current == ctrl->volumeMesh()) type = 2;
+    if (type < 0) return;
+    m_viewCombo->blockSignals(true);
+    for (int i = 0; i < m_viewCombo->count(); ++i)
+        if (m_viewCombo->itemData(i).toInt() == type) {
+            m_viewCombo->setCurrentIndex(i);
+            break;
+        }
+    m_viewCombo->blockSignals(false);
+}
+
+void MainWindow::applyViewIndex(int index) {
+    if (!m_viewCombo || index < 0 || index >= m_viewCombo->count()) return;
+    const int type = m_viewCombo->itemData(index).toInt();
+    auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+    std::shared_ptr<const RenderMesh> mesh;
+    QString name;
+    if (type == 0) {
+        mesh = m_inputStlMesh;
+        name = QStringLiteral("Imported STL");
+    } else if (type == 1) {
+        mesh = ctrl ? ctrl->remeshedSurfaceMesh() : nullptr;
+        name = QStringLiteral("Remeshed Surface Mesh");
+    } else if (type == 2) {
+        mesh = ctrl ? ctrl->volumeMesh() : nullptr;
+        name = QStringLiteral("Volume Mesh");
+    }
+    if (!mesh) { refreshViewOptions(); return; }
+    m_settings->applyLoadedMesh(mesh, name, false);
+}
+
 void MainWindow::connectSettings() {
+    setupMeshProgressStatusBar();
     connect(m_settings, &RenderSettings::meshLoadStateChanged, this, &MainWindow::updateStatusBar);
     connect(m_settings, &RenderSettings::meshLoadStateChanged, this, [this]() {
         refreshSidebarCapabilityBadges();
         if (m_clearAction) m_clearAction->setEnabled(m_settings->getHasMeshLoaded());
+        if (!m_pendingInputStl.isEmpty()) {
+            const QString want = QFileInfo(m_pendingInputStl).fileName();
+            if (m_settings->getHasMeshLoaded() && m_settings->getMeshFormat() == "STL"
+                && m_settings->getCurrentMeshNameQStr().compare(want, Qt::CaseInsensitive) == 0) {
+                m_inputStlMesh = m_settings->getLoadedMeshShared();
+            }
+            m_pendingInputStl.clear();
+        }
+        refreshViewOptions();
+        syncViewToViewer();
     });
     connect(m_settings, &RenderSettings::meshDataUpdated, this, [this]() {
         refreshSidebarCapabilityBadges();
@@ -1430,16 +1622,156 @@ void MainWindow::updateStatusBar() {
     }
 }
 
+void MainWindow::setupMeshProgressStatusBar() {
+    if (m_meshProgressWidget) return;
+    auto* widget = new QWidget(statusBar());
+    auto* lay = new QHBoxLayout(widget);
+    lay->setContentsMargins(0, 0, 6, 0);
+    lay->setSpacing(8);
+    m_meshStateLabel = new QLabel(tr("Ready"), widget);
+    m_meshStateLabel->setMinimumWidth(120);
+    m_meshStateLabel->setMaximumWidth(320);
+    m_meshProgressBar = new QProgressBar(widget);
+    m_meshProgressBar->setRange(0, 100);
+    m_meshProgressBar->setFixedWidth(140);
+    m_meshProgressBar->setFixedHeight(14);
+    m_meshProgressBar->setTextVisible(true);
+    m_meshProgressBar->setFormat(QStringLiteral("%p%"));
+    lay->addWidget(m_meshStateLabel);
+    lay->addWidget(m_meshProgressBar);
+    widget->setVisible(false);
+    m_meshProgressWidget = widget;
+    statusBar()->addPermanentWidget(widget, 0);
+
+    m_meshProgressHideTimer = new QTimer(this);
+    m_meshProgressHideTimer->setSingleShot(true);
+    connect(m_meshProgressHideTimer, &QTimer::timeout, this, [this]() {
+        if (m_meshProgressWidget) m_meshProgressWidget->setVisible(false);
+    });
+}
+
+void MainWindow::showMeshProgress(int percent, const QString& state) {
+    if (!m_meshProgressWidget || !m_meshProgressBar) return;
+    if (m_meshProgressHideTimer) m_meshProgressHideTimer->stop();
+    m_meshStateLabel->setText(state);
+    m_meshProgressBar->setValue(qBound(0, percent, 100));
+    m_meshProgressWidget->show();
+}
+
+void MainWindow::finishMeshProgress(bool ok, const QString& message) {
+    if (!m_meshProgressWidget || !m_meshProgressBar) return;
+    m_meshStateLabel->setText(message);
+    m_meshProgressBar->setValue(ok ? 100 : 0);
+    m_meshProgressWidget->show();
+    if (m_meshProgressHideTimer) m_meshProgressHideTimer->start(4000);
+}
+
+QString MainWindow::mesherStageLabel(const QString& stage) const {
+    if (stage == "watertight gate") return tr("Validating STL...");
+    if (stage == "solid normalization") return tr("Preparing surface...");
+    if (stage == "surface remesh") return tr("Remeshing Surface...");
+    if (stage == "creating prisms") return tr("Creating Prisms...");
+    if (stage == "filling volume") return tr("Filling Volume...");
+    if (stage == "finalizing surface") return tr("Finalizing Surface...");
+    if (stage == "finalizing volume") return tr("Finalizing Volume...");
+    if (stage == "done") return tr("Done");
+    if (stage == "refused") return tr("Preparation failed");
+    if (stage.isEmpty()) return tr("Working...");
+    return stage + tr("...");
+}
+
 
 // File dialogs / actions
 
 void MainWindow::openMesh() {
-    QString path = QFileDialog::getOpenFileName(this, "Load Mesh", QString(),
-        "Mesh files (*.stl *.vtk *.obj *.vtu *.vts *.vti *.vtp *.vtr *.pvd);;All files (*)");
-    if (!path.isEmpty()) {
-        m_currentFile = path;
+    const QString path = QFileDialog::getOpenFileName(
+        this, tr("Open Mesh"), QString(),
+        tr("Mesh files (*.stl *.vtk *.obj *.vtu *.vts *.vti *.vtp *.vtr *.vtm *.msh *.cgns *.h5 *.pvd);;All files (*)"));
+    if (!path.isEmpty()) openMeshPath(path);
+}
+
+void MainWindow::openMeshPath(const QString& path) {
+    // Single loader for the app: route by extension so the viewer and the CFD
+    // controller each get what they can use, and the Meshing page's STL source
+    // reflects the last mesh the user opened.
+    const QString ext = QFileInfo(path).suffix().toLower();
+    const bool loadsViewer = ext == "stl" || ext == "vtk" || ext == "obj" || ext == "vtu"
+        || ext == "vts" || ext == "vti" || ext == "vtp" || ext == "vtr" || ext == "vtm"
+        || ext == "pvd";
+    const bool cfdOnly = ext == "msh" || ext == "cgns" || ext == "h5";
+    const bool dualFormat = ext == "vtk" || ext == "vtu";
+    auto* ctrl = ensureCfdPage()->controller();
+
+    if (ext == "stl") {
+        // Load the viewer first so the Meshing page can reuse the parsed mesh;
+        // the STL file is then read exactly once. Remember it for the View menu.
+        m_pendingInputStl = path;
         m_settings->loadMesh(path);
+        m_currentFile = path;
+        if (!ctrl->loadStlSource(path)) {
+            QMessageBox::warning(this, tr("Open Mesh"), ctrl->lastError());
+            return;
+        }
+    } else {
+        // Any non-STL open must not leave a stale STL source behind.
+        ctrl->clearStlSource();
+        if (cfdOnly) {
+            // The viewer/core loader cannot parse these; the CFD controller can.
+            if (!ctrl->loadMesh(path)) {
+                QMessageBox::warning(this, tr("Open Mesh"), ctrl->lastError());
+                return;
+            }
+            statusBar()->showMessage(
+                tr("Loaded %1 for CFD (the 3D viewer does not display this format).")
+                    .arg(QFileInfo(path).fileName()), 5000);
+        } else {
+            m_settings->loadMesh(path);
+            if (loadsViewer) m_currentFile = path;
+            if (dualFormat) ctrl->loadMesh(path); // best-effort CFD view of the same file
+        }
     }
+    refreshSidebarCapabilityBadges();
+}
+
+void MainWindow::exportStl() {
+    auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+    if (!ctrl || ctrl->previewSurface().tris.empty()) return;
+    const QString binaryFilter = tr("Binary STL (*.stl)");
+    const QString asciiFilter = tr("ASCII STL (*.stl)");
+    QString selected = binaryFilter;
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Remeshed Surface Mesh"), QString(),
+                                               binaryFilter + ";;" + asciiFilter, &selected);
+    if (path.isEmpty()) return;
+    if (!path.endsWith(QStringLiteral(".stl"), Qt::CaseInsensitive))
+        path += QStringLiteral(".stl");
+    const auto& surf = ctrl->previewSurface();
+    std::string error;
+    const bool ok = io::writeStl(path.toStdString(), surf.verts, surf.tris,
+                                selected == asciiFilter ? io::StlFormat::Ascii
+                                                       : io::StlFormat::Binary,
+                                &error);
+    if (ok)
+        std::cout << "[Meshing] Exported " << QFileInfo(path).fileName().toStdString()
+                  << " (" << surf.tris.size() << " triangles)\n";
+    else
+        std::cout << "[Meshing] Export failed: " << error << std::endl;
+}
+
+void MainWindow::exportCgns() {
+    auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
+    if (!ctrl || !ctrl->meshResult().mesh3) return;
+    QString path = QFileDialog::getSaveFileName(this, tr("Export Generated CFD Mesh"), QString(),
+                                               tr("CGNS Mesh (*.cgns)"));
+    if (path.isEmpty()) return;
+    if (!path.endsWith(QStringLiteral(".cgns"), Qt::CaseInsensitive))
+        path += QStringLiteral(".cgns");
+    ctrl->exportCgns(path);
+    const QString error = ctrl->lastError();
+    if (error.isEmpty())
+        std::cout << "[Meshing] Exported " << QFileInfo(path).fileName().toStdString()
+                  << " (" << ctrl->meshResult().mesh3->nCells() << " cells)\n";
+    else
+        std::cout << "[Meshing] Export failed: " << error.toStdString() << std::endl;
 }
 
 void MainWindow::openRecent(const QString& path) {
@@ -1451,7 +1783,11 @@ void MainWindow::openRecent(const QString& path) {
     } else if (suffix == "msh" || suffix == "cgns" || suffix == "h5") {
         ensureCfdPage()->loadMeshFromPath(path);
     } else {
+        if (suffix == "stl") m_pendingInputStl = path;
         m_settings->openRecent(path);
+        // Keep the Meshing page's STL source in sync with the opened file.
+        if (suffix == "stl") ensureCfdPage()->controller()->loadStlSource(path);
+        else ensureCfdPage()->controller()->clearStlSource();
     }
 }
 
@@ -1462,7 +1798,20 @@ void MainWindow::clearRecentFiles() {
 void MainWindow::reloadMesh() {
     if (m_currentFile.isEmpty()) return;
     if (!m_settings->getHasMeshLoaded()) return;
+    const bool stl = QFileInfo(m_currentFile).suffix().compare("stl", Qt::CaseInsensitive) == 0;
+    if (stl) m_pendingInputStl = m_currentFile;
     m_settings->loadMesh(m_currentFile);
+    // Keep the Meshing page's STL source in sync with the reloaded file. A
+    // non-STL reload must not leave a stale source behind, and an STL reload
+    // must not drop the generated views. While generating, the source belongs
+    // to the generation, so leave it alone.
+    if (m_cfdPage && m_cfdPage->controller()) {
+        auto* ctrl = m_cfdPage->controller();
+        if (!ctrl->isGenerating() && !ctrl->isRunning()) {
+            if (stl) ctrl->loadStlSource(m_currentFile);
+            else ctrl->clearStlSource();
+        }
+    }
 }
 
 void MainWindow::saveScreenshot() {
@@ -1551,6 +1900,13 @@ void MainWindow::clearMeshes() {
     }
     syncTopToolbar();
     updateStatusBar();
+    refreshSidebarCapabilityBadges();
+    m_inputStlMesh.reset();
+    m_pendingInputStl.clear();
+    if (m_cfdPage && m_cfdPage->controller())
+        m_cfdPage->controller()->clearGeneratedViewMeshes();
+    refreshViewOptions();
+    syncViewToViewer();
 }
 
 
@@ -1572,7 +1928,11 @@ void MainWindow::dropEvent(QDropEvent* event) {
             // CFD meshes are owned by the CFD page, not the general viewer.
             ensureCfdPage()->loadMeshFromPath(path);
         } else {
+            if (suffix == "stl") m_pendingInputStl = path;
             m_settings->loadMesh(path);
+            // Keep the Meshing page's STL source in sync with the dropped file.
+            if (suffix == "stl") ensureCfdPage()->controller()->loadStlSource(path);
+            else ensureCfdPage()->controller()->clearStlSource();
         }
     }
     event->acceptProposedAction();

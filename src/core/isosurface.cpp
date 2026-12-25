@@ -1,5 +1,5 @@
 #include "core/isosurface.h"
-#include "core/mesh_loader.h"
+#include "io/mesh_loader.h"
 #include "core/cell_topology.h"
 #include "core/FieldStore.h"
 #include "core/unstructured_volume.h"
