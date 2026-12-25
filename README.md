@@ -101,8 +101,10 @@ SciRender includes a finite-volume CFD solver for steady and transient incompres
 - Material library (Air, Water, user-defined) supplying density/viscosity/cp/conductivity presets.
 - Transient: backward-Euler or BDF2 time stepping, adaptive CFL-limited dt, PISO outer correctors, non-orthogonal correctors, `.pvd`/`.vtu` per-step output.
 
-**Mesh generation (STL → volume mesh)**
-- In-house octree cut-cell mesher (`src/meshgen/`): a watertight STL surface inside a cuboid domain is meshed into conforming polyhedral cells — surface-refined octree, exact STL facets as the named wall patch, domain faces as `inlet`/`outlet`/`left`/`right`/`top`/`bottom`. 2D and 3D pipelines share the design; generation is exposed in the CFD page ("Generate mesh from STL") with a watertightness gate, auto-padded domain, base/min resolution, flow-direction and wall-name controls, and runs asynchronously.
+**Surface & volume meshing (STL → mesh)**
+- In-house mesher (`src/meshgen/`, `src/cfd/mesher_service.cpp`): load/weld an STL, repair it, gate on watertightness/solid normalization, auto-pad a cuboid domain, surface-remesh, and optionally fill the fluid volume. Exposed in the **Meshing** sidebar page (Base Size, Target/Min/Max size %, Surface/Volume growth, Min quality, curvature/proximity refinement, Volume mesh/Prisms switches, and prism settings); generation is asynchronous and reports cell counts, patches, and mesh quality.
+- Surface remeshing uses a staged pipeline (Fix Edge Folds, grading, quality/cleanup/coarsening, Thin Surface Processing, Curve Remeshing, post) with best-stage retention. Curvature refinement (points/circle, max, deviation/chordal limit) and proximity refinement (points in gap, search floor/ceiling, direction) are user-toggleable; sizing is Base-Size-relative and the volume fill samples the same size field.
+- Volume meshing is prism-first by default: boundary-layer prisms are extruded from the wall into the fluid (terraced stacks with medial/thickness guards, gap fill, and collapse handling), then the remaining domain is Delaunay-tetrahedralized with the prism front seeding the fill, so prisms and tets share exact faces. **Prisms** off fills from the wall itself; the octree cut-cell path remains in the mesher. Reports prism/tet counts, layer/front-recovery stats, and quality (cut-cell stats for the octree path).
 
 **Boundary conditions**
 - Velocity inlet, pressure outlet (with optional backflow suppression), outlet, no-slip wall, slip wall, symmetry, moving wall.
@@ -120,6 +122,7 @@ SciRender includes a finite-volume CFD solver for steady and transient incompres
 |------|---------|
 | `src/app/` | Application entry point (`main.cpp`, GPU preference) |
 | `src/core/` | VTK/STL/OBJ parsers, `.pvd` collection parser, mesh loading, mesh-quality analysis, field-name resolution, camera, colormap definitions, isosurface extraction (marching cubes) |
+| `src/meshgen/` | In-house surface remeshing, boundary-layer prisms, prism-first/octree volume meshing, size fields, and mesh-quality analysis |
 | `src/cfd/` | CFD module: solver session, case codec, mesh adapter, result builder, settings bridges, solution snapshot |
 | `src/fvm/` | Finite-volume solver core (SIMPLE/PISO, momentum, pressure correction, convection, diffusion, gradient, AMG, SST turbulence) |
 | `src/field/` | Cell fields (`Field`, `VectorField`) with aligned buffers |
