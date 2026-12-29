@@ -49,7 +49,7 @@
             "inherits": "base",
             "binaryDir": "${sourceDir}/build-vendored-lib/tests",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "CMAKE_BUILD_TYPE": "Release",
                 "SCIRENDER_BUILD_APP": "OFF",
                 "SCIRENDER_BUILD_TESTS": "ON",
 

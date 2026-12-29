@@ -33,13 +33,6 @@ const std::vector<EquationDescriptor>& equationCatalog() {
     return catalog();
 }
 
-StoppingCriteria defaultStoppingCriteria() {
-    StoppingCriteria s;
-    s.equations.resize(kResidualEquationCount);
-    for (auto& eq : s.equations) eq.enabled = true;
-    return s;
-}
-
 ValidationReport validateStoppingCriteria(const StoppingCriteria& s) {
     ValidationReport report;
 

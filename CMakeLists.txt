@@ -27,11 +27,13 @@ if(MINGW)
     string(REPLACE "-DNDEBUG" "" CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_DEBUG}")
 endif()
 
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    # Parallel LTO: avoid lto-wrapper "serial compilation of N LTRANS jobs"
-    set(CMAKE_C_COMPILE_OPTIONS_IPO   "-flto=auto")
-    set(CMAKE_CXX_COMPILE_OPTIONS_IPO "-flto=auto")
+    # LTO is intentionally left OFF for the shared Qt-free libraries: combined
+    # with WINDOWS_EXPORT_ALL_SYMBOLS it triggers MinGW "symbol wrong type"
+    # errors on compiler-generated lambda symbols. Executables may still enable
+    # LTO via CMAKE_INTERPROCEDURAL_OPTIMIZATION if desired.
+    set(CMAKE_C_COMPILE_OPTIONS_IPO   "")
+    set(CMAKE_CXX_COMPILE_OPTIONS_IPO "")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -50,22 +52,17 @@ find_package(OpenMP REQUIRED)
 #     compiles out (SCIRENDER_HAVE_CGNS undefined) and cfd::loadMesh reports a
 #     clear diagnostic for .cgns files.
 # ---------------------------------------------------------------------------
-option(SCIRENDER_ENABLE_CGNS "Enable CGNS mesh import (needs tools/build_vendored_deps.py)" ON)
-set(SCIRENDER_HAVE_CGNS OFF)
-if(SCIRENDER_ENABLE_CGNS)
-    # CGNS's exported target links hdf5-static, whose link interface needs
-    # ZLIB::ZLIB; neither config package find_dependency's the other, so
-    # resolve the whole chain here (all live in the vendored install prefix).
-    find_package(ZLIB QUIET)
-    find_package(HDF5 NAMES hdf5 QUIET COMPONENTS C static)
-    find_package(CGNS QUIET)
-    if(CGNS_FOUND AND TARGET CGNS::cgns_static AND TARGET hdf5-static AND TARGET ZLIB::ZLIB)
-        set(SCIRENDER_HAVE_CGNS ON)
-        message(STATUS "SciRender: CGNS mesh import ENABLED")
-    else()
-        message(STATUS "SciRender: CGNS not found - .cgns import disabled (run tools/build_vendored_deps.py)")
-    endif()
+# CGNS mesh import is a core feature: require the vendored CGNS/HDF5/ZLIB stack.
+# Build it once with `python tools/build_vendored_deps.py` (installs into
+# build-vendored-lib/install, which every preset adds to CMAKE_PREFIX_PATH).
+find_package(ZLIB REQUIRED)
+find_package(HDF5 NAMES hdf5 REQUIRED COMPONENTS C static)
+find_package(CGNS REQUIRED)
+if(NOT TARGET CGNS::cgns_static OR NOT TARGET hdf5-static OR NOT TARGET ZLIB::ZLIB)
+    message(FATAL_ERROR "SciRender: CGNS/HDF5/ZLIB targets missing - run tools/build_vendored_deps.py")
 endif()
+set(SCIRENDER_HAVE_CGNS ON)
+message(STATUS "SciRender: CGNS mesh import ENABLED")
 
 if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_RENDERLIB)
     find_package(OpenGL REQUIRED)
@@ -84,8 +81,20 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
     # -----------------------------------------------------------------------
     # 2. Vendor Libraries
     # -----------------------------------------------------------------------
-    add_library(glad STATIC "vendor/glad/src/gl.c")
+    add_library(glad SHARED "vendor/glad/src/gl.c")
+    set_target_properties(glad PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(glad PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(glad PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_include_directories(glad PUBLIC "vendor/glad/include")
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET glad POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:glad>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying glad shared library next to test executables"
+        )
+    endif()
 
     add_library(glm INTERFACE)
     target_include_directories(glm INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/vendor")
@@ -124,7 +133,7 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
     # -----------------------------------------------------------------------
     # 3. CoreLib — parser, mesh, camera, colormaps   (Qt-free)
     # -----------------------------------------------------------------------
-    add_library(CoreLib STATIC
+    set(_scirender_corelib_sources
         src/core/Camera.cpp
         src/core/camera_math.cpp
         src/io/mesh_loader.cpp
@@ -151,13 +160,26 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
         src/io/pvd_parser.cpp
         src/io/pvd_writer.h
     )
+    add_library(CoreLib SHARED ${_scirender_corelib_sources})
+    set_target_properties(CoreLib PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(CoreLib PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(CoreLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_include_directories(CoreLib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(CoreLib PUBLIC glm pugixml zlib lz4 lzma)
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET CoreLib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:CoreLib>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying CoreLib shared library next to test executables"
+        )
+    endif()
 
     # -----------------------------------------------------------------------
     # 3b. FvmCore — absorbed FVM solver (fvm_core) + CfdLib glue   (Qt-free)
     # -----------------------------------------------------------------------
-    add_library(FvmCore STATIC
+    set(_scirender_fvmcore_sources
         src/mesh/Mesh.cpp
         src/mesh/BoundaryUtils.cpp
         src/field/Field.cpp
@@ -180,7 +202,13 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
         src/io/VTKXMLWriter.cpp
         src/io/ANSYSMeshReader.cpp
         src/io/GmshReader.cpp
+        src/cfd/stopping_criteria.cpp
+        src/cfd/convergence_policy.cpp
     )
+    add_library(FvmCore SHARED ${_scirender_fvmcore_sources})
+    set_target_properties(FvmCore PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(FvmCore PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(FvmCore PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_include_directories(FvmCore SYSTEM PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/eigen-3.4.0"
@@ -188,6 +216,15 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
     )
     target_compile_features(FvmCore PUBLIC cxx_std_20)
     target_link_libraries(FvmCore PUBLIC CoreLib OpenMP::OpenMP_CXX)
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET FvmCore POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:FvmCore>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying FvmCore shared library next to test executables"
+        )
+    endif()
     if(WIN32)
         # residentSetMiB() in SIMPLE.cpp uses GetProcessMemoryInfo.
         target_link_libraries(FvmCore PUBLIC psapi)
@@ -198,11 +235,9 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
         FVM_CACHE_LINE_SIZE=64
         AMGCL_NO_BOOST
     )
-    if(SCIRENDER_HAVE_CGNS)
-        target_sources(FvmCore PRIVATE src/io/CGNSReader.cpp)
-        target_compile_definitions(FvmCore PUBLIC SCIRENDER_HAVE_CGNS=1)
-        target_link_libraries(FvmCore PUBLIC CGNS::cgns_static)
-    endif()
+    target_sources(FvmCore PRIVATE src/io/CGNSReader.cpp)
+    target_compile_definitions(FvmCore PUBLIC SCIRENDER_HAVE_CGNS=1)
+    target_link_libraries(FvmCore PUBLIC CGNS::cgns_static)
     # NOTE: no -ffast-math / /fp:fast here.
     #
     # "Fast math" implies -ffinite-math-only (GCC) / /fp:fast (MSVC), i.e. the
@@ -227,12 +262,11 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
     >
     )
 
-    add_library(CfdLib STATIC
+    set(_scirender_cfdlib_sources
         src/cfd/cfd_types.h
         src/cfd/case_codec.h
         src/cfd/material.h
         src/cfd/convergence_policy.h
-        src/cfd/convergence_policy.cpp
         src/cfd/reports.h
         src/cfd/reports.cpp
         src/cfd/field_utils.h
@@ -251,15 +285,27 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
         src/cfd/cfd_session.h
         src/cfd/cfd_session.cpp
         src/cfd/stopping_criteria.h
-        src/cfd/stopping_criteria.cpp
     )
+    add_library(CfdLib SHARED ${_scirender_cfdlib_sources})
+    set_target_properties(CfdLib PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(CfdLib PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(CfdLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_include_directories(CfdLib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
     target_link_libraries(CfdLib PUBLIC CoreLib FvmCore MeshGenLib)
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET CfdLib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:CfdLib>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying CfdLib shared library next to test executables"
+        )
+    endif()
 
     # -----------------------------------------------------------------------
     # 3b. MeshGenLib — surface remesher (Qt-free)
     # -----------------------------------------------------------------------
-    add_library(MeshGenLib STATIC
+    set(_scirender_meshgenlib_sources
         src/meshgen/size_field.cpp
         src/meshgen/surface_halfedge.cpp
         src/meshgen/classify3d.cpp
@@ -278,9 +324,22 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
         src/meshgen/prism_volume.cpp
         src/meshgen/front_recovery.cpp
     )
+    add_library(MeshGenLib SHARED ${_scirender_meshgenlib_sources})
+    set_target_properties(MeshGenLib PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(MeshGenLib PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(MeshGenLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_include_directories(MeshGenLib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_link_libraries(MeshGenLib PUBLIC CoreLib FvmCore)
     target_compile_features(MeshGenLib PUBLIC cxx_std_20)
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET MeshGenLib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:MeshGenLib>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying MeshGenLib shared library next to test executables"
+        )
+    endif()
 
     # -----------------------------------------------------------------------
     # 3c. RenderCore — the CPU-side of the render layer   (Qt-free)
@@ -293,7 +352,7 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
     #     the resolution of the sampled velocity field is pure CPU work and is
     #     covered by the regression suite (tests/render/lic_vector_texture_test.cpp).
     # -----------------------------------------------------------------------
-    add_library(RenderCore STATIC
+    set(_scirender_rendercore_sources
         src/render/streamlines/StreamlineSet.cpp
         src/render/streamlines/VectorGlyphSet.cpp
         src/render/streamlines/domain/FieldDomain.cpp
@@ -313,16 +372,34 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_TESTS OR SCIRENDER_BUILD_RENDERLIB)
         src/render/settings/animation_controller.cpp
         src/render/settings/animation_exporter_core.cpp
     )
+    add_library(RenderCore SHARED ${_scirender_rendercore_sources})
+    set_target_properties(RenderCore PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
+target_compile_options(RenderCore PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(RenderCore PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_link_libraries(RenderCore PUBLIC CoreLib glad)
     target_include_directories(RenderCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/stb")
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET RenderCore POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:RenderCore>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying RenderCore shared library next to test executables"
+        )
+    endif()
 endif()
 
 if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_RENDERLIB)
     # -----------------------------------------------------------------------
     # 4. RenderLib — renderer, GL managers, streamlines, glyphs, overlays
     #    (Qt-free: links only CoreLib/RenderCore/glad/OpenGL)
+    #
+    #    All Qt-free libs are now built as shared libraries (DLLs on Windows).
+    #    Because RenderLib carries no Qt dependency it is the only module that
+    #    is sensible to ship as a DLL/shared object; the solver libs follow the
+    #    same linkage for consistency.
     # -----------------------------------------------------------------------
-    add_library(RenderLib STATIC
+    set(_scirender_renderlib_sources
         src/render/foundation/renderer.cpp
         src/render/settings/render_settings_core.cpp
         src/render/settings/isosurface_controller.cpp
@@ -352,8 +429,23 @@ if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_RENDERLIB)
         src/render/overlays/ProbeOverlay.cpp
         src/render/streamlines/StreamlineController.cpp
     )
+    add_library(RenderLib SHARED ${_scirender_renderlib_sources})
+    set_target_properties(RenderLib PROPERTIES
+        WINDOWS_EXPORT_ALL_SYMBOLS ON
+        INTERPROCEDURAL_OPTIMIZATION OFF
+        AUTOMOC OFF)
+target_compile_options(RenderLib PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
+target_link_options(RenderLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
+    if(SCIRENDER_BUILD_TESTS)
+        add_custom_command(TARGET RenderLib POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_BINARY_DIR}/tests"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "$<TARGET_FILE:RenderLib>"
+                    "${CMAKE_BINARY_DIR}/tests/"
+            COMMENT "Copying RenderLib shared library next to test executables"
+        )
+    endif()
     target_link_libraries(RenderLib PUBLIC CoreLib RenderCore glad OpenGL::GL)
-    set_target_properties(RenderLib PROPERTIES AUTOMOC OFF)
 
 endif()
 
@@ -583,6 +675,10 @@ if(SCIRENDER_BUILD_APP)
     #    Used by CI: cmake --install build --prefix package
     # -----------------------------------------------------------------------
     install(TARGETS SciRender DESTINATION .)
+    install(TARGETS CoreLib FvmCore MeshGenLib CfdLib RenderCore glad RenderLib
+        RUNTIME DESTINATION .
+        LIBRARY DESTINATION .
+        ARCHIVE DESTINATION .)
     install(DIRECTORY src/shaders DESTINATION shaders)
     install(FILES README.md DESTINATION . OPTIONAL)
 endif()

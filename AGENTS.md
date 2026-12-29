@@ -4,21 +4,21 @@ Qt 6 + OpenGL 4.6 scientific rendering app with a finite-volume CFD module. C++2
 
 ## Build the app
 
-Qt 6 is required (Core, Gui, Widgets, OpenGLWidgets). The presets hardcode the local Qt/MinGW layout:
+Qt 6 is required (Core, Gui, Widgets, OpenGLWidgets). **Always use the CMake presets — never configure into ad-hoc build directories.** The presets hardcode the local Qt/MinGW layout:
 
 ```
-cmake -G Ninja -S . -B build -DCMAKE_PREFIX_PATH="<path-to-Qt6>"
-cmake --build build -j4
+cmake --preset debug && cmake --build --preset debug -- -j4
+# or
+cmake --preset release && cmake --build --preset release -- -j4
 ```
 
-Shaders in `src/shaders/` are copied next to the binary at build time (POST_BUILD), so the app runs from the build directory.
+Shaders in `src/shaders/` are copied next to the binary at build time (POST_BUILD), so the app runs from the build directory (`build/app-debug` / `build/app-release`).
 
 Release package (reproduces the installer/ZIP):
 
 ```
-cmake -G Ninja -S . -B build-release -DCMAKE_BUILD_TYPE=Release
-cmake --build build-release -j4
-cmake --install build-release --prefix package
+cmake --preset release && cmake --build --preset release -- -j4
+cmake --install build/app-release --prefix package
 C:/Qt/6.11.1/mingw_64/bin/windeployqt.exe --release --compiler-runtime package/SciRender.exe
 # then iscc installer/SciRender.iss /DAppVersion=0.1.0  (Inno Setup 6)
 ```
@@ -56,10 +56,10 @@ MinGW workaround: `-fexceptions` is added globally, and `NDEBUG` is stripped fro
 
 One CTest row per doctest case; a failing row names the behaviour that broke.
 
-Development is on Windows 11; use PowerShell/CMD commands. Log ctest output to a file so you can grep/pattern-search it afterward without re-running:
+Development is on Windows 11; use PowerShell/CMD commands. **Always use the `tests` preset — never ad-hoc build directories.** Log ctest output to a file so you can grep/pattern-search it afterward without re-running:
 
 ```
-ctest --test-dir build-tests --output-on-failure | Tee-Object -FilePath tests.log
+ctest --preset tests --output-on-failure | Tee-Object -FilePath tests.log
 ```
 
 Then search the captured log instead of re-running:
@@ -73,18 +73,18 @@ Select-String -Path tests.log -Pattern "core.parse"        # pattern search
 Useful ctest filters (append to any ctest command):
 
 ```
-ctest --test-dir build-tests -N             # list every row without running
-ctest --test-dir build-tests -L core        # one layer
-ctest --test-dir build-tests -L cfd         # CFD fundamentals
-ctest --test-dir build-tests -LE slow       # skip the slow CFD cavity benchmarks (end-to-end runs, not unit tests)
-ctest --test-dir build-tests -R "core.parse" # name pattern
+ctest --preset tests -N             # list every row without running
+ctest --preset tests -L core        # one layer
+ctest --preset tests -L cfd         # CFD fundamentals
+ctest --preset tests -LE slow       # skip the slow CFD cavity benchmarks (end-to-end runs, not unit tests)
+ctest --preset tests -R "core.parse" # name pattern
 ```
 
 Or run a single case directly:
 
 ```
-build-tests/tests/scirender_cfd_tests --test-case="cfd.gradient.*"
-build-tests/tests/scirender_cfd_tests --list-test-cases
+build-vendored-lib/tests/tests/scirender_cfd_tests --test-case="cfd.gradient.*"
+build-vendored-lib/tests/tests/scirender_cfd_tests --list-test-cases
 ```
 
 Convenience script: `tests/run_tests.bat` (Windows); extra args pass straight to `ctest`.

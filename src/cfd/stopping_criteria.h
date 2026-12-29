@@ -95,7 +95,12 @@ struct StoppingCriteria {
 };
 
 // Defaults matching the previous shipped behaviour.
-StoppingCriteria defaultStoppingCriteria();
+inline StoppingCriteria defaultStoppingCriteria() {
+    StoppingCriteria s;
+    s.equations.resize(kResidualEquationCount);
+    for (auto& eq : s.equations) eq.enabled = true;
+    return s;
+}
 
 // Validation ranges (kept in one place so UI, model and codec agree).
 struct StoppingCriteriaLimits {
