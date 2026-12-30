@@ -692,99 +692,99 @@ void CFDSolver<Dim>::relaxNut_(const Field<Dim>& previous, double alpha) {
 template <std::size_t Dim>
 void CFDSolver<Dim>::printPressureSolverStats_() const {
     const auto& s = pressureCorrection_.pressureStats();
-    std::cerr << "\n  Pressure linear solver statistics\n";
-    std::cerr << "    solves:            " << s.solves << "\n";
-    std::cerr << "    AMG solves:        " << s.amgSolves << "\n";
-    std::cerr << "    AMG builds:        " << s.amgBuilds << "\n";
-    std::cerr << "    Krylov iters:      " << s.krylovIters << "\n";
-    std::cerr << "    AMG Krylov iters:  " << s.amgKrylovIters << "\n";
-    if (s.solves > 0) {
-        std::cerr << "    Krylov iters/solve:"
-                  << "  " << (static_cast<double>(s.krylovIters) /
-                              static_cast<double>(s.solves)) << "\n";
-    }
-    std::cerr << "    AMG build time:    " << s.buildSeconds << " s\n";
-    std::cerr << "    AMG solve time:    " << s.amgSeconds << " s\n";
+    std::cerr << "  Pressure solver: " << s.solves << " solves, "
+              << s.amgSolves << " AMG solves, " << s.amgBuilds << " builds, "
+              << s.krylovIters << " Krylov iters";
+    if (s.solves > 0)
+        std::cerr << " (" << (static_cast<double>(s.krylovIters) / static_cast<double>(s.solves))
+                  << " iters/solve)";
+    std::cerr << ", " << s.buildSeconds << " s build, " << s.amgSeconds << " s solve\n";
     if (pressureCorrection_.amgBuilt()) {
-        std::cerr << "    pressure AMG levels: "
-                  << pressureCorrection_.amgLevels() << " (";
-        for (int size : pressureCorrection_.amgLevelSizes()) std::cerr << size << " ";
+        std::cerr << "  Pressure AMG levels: " << pressureCorrection_.amgLevels() << " (";
+        for (std::size_t i = 0; i < pressureCorrection_.amgLevelSizes().size(); ++i) {
+            if (i) std::cerr << " -> ";
+            std::cerr << pressureCorrection_.amgLevelSizes()[i];
+        }
         std::cerr << ")\n";
     }
 }
 
 template<std::size_t Dim>
 void CFDSolver<Dim>::printHeader_(bool isTransient) const {
-    constexpr int wIter = 6;
-    constexpr int wRes = 13;
-    constexpr int wTime = 13;
-    int nCols = 1; // iter/step
-    if (isTransient) nCols += 2; // time, dt
-    nCols += 1; // continuity
-    nCols += Dim; // velocities
-    if (turbulence_) nCols += 2;
-    if (energy_) nCols += 1;
-    if (config_.printResidentSet) nCols += 1; // resident set size
-    int width = wIter + nCols * wRes;
-    if (width < 78) width = 78;
-    std::ostringstream hdr;
-    hdr << std::string(width, '-') << "\n";
+    const char* title = isTransient ? "CFD solve \u2014 transient" : "CFD solve \u2014 steady";
+    std::cout << title << "\n";
     if (isTransient) {
-        hdr << std::setw(wIter) << "step"
-            << std::setw(wTime) << "time"
-            << std::setw(wTime) << "dt"
-            << std::setw(wRes) << "continuity"
-            << std::setw(wRes) << "x-mom"
-            << std::setw(wRes) << "y-mom";
-        if constexpr (Dim == 3) hdr << std::setw(wRes) << "z-mom";
-        if (turbulence_) hdr << std::setw(wRes) << "k" << std::setw(wRes) << "omega";
-        if (energy_) hdr << std::setw(wRes) << "energy";
-        if (config_.printResidentSet) hdr << std::setw(wRes) << "mem(MiB)";
-        hdr << "\n" << std::string(width, '-') ;
+        std::cout << std::setw(6) << "step"
+                  << std::setw(10) << "time (s)"
+                  << std::setw(10) << "dt (s)"
+                  << std::setw(12) << "continuity"
+                  << std::setw(12) << "x-mom"
+                  << std::setw(12) << "y-mom";
+        if constexpr (Dim == 3) std::cout << std::setw(12) << "z-mom";
+        if (turbulence_) std::cout << std::setw(12) << "k" << std::setw(12) << "omega";
+        if (energy_) std::cout << std::setw(12) << "energy";
+        if (config_.printResidentSet) std::cout << std::setw(10) << "mem(MiB)";
+        std::cout << "\n";
     } else {
-        hdr << std::setw(wIter) << "iter"
-            << std::setw(wRes) << "continuity"
-            << std::setw(wRes) << "x-mom"
-            << std::setw(wRes) << "y-mom";
-        if constexpr (Dim == 3) hdr << std::setw(wRes) << "z-mom";
-        if (turbulence_) hdr << std::setw(wRes) << "k" << std::setw(wRes) << "omega";
-        if (energy_) hdr << std::setw(wRes) << "energy";
-        if (config_.printResidentSet) hdr << std::setw(wRes) << "mem(MiB)";
-        if (config_.printIterationTime) hdr << std::setw(wTime) << "time/iter";
-        hdr << "\n" << std::string(width, '-') ;
+        std::cout << std::setw(6) << "iter"
+                  << std::setw(12) << "continuity"
+                  << std::setw(12) << "x-mom"
+                  << std::setw(12) << "y-mom";
+        if constexpr (Dim == 3) std::cout << std::setw(12) << "z-mom";
+        if (turbulence_) std::cout << std::setw(12) << "k" << std::setw(12) << "omega";
+        if (energy_) std::cout << std::setw(12) << "energy";
+        if (config_.printResidentSet) std::cout << std::setw(10) << "mem(MiB)";
+        if (config_.printIterationTime) std::cout << std::setw(11) << "time/iter (s)";
+        std::cout << "\n";
     }
-    std::cout << hdr.str() << std::endl;
 }
 
 template<std::size_t Dim>
-void CFDSolver<Dim>::printFinalStats_(bool isTransient) const {
+void CFDSolver<Dim>::printFinalStats_(bool isTransient, int step, double time, double dt) const {
     double maxU = 0.0, maxV = 0.0;
     for (std::size_t i = 0; i < mesh_.nCells(); ++i) {
         if (mesh_.isBoundary(i)) continue;
         maxU = std::max(maxU, std::abs((boundVelocity())[0][i]));
         maxV = std::max(maxV, std::abs((boundVelocity())[1][i]));
     }
-    std::cerr << "  [final] status: " << statusText()
-              << "  (iterations=" << lastIterations_
-              << ", continuity=" << lastContResid_
-              << " normalized, " << lastContResidRaw_ << " raw, "
-              << lastContResidPost_ << " mass imbalance after correction)\n";
-    std::cerr << "  [final] scaled residuals: continuity=" << lastContResid_
-              << " momentum=" << lastMomResid_
-              << " (u=" << lastMomResidU_ << " v=" << lastMomResidV_;
-    if constexpr (Dim == 3) std::cerr << " w=" << lastMomResidW_;
-    std::cerr << ") velocityChange=" << lastMomChange_;
-    if (!isTransient) {
-        std::cerr << " tolerance="
-                  << (config_.stoppingPolicy.steady.effectiveTolerances.empty()
-                          ? config_.stopping.defaultTolerance
-                          : config_.stoppingPolicy.steady.effectiveTolerances.front());
-    }
-    std::cerr << "\n";
-    if (aborted_) {
-        std::cerr << "  [final] ABORTED: " << failureText() << "\n";
+    std::cerr << "Result\n";
+    if (isTransient) {
+        std::cerr << "  status: " << statusText() << "\n";
+        std::cerr << "  steps: " << step << ", time: " << std::setprecision(3) << std::fixed << time
+                  << " s, iterations: " << lastIterations_ << "\n";
+        std::cerr << "  residuals (scaled): continuity=" << std::scientific << std::setprecision(2) << lastContResid_
+                  << ", x-mom=" << lastMomResidU_ << ", y-mom=" << lastMomResidV_;
+        if constexpr (Dim == 3) std::cerr << ", z-mom=" << lastMomResidW_;
+        std::cerr << "\n";
+        std::cerr << "  velocity change: " << std::scientific << std::setprecision(2) << lastMomChange_ << "\n";
+        std::cerr << "  max velocity: |u|=" << std::fixed << std::setprecision(3) << maxU
+                  << ", |v|=" << maxV;
+        if constexpr (Dim == 3) {
+            double maxW = 0.0;
+            for (std::size_t i = 0; i < mesh_.nCells(); ++i)
+                if (!mesh_.isBoundary(i)) maxW = std::max(maxW, std::abs((boundVelocity())[2][i]));
+            std::cerr << ", |w|=" << maxW;
+        }
+        std::cerr << "\n";
+        std::cerr << "  mass imbalance: " << std::scientific << std::setprecision(2) << lastContResidPost_ << "\n";
     } else {
-        std::cerr << "  [final] max|u|=" << maxU << "  max|v|=" << maxV << "\n";
+        std::cerr << "  status: " << statusText() << "\n";
+        std::cerr << "  residuals (scaled): continuity=" << std::scientific << std::setprecision(2) << lastContResid_
+                  << ", x-mom=" << lastMomResidU_ << ", y-mom=" << lastMomResidV_;
+        if constexpr (Dim == 3) std::cerr << ", z-mom=" << lastMomResidW_;
+        std::cerr << "\n";
+        std::cerr << "  max velocity: |u|=" << std::fixed << std::setprecision(3) << maxU
+                  << ", |v|=" << maxV;
+        if constexpr (Dim == 3) {
+            double maxW = 0.0;
+            for (std::size_t i = 0; i < mesh_.nCells(); ++i)
+                if (!mesh_.isBoundary(i)) maxW = std::max(maxW, std::abs((boundVelocity())[2][i]));
+            std::cerr << ", |w|=" << maxW;
+        }
+        std::cerr << "\n";
+    }
+    if (aborted_) {
+        std::cerr << "  " << failureText() << "\n";
     }
     if (pPrimeLimiterHits_ > 0) {
         std::cerr << "  WARNING: the p' magnitude limiter fired " << pPrimeLimiterHits_
@@ -1088,7 +1088,7 @@ void CFDSolver<Dim>::updateMaxInletSpeed_() {
 
 template<std::size_t Dim>
 void CFDSolver<Dim>::printIterationRow_(bool isTransient, int iter, double time, double dt) {
-    if (headerCounter_ % 25 == 0) printHeader_(isTransient);
+    if (headerCounter_ == 0) printHeader_(isTransient);
     ++headerCounter_;
 
     const auto verbosity = cfd::AmgSettings::Verbosity::Diagnosis;

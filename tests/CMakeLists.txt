@@ -285,6 +285,19 @@ target_include_directories(remesh_probe PRIVATE "${PROJECT_SOURCE_DIR}/src"
                                               "${PROJECT_SOURCE_DIR}/vendor/eigen-3.4.0")
 
 
+# ---------------------------------------------------------------------------
+# Meshgen benchmark/equivalence tool (not a doctest/CTest test).
+# Built in the tests preset; run manually:
+#   meshgen_bench adj       buildTetAdjacency micro-benchmark
+#   meshgen_bench           hashes of fixed meshes (diff before/after a change)
+#   meshgen_bench bench     per-case ms, 5 reps each
+# ---------------------------------------------------------------------------
+add_executable(meshgen_bench "${PROJECT_SOURCE_DIR}/tools/meshgen_bench.cpp")
+target_link_libraries(meshgen_bench PRIVATE MeshGenLib CoreLib FvmCore)
+target_compile_features(meshgen_bench PRIVATE cxx_std_20)
+target_include_directories(meshgen_bench PRIVATE "${PROJECT_SOURCE_DIR}/src")
+
+
 
 
 

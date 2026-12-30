@@ -6,6 +6,7 @@
 #include <limits>
 #include <map>
 #include <tuple>
+#include <unordered_map>
 
 namespace meshgen {
 namespace {
@@ -71,13 +72,33 @@ void fixOrientation(RawTet& t, const std::vector<Pt3>& pts) {
         std::swap(t.v[1], t.v[2]);
 }
 
+// Sort three ids with a sorting network (face keys are built once per
+// face per tet in the insertion loop; std::sort would cost a call plus
+// a loop).
+inline void sort3(std::uint32_t& a, std::uint32_t& b, std::uint32_t& c) {
+    if (a > b) std::swap(a, b);
+    if (b > c) std::swap(b, c);
+    if (a > b) std::swap(a, b);
+}
+
 using FaceKey = std::array<std::uint32_t, 3>;
 
 FaceKey faceKey(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     FaceKey k{a, b, c};
-    std::sort(k.begin(), k.end());
+    sort3(k[0], k[1], k[2]);
     return k;
 }
+
+// Face -> the tetrahedra incident to it. A valid tetrahedralization has
+// at most two, so the ids stay inline and inserting/removing a tet
+// allocates no per-face heap block. The previous
+// std::map<FaceKey, std::vector<...>> paid one map node plus one vector
+// allocation per face on every insertion and removal - the innermost
+// loop of point insertion.
+struct FaceTets {
+    std::uint32_t t[2]{UINT32_MAX, UINT32_MAX};
+    std::uint8_t n = 0;
+};
 
 } // namespace
 
@@ -149,10 +170,21 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
     tets.push_back(RawTet{{sn, sn + 1, sn + 2, sn + 3}, true});
     fixOrientation(tets.back(), pts);
 
-    // Live-tet face adjacency: the cavity growth and the point-location walk
-    // both use it, so an insertion touches only its cavity and not the whole
-    // tetrahedralization.
-    std::map<FaceKey, std::vector<std::uint32_t>> faceTets;
+    // Live-tet face adjacency: the cavity growth and the point-location
+    // walk both use it, so an insertion touches only its cavity and not
+    // the whole tetrahedralization. Values hold their ids inline (see
+    // FaceTets), so an insert/erase touches one map node and no per-face
+    // heap block.
+    struct FaceKeyHash {
+        std::size_t operator()(const FaceKey& k) const noexcept {
+            std::uint64_t h = k[0];
+            h = h * 1000003u + k[1];
+            h = h * 1000003u + k[2];
+            return static_cast<std::size_t>(h);
+        }
+    };
+    std::unordered_map<FaceKey, FaceTets, FaceKeyHash> faceTets;
+    faceTets.reserve(pts.size() * 4); // rough: faces ~ 2x tets ~ 4x points
     auto faceKeysOf = [](const std::array<std::uint32_t, 4>& v,
                          std::array<FaceKey, 4>& keys) {
         for (int f = 0; f < 4; ++f) {
@@ -166,7 +198,19 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
     auto registerTet = [&](std::uint32_t ti) {
         std::array<FaceKey, 4> keys;
         faceKeysOf(tets[ti].v, keys);
-        for (const auto& key : keys) faceTets[key].push_back(ti);
+        for (const auto& key : keys) {
+            auto& ft = faceTets[key];
+            if (ft.n == 0) {
+                ft.t[0] = ti;
+                ft.n = 1;
+            } else if (ft.n == 1) {
+                ft.t[1] = ti;
+                ft.n = 2;
+            }
+            // A face with more than two incident tets is non-manifold;
+            // the mesher never produces one and the cavity logic only
+            // needs an adjacent live tet, so the first two are kept.
+        }
     };
     auto unregisterTet = [&](std::uint32_t ti) {
         std::array<FaceKey, 4> keys;
@@ -174,9 +218,25 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
         for (const auto& key : keys) {
             const auto it = faceTets.find(key);
             if (it == faceTets.end()) continue;
-            auto& vec = it->second;
-            vec.erase(std::remove(vec.begin(), vec.end(), ti), vec.end());
-            if (vec.empty()) faceTets.erase(it);
+            FaceTets& ft = it->second;
+            if (ft.n == 1) {
+                if (ft.t[0] == ti) {
+                    ft.n = 0;
+                    faceTets.erase(it);
+                }
+                continue;
+            }
+            if (ft.n == 2) {
+                if (ft.t[0] == ti) ft.t[0] = ft.t[1];
+                else if (ft.t[1] == ti) ft.t[1] = ft.t[0];
+                else {
+                    faceTets.erase(it); // stale; cannot happen for a live tet
+                    continue;
+                }
+                ft.n = 1;
+                continue;
+            }
+            faceTets.erase(it);
         }
     };
     registerTet(0);
@@ -184,7 +244,18 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
     std::uint32_t hint = 0;              // a tet near the last insertion
     std::vector<std::uint32_t> marks;    // per-tet visit stamp (no per-point clear)
     std::uint32_t generation = 0;
+    // Per-point scratch, hoisted so the insertion loop does not reallocate
+    // the cavity/boundary vectors for every point.
+    std::vector<std::uint32_t> queue;
+    std::vector<std::uint32_t> conflict;
+    std::vector<FaceKey> boundary;
+    queue.reserve(64);
+    conflict.reserve(64);
+    boundary.reserve(64);
     for (std::uint32_t pi = 0; pi < n; ++pi) {
+        queue.clear();
+        conflict.clear();
+        boundary.clear();
         const Pt3& p = pts[pi];
         // Point location by walking: cross the face p is outside of, using
         // the tet's positive orientation (orient3d(face, p) < 0 means outside).
@@ -217,8 +288,11 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             const auto it = faceTets.find(faceKey(face[0], face[1], face[2]));
             if (it == faceTets.end()) break;
             std::uint32_t next = std::uint32_t(-1);
-            for (const std::uint32_t nb : it->second)
+            const FaceTets& ft = it->second;
+            for (std::uint8_t k = 0; k < ft.n; ++k) {
+                const std::uint32_t nb = ft.t[k];
                 if (nb != cur && tets[nb].alive) next = nb;
+            }
             if (next == std::uint32_t(-1)) break;
             cur = next;
         }
@@ -231,7 +305,6 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             return insphere(pts[tets[ti].v[0]], pts[tets[ti].v[1]], pts[tets[ti].v[2]],
                             pts[tets[ti].v[3]], p) > 0.0;
         };
-        std::vector<std::uint32_t> queue;
         if (inConflict(cur)) {
             marks[cur] = generation;
             queue.push_back(cur);
@@ -244,7 +317,6 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
                     break;
                 }
         }
-        std::vector<std::uint32_t> conflict;
         while (!queue.empty()) {
             const std::uint32_t ti = queue.back();
             queue.pop_back();
@@ -254,7 +326,9 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             for (const auto& key : keys) {
                 const auto it = faceTets.find(key);
                 if (it == faceTets.end()) continue;
-                for (const std::uint32_t nb : it->second) {
+                const FaceTets& ft = it->second;
+                for (std::uint8_t k = 0; k < ft.n; ++k) {
+                    const std::uint32_t nb = ft.t[k];
                     if (nb == ti || !tets[nb].alive || marks[nb] == generation) continue;
                     if (!inConflict(nb)) continue;
                     marks[nb] = generation;
@@ -267,16 +341,17 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             continue;
         }
         // Boundary faces of the cavity: one conflict tet on one side.
-        std::vector<FaceKey> boundary;
         for (const std::uint32_t ti : conflict) {
             std::array<FaceKey, 4> keys;
             faceKeysOf(tets[ti].v, keys);
             for (const auto& key : keys) {
                 bool internal = false;
                 const auto it = faceTets.find(key);
-                if (it != faceTets.end())
-                    for (const std::uint32_t nb : it->second)
-                        if (nb != ti && marks[nb] == generation) internal = true;
+                if (it != faceTets.end()) {
+                    const FaceTets& ft = it->second;
+                    for (std::uint8_t k = 0; k < ft.n; ++k)
+                        if (ft.t[k] != ti && marks[ft.t[k]] == generation) internal = true;
+                }
                 if (!internal) boundary.push_back(key);
             }
         }

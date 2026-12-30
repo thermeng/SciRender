@@ -158,22 +158,24 @@ private:
     QAction* m_exportStlAction = nullptr;
     QAction* m_exportCgnsAction = nullptr;
     bool m_exportActionsConnected = false;
-    QToolButton* m_tbUpdatePolicy = nullptr;
-    QComboBox* m_viewCombo = nullptr;
+    QToolButton* m_viewButton = nullptr;
+    QMenu* m_viewMenu = nullptr;
     std::shared_ptr<const RenderMesh> m_inputStlMesh;
     QString m_pendingInputStl;
-    // Drop-down panel attached to the update-policy button (mode + value).
-    QMenu* m_updateMenu = nullptr;
-    QWidget* m_updatePanel = nullptr;
-    QWidget* m_updateTriggerRow = nullptr;
-    QComboBox* m_updateModeCombo = nullptr;
-    QDoubleSpinBox* m_updateValueSpin = nullptr;
-    QLabel* m_updateValueLabel = nullptr;
     // Generation progress surfaced in the status bar (right aligned).
     QWidget* m_meshProgressWidget = nullptr;
     QLabel* m_meshStateLabel = nullptr;
     QProgressBar* m_meshProgressBar = nullptr;
     QTimer* m_meshProgressHideTimer = nullptr;
+
+    // Permanent mesh summary (left) and empty-state hint.
+    QWidget* m_statusSidebar = nullptr;
+    QWidget* m_statusMeshDetails = nullptr;
+    QLabel* m_statusMeshName = nullptr;
+    QLabel* m_statusMeshType = nullptr;
+    QLabel* m_statusMeshPoints = nullptr;
+    QLabel* m_statusMeshTriangles = nullptr;
+    QLabel* m_statusEmptyHint = nullptr;
 
     // Sidebar
     QDockWidget* m_sidebarDock = nullptr;
@@ -210,10 +212,6 @@ private:
     void setSidebarSectionById(const QString& id);
     void ensureSectionPage(int section);
     sidebar::CfdCasePage* ensureCfdPage();
-    // Toolbar "Update: ..." control: label follows the controller's result
-    // update policy; the popup edits it and is blocked while a run is active.
-    void updateUpdatePolicyLabel();
-    void syncUpdatePolicyControls();
     PlotWindow* ensurePlotWindow();
     // Both the CFD page and the plot surface are built lazily and in either
     // order, so their monitor wiring is established here once both exist.
@@ -247,7 +245,6 @@ private:
     QDockWidget* m_solverOutputDock = nullptr;
     QWidget* m_solverOutputContainer = nullptr;
     QTextEdit* m_solverOutputText = nullptr;
-    QCheckBox* m_solverWrapCheck = nullptr;
 
     // Plots — dockable viewport constrained to original viewport location (draggable inside central host only)
     PlotWindow* m_plotWindow = nullptr;

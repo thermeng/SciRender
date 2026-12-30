@@ -1,6 +1,7 @@
 #include "app/cli_runner.h"
 
 #include "ui/controllers/cfd_controller.h"
+#include "cfd/mesher_service.h"
 
 #include <QEventLoop>
 #include <QObject>
@@ -95,6 +96,40 @@ int runHeadlessCase(const Options& options) {
         }
     }
     return exitCode;
+}
+
+int runHeadlessMesh(const Options& options) {
+    std::string err;
+    auto surf = cfd::surfaceFromStl(options.meshStl->string(), err);
+    if (err.size() || surf.tris.empty()) {
+        std::cerr << "Error: " << (err.empty() ? "empty surface" : err) << '\n';
+        return 1;
+    }
+    cfd::MesherRequest req;
+    req.volumeMesh = true;
+    req.hMin = options.baseSize.value_or(1.0);
+    req.preloadedSurface = surf;
+    if (options.prismLayers) req.remesh.prismLayers = (*options.prismLayers > 0);
+    if (options.prismLayers) req.remesh.prismLayerCount = *options.prismLayers;
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    if (!out.result.error.empty()) {
+        std::cerr << "Error: " << out.result.error << '\n';
+        return 1;
+    }
+    std::cout << out.report << '\n';
+    for (const auto& p : out.result.patches)
+        std::cout << "patch " << p.name << "=" << p.faceCount << "\n";
+    if (out.result.mesh3) {
+        const auto& g = out.result.mesh3->boundaryGroups();
+        auto it = g.find("wall");
+        if (it != g.end())
+            std::cout << "wallPatchTris=" << it->second.size()
+                      << " inputWallTris=" << out.previewSurface.tris.size() << "\n";
+        auto sit = g.find("stray");
+        if (sit != g.end())
+            std::cout << "strayTris=" << sit->second.size() << "\n";
+    }
+    return 0;
 }
 
 } // namespace cli

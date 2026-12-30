@@ -55,7 +55,7 @@ TEST_CASE("meshgen.curve_remesh.box_chains_stay_watertight") {
     const auto lim = curveLimits();
     const meshgen::TriIndex origIndex(box);
 
-    const auto r = meshgen::curveRemeshStage(box, origIndex, sizes, lim);
+    const auto r = meshgen::runCurveRemeshStage({box, origIndex, sizes, lim});
     CHECK(r.ok);
     CHECK(r.watertight);
     CHECK(r.curveChainsProcessed > 0);       // box corners are feature chains
@@ -76,7 +76,7 @@ TEST_CASE("meshgen.curve_remesh.cylinder_refines_rim_loops") {
     CHECK(subdivided.verts.size() > cyl.verts.size());
 
     const auto lim = curveLimits();
-    const auto r = meshgen::curveRemeshStage(cyl, origIndex, sizes, lim);
+    const auto r = meshgen::runCurveRemeshStage({cyl, origIndex, sizes, lim});
     CHECK(r.ok);
     CHECK(r.watertight);
     CHECK(r.curveChainsProcessed > 0);
@@ -102,7 +102,7 @@ TEST_CASE("meshgen.curve_remesh.empty_input_rejected") {
     const auto lim = curveLimits();
     const meshgen::TriIndex origIndex(empty);
 
-    const auto r = meshgen::curveRemeshStage(empty, origIndex, sizes, lim);
+    const auto r = meshgen::runCurveRemeshStage({empty, origIndex, sizes, lim});
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.error.empty());
 }
@@ -116,7 +116,7 @@ TEST_CASE("meshgen.curve_remesh.non_watertight_rejected") {
     const auto lim = curveLimits();
     const meshgen::TriIndex origIndex(tri);
 
-    const auto r = meshgen::curveRemeshStage(tri, origIndex, sizes, lim);
+    const auto r = meshgen::runCurveRemeshStage({tri, origIndex, sizes, lim});
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.error.empty());
 }

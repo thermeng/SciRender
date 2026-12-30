@@ -9,10 +9,12 @@
 #include <utility>
 
 namespace meshgen {
-ThinSurfaceResult thinSurfaceStage(
-    const SurfaceMesh& s, const SizeField& sizes, double featureAngleDeg,
-    double collapseFactor) {
-    ThinSurfaceResult r;
+RemeshStageResult runThinSurfaceStage(const RemeshStageInput& in) {
+    const SurfaceMesh& s = in.mesh;
+    const SizeField& sizes = in.sizes;
+    const double featureAngleDeg = in.lim.featureAngleDeg;
+    const double collapseFactor = in.lim.collapseFactor;
+    RemeshStageResult r;
     r.mesh = s;
 
     if (!triangleIndicesValid(s) || s.tris.empty() || s.verts.empty()) {

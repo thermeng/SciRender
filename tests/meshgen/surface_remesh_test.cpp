@@ -7,6 +7,7 @@
 #include "meshgen/size_field.h"
 #include "meshgen/surface_halfedge.h"
 #include "meshgen/surface_remesh.h"
+#include "meshgen/remesh_engine.h"  // white-box: uniqueEdges
 
 #include "surface_fixtures.h"
 

@@ -35,7 +35,9 @@ HalfEdgeIndex::HalfEdgeIndex(const SurfaceMesh& s, const HalfEdgeLimits& lim)
     vertTris_.assign(s.verts.size(), {});
     // Reserve incidence once: per-half-edge push_back into 40k+ short vectors
     // otherwise reallocates on every growth step (1->2->4->8).
-    edges_.reserve(tris_.size());
+    // ~1.5 edges per triangle; reserving for tris_.size() would rehash
+      // on every few edges.
+    edges_.reserve(tris_.size() * 3 / 2 + 1);
     {
         std::vector<std::uint32_t> degree(s.verts.size(), 0);
         for (const auto& t : tris_)
@@ -48,7 +50,17 @@ HalfEdgeIndex::HalfEdgeIndex(const SurfaceMesh& s, const HalfEdgeLimits& lim)
             const std::uint32_t a = t[e], b = t[(e + 1) % 3];
             vertTris_[a].push_back(static_cast<std::uint32_t>(ti));
             EdgeInfo& info = edges_[edgeKey(a, b)];
-            info.tris.push_back(static_cast<std::uint32_t>(ti));
+            if (info.count == 0) {
+                info.t[0] = static_cast<std::uint32_t>(ti);
+                info.count = 1;
+            } else if (info.count == 1) {
+                info.t[1] = static_cast<std::uint32_t>(ti);
+                info.count = 2;
+            } else {
+                if (info.all.empty()) info.all = {info.t[0], info.t[1]};
+                info.all.push_back(static_cast<std::uint32_t>(ti));
+                ++info.count;
+            }
         }
     }
     // Face normals (zero for a degenerate triangle). tris_ is prefiltered,
@@ -65,11 +77,12 @@ HalfEdgeIndex::HalfEdgeIndex(const SurfaceMesh& s, const HalfEdgeLimits& lim)
     }
     for (auto& [key, info] : edges_) {
         (void)key;
+        const EdgeTris tris = info.tris();
         info.dihedral = 0.0;
-        info.feature = info.tris.size() != 2;
+        info.feature = tris.size() != 2;
         if (!info.feature) {
-            const auto& n1 = normals_[info.tris[0]];
-            const auto& n2 = normals_[info.tris[1]];
+            const auto& n1 = normals_[tris[0]];
+            const auto& n2 = normals_[tris[1]];
             const double l1 = std::sqrt(n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]);
             const double l2 = std::sqrt(n2[0] * n2[0] + n2[1] * n2[1] + n2[2] * n2[2]);
             if (l1 <= 0.0 || l2 <= 0.0) {
@@ -125,10 +138,11 @@ std::vector<std::vector<std::uint32_t>> HalfEdgeIndex::vertexNormalGroups(
     const int stamp = ++groupStamp_;
     auto& seen = groupSeen_;
     // edges_ is immutable after construction, so cache the (v,u) incidence
-    // once per neighbour for this call. The same neighbour can appear in
-    // several tris of the fan; the previous by-value edgeTriangles()
-    // allocated a vector on every lookup.
-    std::unordered_map<std::uint32_t, const std::vector<std::uint32_t>*> edgeCache;
+    // once per neighbour for this call (by value: the view points into
+    // the index, which is not modified afterwards). The same neighbour
+    // can appear in several tris of the fan; the previous by-value
+    // edgeTriangles() allocated a vector on every lookup.
+    std::unordered_map<std::uint32_t, EdgeTris> edgeCache;
     for (const auto start : vertTris_[v]) {
         if (seen[start] == stamp) continue;
         std::vector<std::uint32_t> group;
@@ -140,15 +154,11 @@ std::vector<std::vector<std::uint32_t>> HalfEdgeIndex::vertexNormalGroups(
             group.push_back(ti);
             for (const auto u : tris_[ti]) {
                 if (u == v || isFeatureEdge(static_cast<std::uint32_t>(v), u)) continue;
-                auto cached = edgeCache.find(u);
-                const std::vector<std::uint32_t>* ets = nullptr;
-                if (cached == edgeCache.end()) {
-                    ets = &edgeTriangles(static_cast<std::uint32_t>(v), u);
-                    edgeCache.emplace(u, ets);
-                } else {
-                    ets = cached->second;
-                }
-                for (const auto tj : *ets)
+                auto it = edgeCache.find(u);
+                if (it == edgeCache.end())
+                    it = edgeCache.emplace(u, edgeTriangles(static_cast<std::uint32_t>(v), u)).first;
+                const EdgeTris& ets = it->second;
+                for (const auto tj : ets)
                     if (seen[tj] != stamp) {
                         seen[tj] = stamp;
                         stack.push_back(tj);

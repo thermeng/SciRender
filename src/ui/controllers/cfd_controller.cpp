@@ -328,7 +328,6 @@ bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
             << QString::number(r.curvatureAngleDeg, 'g', 17)
             << QString::number(r.maxChordalError, 'g', 17)
             << QString::number(r.gradationRate, 'g', 17)
-            << QString::number(r.surfaceGrowthRate, 'g', 17)
             << QString::number(r.minSurfaceSizeFraction, 'g', 17)
             << QString::number(r.useGrading ? 1 : 0)
             << QString::number(r.useQualityCleanup ? 1 : 0)
@@ -349,6 +348,7 @@ bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
     connect(w, &QFutureWatcher<cfd::MesherOutcome>::finished, this,
             [this, w, gen, sourcePath, previewKey]() {
         auto out = w->result();
+        m_lastDomain = out.domain; // FD-P0-4: keep the resolved domain for the viewport
         if (m_genWatcher == w) m_genWatcher = nullptr;
         w->deleteLater();
         m_generating.store(false);

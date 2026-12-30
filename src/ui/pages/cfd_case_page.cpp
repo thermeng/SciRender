@@ -1,4 +1,4 @@
-#include "ui/pages/cfd_case_page.h"
+﻿#include "ui/pages/cfd_case_page.h"
 
 #include "cfd/cfd_types.h"
 #include "cfd/mesh_quality.h"
@@ -7,6 +7,7 @@
 #include "ui/cfd_initialize_dialog.h"
 #include "ui/controllers/cfd_controller.h"
 #include "ui/panel_helpers.h"
+#include "ui/vector_input.h"
 #include "ui/widgets/scientific_spin_box.h"
 #include "ui_cfd_case_page.h"
 
@@ -26,8 +27,11 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QToolButton>
+#include <QWidgetAction>
 #include <QSpinBox>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -67,7 +71,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
         emit residualSeriesUpdated(iter, time, dim, cont, momU, momV, momW, k, omega, maxYPlus, hasTurb,
                                    energy, hasEnergy);
         if (hasTurb && maxYPlus > 50.0) {
-            log(QString("WARNING: max y+ = %1 — wall-adjacent cells are inside the log layer.\n"
+            log(QString("WARNING: max y+ = %1 â€” wall-adjacent cells are inside the log layer.\n"
                         "Refine the mesh near walls or enable wall functions for reliable turbulence results.")
                 .arg(maxYPlus, 0, 'g', 3));
         }
@@ -75,7 +79,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     connect(m_ctrl, &CfdController::finished, this, &CfdCasePage::onFinished);
     connect(m_ctrl, &CfdController::failed, this, &CfdCasePage::onFailed);
 
-    // ── Widgets ──────────────────────────────────────────────────────────────
+    // â”€â”€ Widgets â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     m_bcEditBtn = cfdUi.bcEditBtn;
     m_advancedBtn = cfdUi.advancedBtn;
@@ -91,6 +95,11 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
         b->setFixedHeight(sb::kControlHeight);
         b->setMinimumWidth(0);
     }
+    buildUpdateMenu();
+    connect(this, &CfdCasePage::runningChanged, this, [this](bool running) {
+        if (m_updateMenu) m_updateMenu->setEnabled(!running);
+    });
+    connect(this, &CfdCasePage::settingsChanged, this, [this]() { updateUpdatePolicyLabel(); });
 
     m_rho = cfdUi.rhoSpin;
     m_mu = cfdUi.muSpin;
@@ -119,10 +128,8 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_cp = cfdUi.cpSpin;
     m_conductivity = cfdUi.conductivitySpin;
     m_buoyancyCheck = cfdUi.buoyancyCheck;
-    m_gravityPreset = cfdUi.gravityPresetCombo;
-    m_gravityX = cfdUi.gravityXEdit;
-    m_gravityY = cfdUi.gravityYEdit;
-    m_gravityZ = cfdUi.gravityZEdit;
+    m_gravityRow = cfdUi.gravityRow;
+    m_gravityEdit = cfdUi.gravityEdit;
     m_beta = cfdUi.betaEdit;
     m_tRef = cfdUi.tRefEdit;
 
@@ -158,11 +165,8 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     auto applyEnergyDependent = [this, materialForm]() {
         const bool energyOn = m_energyCheck && m_energyCheck->isChecked();
         if (materialForm) {
-            // materialRow rows: 4 cp, 5 thermal k, 6 Boussinesq, 7 gravity
-            // preset, 8-10 gravity X/Y/Z, 11 Beta, 12 T reference.
-            // Use row indices: four of these fields live inside an HBox
-            // layout, so the widget overload reports them as invalid.
-            for (int row = 4; row <= 12; ++row)
+            // materialRow rows: 4 cp, 5 thermal k, 6 Beta, 7 T reference.
+            for (int row = 4; row <= 7; ++row)
                 materialForm->setRowVisible(row, energyOn);
         }
         syncBuoyancyControls();
@@ -174,7 +178,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     applyEnergyDependent();
     // Turbulence freestream values are now edited in the Initialize dialog.
 
-    // ── Time mode (steady / transient) ───────────────────────────────
+    // â”€â”€ Time mode (steady / transient) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     m_steadyRadio = cfdUi.steadyRadio;
     m_transientRadio = cfdUi.transientRadio;
     m_transientOptions = cfdUi.transientOptions;
@@ -203,12 +207,12 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     hideFormRow(m_tEndSpin);
     hideFormRow(m_outerCorrectorsSpin);
 
-    // ── Physics defaults ─────────────────────────────────────────────────────
+    // â”€â”€ Physics defaults â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Custom with the historical generic values; picking Air/Water fills in
     // the reference properties.
     m_rho->setText("1.0");
     m_mu->setText("0.01");
-    // ── Solver defaults ──────────────────────────────────────────────────────
+    // â”€â”€ Solver defaults â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     m_alphaU->setRange(0.01, 1.0); m_alphaU->setDecimals(2); m_alphaU->setValue(0.7);
     auto* thermalVal = new QDoubleValidator(0.0, 1e12, 10, m_cp);
     thermalVal->setNotation(QDoubleValidator::StandardNotation);
@@ -219,39 +223,17 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_conductivity->setValidator(condVal);
     m_conductivity->setText("0.026");
     // Boussinesq buoyancy controls (energy-gated).
-    if (m_gravityPreset) {
-        m_gravityPreset->addItems({tr("-Y (down)"), tr("-Z"), tr("+Y"), tr("+Z"), tr("Custom")});
-        m_gravityPreset->setCurrentIndex(0);
+    if (m_gravityEdit) {
+        m_gravityEdit->setText(sb::formatVec3(glm::vec3(0.0f, -9.81f, 0.0f)));
+        m_gravityEdit->setToolTip(tr("Gravity vector [x, y, z] in m/s\u00b2"));
+        connect(m_gravityEdit, &QLineEdit::editingFinished, this, [this]() { emit settingsChanged(); });
     }
-    auto* gravVal = new QDoubleValidator(-1e5, 1e5, 10, this);
-    gravVal->setNotation(QDoubleValidator::StandardNotation);
-    for (auto* e : {m_gravityX, m_gravityY, m_gravityZ}) {
-        if (e) e->setValidator(gravVal);
-    }
-    if (m_gravityX) m_gravityX->setText("0");
-    if (m_gravityY) m_gravityY->setText("-9.81");
-    if (m_gravityZ) m_gravityZ->setText("0");
     auto* betaVal = new QDoubleValidator(0.0, 1e12, 10, this);
     betaVal->setNotation(QDoubleValidator::StandardNotation);
     if (m_beta) { m_beta->setValidator(betaVal); m_beta->setText("0"); }
     auto* tRefVal = new QDoubleValidator(0.0, 1e12, 10, this);
     tRefVal->setNotation(QDoubleValidator::StandardNotation);
     if (m_tRef) { m_tRef->setValidator(tRefVal); m_tRef->setText("300"); }
-    if (m_gravityPreset) {
-        connect(m_gravityPreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-                [this](int idx) {
-                    static constexpr double kPresets[4][3] = {
-                        {0.0, -9.81, 0.0}, {0.0, 0.0, -9.81},
-                        {0.0, 9.81, 0.0}, {0.0, 0.0, 9.81}};
-                    if (idx >= 0 && idx < 4) {
-                        if (m_gravityX) m_gravityX->setText(QString::number(kPresets[idx][0], 'g', 10));
-                        if (m_gravityY) m_gravityY->setText(QString::number(kPresets[idx][1], 'g', 10));
-                        if (m_gravityZ) m_gravityZ->setText(QString::number(kPresets[idx][2], 'g', 10));
-                    }
-                    syncBuoyancyControls();
-                    emit settingsChanged();
-                });
-    }
     if (m_buoyancyCheck) {
         connect(m_buoyancyCheck, &QCheckBox::toggled, this, [this](bool) {
             syncBuoyancyControls();
@@ -267,7 +249,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     m_gradientScheme->setCurrentIndex(0);
     // Rhie-Chow is always on (no toggle).
 
-    // ── Time mode defaults ───────────────────────────────────────────────────
+    // â”€â”€ Time mode defaults â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     m_timeSchemeCombo->addItems({"Backward Euler", "BDF2"});
     m_timeSchemeCombo->setCurrentIndex(0);
     m_dtSpin->setRange(1e-12, 1e3);   m_dtSpin->setDecimals(9);  m_dtSpin->setValue(1e-3);
@@ -307,7 +289,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
         if (!f.isEmpty()) m_pvdFileEdit->setText(f);
     });
 
-    // ── Frame streaming from transient runs ──────────────────────────────────
+    // â”€â”€ Frame streaming from transient runs â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     m_frameTimer = new QTimer(this);
     m_frameTimer->setInterval(16);
     connect(m_frameTimer, &QTimer::timeout, this, [this]() {
@@ -354,7 +336,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     });
     // progress() -> onProgress() already refreshes pause/step button state.
 
-    // ── Advanced solver settings (dialog) ────────────────────────────────────
+    // â”€â”€ Advanced solver settings (dialog) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     // Built up front and kept hidden. collectSettings() reads it before every
     // run, so it must exist from the start; creating it lazily and reparenting
     // it on first open would leave a parented widget with no layout floating
@@ -383,7 +365,7 @@ CfdCasePage::CfdCasePage(RenderSettings* settings, QWidget* parent)
     // hard-coded index 0. applySettings() is also called from onCaseLoaded()
     // when a saved case overrides these defaults.
     applySettings(m_ctrl->settings());
-    // ── Signals ──────────────────────────────────────────────────────────────
+    // â”€â”€ Signals â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     connect(m_bcEditBtn, &QPushButton::clicked, this, &CfdCasePage::onEditBCs);
     connect(m_runBtn, &QPushButton::clicked, this, &CfdCasePage::onRun);
     connect(m_cancelBtn, &QPushButton::clicked, this, &CfdCasePage::onCancel);
@@ -402,13 +384,15 @@ void CfdCasePage::syncBuoyancyControls() {
     const bool energyOn = m_energyCheck && m_energyCheck->isChecked();
     const bool buoyOn = energyOn && m_buoyancyCheck && m_buoyancyCheck->isChecked();
     if (m_buoyancyCheck) m_buoyancyCheck->setEnabled(energyOn);
-    if (m_gravityPreset) m_gravityPreset->setEnabled(buoyOn);
+    // Gravity is only meaningful when Boussinesq buoyancy is active (which
+    // itself requires Passive Temperature). Resolve the header live because
+    // typography replaces .ui *Header labels with HeaderRule.
+    if (QWidget* gh = findChild<QWidget*>(QStringLiteral("gravityHeader")))
+        gh->setVisible(buoyOn);
+    if (m_gravityRow) m_gravityRow->setVisible(buoyOn);
+    if (m_gravityEdit) m_gravityEdit->setEnabled(buoyOn);
     if (m_beta) m_beta->setEnabled(buoyOn);
     if (m_tRef) m_tRef->setEnabled(buoyOn);
-    const bool custom = m_gravityPreset && m_gravityPreset->currentIndex() == 4;
-    for (auto* e : {m_gravityX, m_gravityY, m_gravityZ}) {
-        if (e) e->setEnabled(buoyOn && custom);
-    }
 }
 
 void CfdCasePage::syncTimeDependencies() {
@@ -545,7 +529,7 @@ void CfdCasePage::onSaveMaterial() {
     }
     refreshMaterialCombo(name);
     onMaterialSelected(name);
-    log(QString("Material '%1' saved (rho = %2 kg/m³, mu = %3 Pa·s, cp = %4 J/kgK, k = %5 W/mK).")
+    log(QString("Material '%1' saved (rho = %2 kg/mÂ³, mu = %3 PaÂ·s, cp = %4 J/kgK, k = %5 W/mK).")
             .arg(name).arg(rho).arg(mu).arg(m.cp).arg(m.conductivity));
 }
 
@@ -605,25 +589,8 @@ void CfdCasePage::applySettings(const cfd::CaseSettings& s) {
     if (m_buoyancyCheck) m_buoyancyCheck->setChecked(s.buoyancy);
     if (m_beta) m_beta->setText(QString::number(s.beta, 'g', 10));
     if (m_tRef) m_tRef->setText(QString::number(s.tRef, 'g', 10));
-    if (m_gravityX) m_gravityX->setText(QString::number(s.gravityX, 'g', 10));
-    if (m_gravityY) m_gravityY->setText(QString::number(s.gravityY, 'g', 10));
-    if (m_gravityZ) m_gravityZ->setText(QString::number(s.gravityZ, 'g', 10));
-    if (m_gravityPreset) {
-        static constexpr double kPresets[4][3] = {
-            {0.0, -9.81, 0.0}, {0.0, 0.0, -9.81}, {0.0, 9.81, 0.0}, {0.0, 0.0, 9.81}};
-        int preset = 4; // Custom
-        for (int i = 0; i < 4; ++i) {
-            if (std::abs(s.gravityX - kPresets[i][0]) < 1e-9
-                && std::abs(s.gravityY - kPresets[i][1]) < 1e-9
-                && std::abs(s.gravityZ - kPresets[i][2]) < 1e-9) {
-                preset = i;
-                break;
-            }
-        }
-        // Block signals so applying a preset does not rewrite the edits.
-        const QSignalBlocker blocker(m_gravityPreset);
-        m_gravityPreset->setCurrentIndex(preset);
-    }
+    if (m_gravityEdit)
+        m_gravityEdit->setText(sb::formatVec3(glm::vec3(s.gravityX, s.gravityY, s.gravityZ)));
     syncBuoyancyControls();
 
     m_advancedDlg->setSettings(s);
@@ -682,7 +649,7 @@ void CfdCasePage::onMeshLoaded() {
             S()->applyLoadedMesh(res.renderMesh, m_meshName.isEmpty() ? "CFD Mesh" : m_meshName);
         }
     }
-    log(QString("%1 — %2D, %3 patches")
+    log(QString("%1 â€” %2D, %3 patches")
                           .arg(m_meshName.isEmpty() ? "Mesh" : m_meshName)
                           .arg(res.dim)
                           .arg(res.patches.size()));
@@ -761,9 +728,16 @@ void CfdCasePage::collectSettings() {
         s.beta = v >= 0.0 ? v : 0.0;
     }
     if (m_tRef) s.tRef = readNumeric(m_tRef, s.tRef);
-    if (m_gravityX) s.gravityX = readNumeric(m_gravityX, s.gravityX);
-    if (m_gravityY) s.gravityY = readNumeric(m_gravityY, s.gravityY);
-    if (m_gravityZ) s.gravityZ = readNumeric(m_gravityZ, s.gravityZ);
+    if (m_gravityEdit) {
+        glm::vec3 g;
+        if (sb::parseVec3(m_gravityEdit->text(), g)) {
+            s.gravityX = g.x;
+            s.gravityY = g.y;
+            s.gravityZ = g.z;
+        } else {
+            m_gravityEdit->setText(sb::formatVec3(glm::vec3(s.gravityX, s.gravityY, s.gravityZ)));
+        }
+    }
 
     // Advanced dialog owns these fields.
     m_advancedDlg->collectInto(s);
@@ -952,6 +926,115 @@ void CfdCasePage::onInitialize() {
     if (m_runBtn) m_runBtn->setText("Run");
 }
 
+void CfdCasePage::buildUpdateMenu() {
+    m_updateMenu = new QMenu(tr("Update"), this);
+
+    auto* panel = new QWidget(m_updateMenu);
+    panel->setFixedWidth(180);
+    auto* panelLay = new QVBoxLayout(panel);
+    panelLay->setContentsMargins(8, 8, 8, 8);
+    panelLay->setSpacing(6);
+
+    auto* triggerRow = new QWidget(panel);
+    auto* triggerLay = new QHBoxLayout(triggerRow);
+    triggerLay->setContentsMargins(0, 0, 0, 0);
+    auto* triggerLabel = new QLabel(tr("Trigger"), triggerRow);
+    triggerLabel->setFixedWidth(72);
+    triggerLay->addWidget(triggerLabel);
+    m_updateModeCombo = new QComboBox(triggerRow);
+    m_updateModeCombo->addItem(tr("Time Steps"));
+    m_updateModeCombo->addItem(tr("Seconds"));
+    triggerLay->addWidget(m_updateModeCombo, 1);
+    panelLay->addWidget(triggerRow);
+
+    auto* valueRow = new QWidget(panel);
+    auto* valueLay = new QHBoxLayout(valueRow);
+    valueLay->setContentsMargins(0, 0, 0, 0);
+    m_updateValueLabel = new QLabel(tr("Iterations"), valueRow);
+    m_updateValueLabel->setFixedWidth(72);
+    valueLay->addWidget(m_updateValueLabel);
+    m_updateValueSpin = new QDoubleSpinBox(valueRow);
+    m_updateValueSpin->setRange(1.0, 1e6);
+    m_updateValueSpin->setDecimals(0);
+    valueLay->addWidget(m_updateValueSpin, 1);
+    panelLay->addWidget(valueRow);
+
+    auto* panelAction = new QWidgetAction(m_updateMenu);
+    panelAction->setDefaultWidget(panel);
+    m_updateMenu->addAction(panelAction);
+
+    connect(m_updateModeCombo, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, [this](int) { syncUpdatePolicyControls(); });
+    connect(m_updateValueSpin, qOverload<double>(&QDoubleSpinBox::valueChanged),
+            this, [this](double) { syncUpdatePolicyControls(); });
+
+    syncUpdatePolicyControls();
+}
+
+void CfdCasePage::updateUpdatePolicyLabel() {
+    cfd::CaseSettings::ResultUpdateMode mode = cfd::CaseSettings::ResultUpdateMode::EveryNSteps;
+    int steps = 1;
+    double seconds = 0.1;
+    bool transient = isTransient();
+    if (m_ctrl) {
+        const auto& s = m_ctrl->settings();
+        mode = s.resultUpdateMode;
+        steps = s.visualizationInterval;
+        seconds = s.resultUpdateTimeInterval;
+        if (!transient && mode != cfd::CaseSettings::ResultUpdateMode::EveryNSteps) {
+            mode = cfd::CaseSettings::ResultUpdateMode::EveryNSteps;
+            seconds = 0.0;
+            m_ctrl->setResultUpdatePolicy(
+                cfd::CaseSettings::ResultUpdateMode::EveryNSteps, steps, 0.0);
+        }
+    }
+    const bool toTime = mode == cfd::CaseSettings::ResultUpdateMode::EveryNTime;
+    if (m_updateModeCombo) {
+        m_updateModeCombo->blockSignals(true);
+        m_updateModeCombo->clear();
+        if (transient) {
+            m_updateModeCombo->addItem(tr("Time Steps"));
+            m_updateModeCombo->addItem(tr("Seconds"));
+            m_updateModeCombo->setCurrentIndex(toTime ? 1 : 0);
+            m_updateModeCombo->setEnabled(true);
+        } else {
+            m_updateModeCombo->addItem(tr("Iterations"));
+            m_updateModeCombo->setCurrentIndex(0);
+            m_updateModeCombo->setEnabled(false);
+        }
+        m_updateModeCombo->blockSignals(false);
+    }
+    if (m_updateValueSpin) {
+        m_updateValueSpin->blockSignals(true);
+        m_updateValueSpin->setDecimals(toTime ? 6 : 0);
+        m_updateValueSpin->setRange(toTime ? 0.0 : 1.0, 1e6);
+        m_updateValueSpin->setValue(toTime ? seconds : steps);
+        m_updateValueSpin->blockSignals(false);
+    }
+    if (m_updateValueLabel)
+        m_updateValueLabel->setText(toTime ? tr("Seconds") : (transient ? tr("Time Steps") : tr("Iterations")));
+    if (m_updateMenu) {
+        QString title = tr("Update");
+        if (toTime) title = tr("Update: %1 s").arg(seconds);
+        else if (transient) title = tr("Update: %1 Step").arg(steps);
+        else title = tr("Update: %1 Iteration").arg(steps);
+        m_updateMenu->setTitle(title);
+    }
+}
+
+void CfdCasePage::syncUpdatePolicyControls() {
+    if (m_updateModeCombo && m_updateValueSpin && m_ctrl && !m_ctrl->isRunning()) {
+        const bool transient = isTransient();
+        const bool toTime = transient && m_updateModeCombo->currentIndex() == 1;
+        m_ctrl->setResultUpdatePolicy(
+            toTime ? cfd::CaseSettings::ResultUpdateMode::EveryNTime
+                   : cfd::CaseSettings::ResultUpdateMode::EveryNSteps,
+            toTime ? 1 : static_cast<int>(m_updateValueSpin->value()),
+            toTime ? m_updateValueSpin->value() : 0.0);
+    }
+    updateUpdatePolicyLabel();
+}
+
 void CfdCasePage::onExport() {
     if (m_running && !(m_ctrl->isPaused() && m_ctrl->isPausedSettled())) {
         log("Pause the run before exporting.");
@@ -1011,7 +1094,7 @@ void CfdCasePage::loadMeshFromPath(const QString& path) {
 void CfdCasePage::loadCaseFromPath(const QString& path) {
     if (!m_ctrl || path.isEmpty()) return;
     if (m_ctrl->loadCase(path)) {
-        // onCaseLoaded() is invoked via the caseLoaded() signal — do NOT call it directly.
+        // onCaseLoaded() is invoked via the caseLoaded() signal â€” do NOT call it directly.
         if (S()) S()->addRecentFile(path);
     }
 }
@@ -1116,7 +1199,7 @@ void CfdCasePage::onFinished(const QString& summary) {
         const int step = m_ctrl->currentStep();
         const double t = m_ctrl->currentTime();
         if (step > 0 || t > 0.0) {
-            log(QString("%1 — step %2, t = %3 s").arg(summary).arg(step).arg(t, 0, 'g', 8));
+            log(QString("%1 â€” step %2, t = %3 s").arg(summary).arg(step).arg(t, 0, 'g', 8));
         } else {
             log(summary);
         }
@@ -1128,7 +1211,7 @@ void CfdCasePage::onFinished(const QString& summary) {
     if (!rm) { log("(no result mesh)"); return; }
     try {
         S()->applyLoadedMesh(rm, "cfd_solution", !cancelled);
-        log(cancelled ? "Cancelled (visualized)" : "(visualized)");
+        log(cancelled ? "Cancelled (visualized)" : "Visualized in viewport.");
     } catch (const std::exception& e) {
         log(QString("Visualize failed: %1").arg(e.what()));
     }
@@ -1146,3 +1229,4 @@ void CfdCasePage::onFailed(const QString& error) {
 }
 
 } // namespace sidebar
+

@@ -178,7 +178,7 @@ TEST_CASE("meshgen.quality.strict_min_face_quality_refuses_in_staged_driver") {
     auto surf = meshgen::fixtures::boxSurface({-1, -1, -1}, {1, 1, 1});
     const auto sizes = makeSizes(surf, 1.0); // coarse: no splits/collapses
     meshgen::RemeshLimits lim = qualityLimits(0.95, true); // box tris ~0.83 2r/R
-    lim.surfaceGrowthRate = 1.0;
+    lim.gradationRate = 1.0;
     meshgen::RemeshStageOptions opts;
     opts.useGrading = false;
     opts.useQualityCleanup = false;

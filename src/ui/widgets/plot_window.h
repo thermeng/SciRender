@@ -13,10 +13,10 @@
 #include "monitor_plot_widget.h"
 #include "monitor_panel.h"
 #include "ui/render_settings.h" // complete type: updateMonitorDisplay names PlotMonitorDisplay
+class QButtonGroup;
 class QComboBox;
 class QPushButton;
 class QStackedWidget;
-class QTabBar;
 class QToolButton;
 namespace FieldStore { struct Context; }
 
@@ -128,7 +128,7 @@ private:
                               const std::function<void(RenderSettings::PlotMonitorDisplay&)>& fn);
     QTimer* m_recomputeTimer = nullptr;
     // Canvas toolbar (built in ctor, refreshed in setMode).
-    QTabBar* m_modeTabs = nullptr;
+    QButtonGroup* m_modeGroup = nullptr;
     QPushButton* m_resetBtn = nullptr;
     QToolButton* m_logBtn = nullptr;
     QToolButton* m_legendBtn = nullptr;

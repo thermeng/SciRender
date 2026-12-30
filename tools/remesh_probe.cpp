@@ -6,7 +6,7 @@
 //
 // Usage:
 //   remesh_probe --stl samples/Cylinder.stl [--out out.stl]
-//   remesh_probe --stl in.stl --h-min 0.1 --min-size-frac 10 --growth 1.3 \
+//   remesh_probe --stl in.stl --h-min 0.1 --min-size-frac 10 --gradation 1.3 \
 //                --min-quality 0.05
 #include "cfd/mesher_service.h"
 #include "io/mesh_loader.h"
@@ -154,7 +154,7 @@ void usage(const char* exe) {
         "  --target-pct <double>       target surface size %% of Base Size (default 100)\n"
         "  --max-tet-pct <double>      max tet size %% of Base Size (default 10000)\n"
         "  --vol-growth <double>       volume growth rate 1.0-2.0 (default 1.2)\n"
-        "  --growth <double>           surface growth rate (1.0 off, 1.1-1.6; default 1.3)\n"
+        "  --gradation <double>        size gradation ratio (1.0 off, 1.1-1.6; default 1.3)\n"
         "  --min-quality <double>      min face quality 2r/R (0 off, default 0.05)\n"
         "  --volume                    also generate the volume mesh\n"
         "  --no-prisms                 with --volume: plain fill, no prism layers\n"
@@ -167,7 +167,7 @@ void usage(const char* exe) {
 
 int main(int argc, char** argv) {
     std::string stl, out;
-    double hMin = 0.0, minSizeFrac = 10.0, growth = 1.3, minQuality = 0.05;
+    double hMin = 0.0, minSizeFrac = 10.0, gradation = 1.3, minQuality = 0.05;
     double targetPct = 100.0, maxTetPct = 10000.0, volGrowth = 1.2;
     int gradingPasses = 0, cleanupPasses = 0;
     bool volume = false;
@@ -184,7 +184,7 @@ int main(int argc, char** argv) {
         else if (a == "--target-pct") targetPct = std::stod(next());
         else if (a == "--max-tet-pct") maxTetPct = std::stod(next());
         else if (a == "--vol-growth") volGrowth = std::stod(next());
-        else if (a == "--growth") growth = std::stod(next());
+        else if (a == "--gradation") gradation = std::stod(next());
         else if (a == "--min-quality") minQuality = std::stod(next());
         else if (a == "--grading-passes") gradingPasses = std::stoi(next());
         else if (a == "--cleanup-passes") cleanupPasses = std::stoi(next());
@@ -224,7 +224,7 @@ int main(int argc, char** argv) {
     req.remesh.useQualityCleanup = true;
     req.remesh.proximityRefinement = proximity;
     if (noPrisms) req.remesh.prismLayers = false;
-    req.remesh.surfaceGrowthRate = growth;
+    req.remesh.gradationRate = gradation;
     req.remesh.minSurfaceSizeFraction = minSizeFrac;
     req.remesh.minFaceQuality = minQuality;
     req.remesh.curvatureAngleDeg = 10.0;
@@ -239,10 +239,10 @@ int main(int argc, char** argv) {
     std::printf("== remesh_probe ==\n");
     printStats("input", inputStats);
     std::printf("request: grading=%d cleanup=%d "
-                "hMin=%g minSizeFrac=%g growth=%g minQuality=%g targetPct=%g maxTetPct=%g volGrowth=%g\n",
+                "hMin=%g minSizeFrac=%g gradation=%g minQuality=%g targetPct=%g maxTetPct=%g volGrowth=%g\n",
                 req.remesh.useGrading ? 1 : 0,
                 req.remesh.useQualityCleanup ? 1 : 0,
-                hMin, minSizeFrac, growth,
+                hMin, minSizeFrac, gradation,
                 minQuality, targetPct, maxTetPct, volGrowth);
 
     const auto t0 = std::chrono::steady_clock::now();

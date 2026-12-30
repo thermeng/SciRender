@@ -9,6 +9,7 @@
 // and is behavior-compatible; this driver is opt-in at the service/UI level.
 
 #include "meshgen/surface_remesh.h"
+#include "meshgen/remesh_engine.h"
 #include "meshgen/fix_edge_folds.h"
 #include "meshgen/thin_surface.h"
 #include "meshgen/curve_remesh.h"
@@ -83,15 +84,14 @@ struct RemeshStageReport {
     std::string error;
 };
 
+// Driver tuning only. Stage toggles and coarsenFactor are owned by
+// RemeshLimits; duplicating them here let the two drift apart (the service
+// used to set both).
 struct RemeshStageOptions {
     bool useGrading = false;
     bool useQualityCleanup = false;
-    bool useFixEdgeFolds = true;    // stage 1/7: Fix Edge Folds (on by default)
-    bool useThinSurface = true;     // stage 5/7: Thin Surface Processing (on by default)
-    bool useCurveRemesh = true;     // stage 5/7: Curve Remeshing (on by default)
     int gradingPasses = 8;
     int cleanupPasses = 8;
-    double coarsenFactor = 2.0;
 };
 
 struct RemeshStagedReport {

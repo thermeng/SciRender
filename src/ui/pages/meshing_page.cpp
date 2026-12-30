@@ -102,6 +102,59 @@ int intVal(const QLineEdit* le, int fallback) {
 
 } // namespace
 
+namespace {
+
+meshgen::FlowDir flowFromIndex(int i) {
+    switch (i) {
+        case 0: return meshgen::FlowDir::PosX;
+        case 1: return meshgen::FlowDir::NegX;
+        case 2: return meshgen::FlowDir::PosY;
+        case 3: return meshgen::FlowDir::NegY;
+        case 4: return meshgen::FlowDir::PosZ;
+        case 5: return meshgen::FlowDir::NegZ;
+        default: return meshgen::FlowDir::PosX; // invalid/missing -> safe default
+    }
+}
+
+cfd::DomainPreset presetFromIndex(int i) {
+    switch (i) {
+        case 0: return cfd::DomainPreset::Compact;
+        case 2: return cfd::DomainPreset::Large;
+        default: return cfd::DomainPreset::Standard;
+    }
+}
+
+QString fmt3(const std::array<double, 3>& v) {
+    return QStringLiteral("(%1, %2, %3)").arg(v[0], 0, 'g', 6).arg(v[1], 0, 'g', 6).arg(v[2], 0, 'g', 6);
+}
+
+QString flowUiName(meshgen::FlowDir f) {
+    switch (f) {
+        case meshgen::FlowDir::PosX: return QStringLiteral("+X");
+        case meshgen::FlowDir::NegX: return QStringLiteral("-X");
+        case meshgen::FlowDir::PosY: return QStringLiteral("+Y");
+        case meshgen::FlowDir::NegY: return QStringLiteral("-Y");
+        case meshgen::FlowDir::PosZ: return QStringLiteral("+Z");
+        case meshgen::FlowDir::NegZ: return QStringLiteral("-Z");
+    }
+    return QStringLiteral("+X");
+}
+
+QString presetUiName(cfd::DomainPreset p) {
+    switch (p) {
+        case cfd::DomainPreset::Compact: return QStringLiteral("Compact");
+        case cfd::DomainPreset::Large: return QStringLiteral("Large");
+        case cfd::DomainPreset::Standard:
+        default: return QStringLiteral("Standard");
+    }
+}
+
+void setCustomLine(QLineEdit* le, double v) {
+    if (le) le->setText(QString::number(v, 'g', 10));
+}
+
+} // namespace
+
 MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
                          QWidget* parent)
     : SidebarPage(settings, parent), m_ctrl(controller) {
@@ -115,6 +168,77 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     m_mesherHMin = ui.mesherHMin;
     m_mesherGenerate = ui.mesherGenerate;
     m_mesherVolumeMesh = ui.mesherVolumeMesh;
+
+    // FD-P0-3: Domain section (editable Mode / flow / preset, read-only
+    // resolved box/seed). Defaults (Auto, +X, Standard) reproduce the old
+    // hidden auto box.
+    domainMode = ui.domainMode;
+    domainFlow = ui.domainFlow;
+    domainPreset = ui.domainPreset;
+    domainCustomSection = ui.domainCustomSection;
+    domainCustomMinX = new QLineEdit;
+    domainCustomMaxX = new QLineEdit;
+    domainCustomMinY = new QLineEdit;
+    domainCustomMaxY = new QLineEdit;
+    domainCustomMinZ = new QLineEdit;
+    domainCustomMaxZ = new QLineEdit;
+    {
+        auto* grid = uikit::boundsGrid(ui.domainCustomBounds, domainCustomMinX,
+                                       domainCustomMaxX, domainCustomMinY,
+                                       domainCustomMaxY, domainCustomMinZ,
+                                       domainCustomMaxZ);
+        auto* hostLay = new QVBoxLayout(ui.domainCustomBounds);
+        hostLay->setContentsMargins(0, 0, 0, 0);
+        hostLay->addWidget(grid);
+    }
+    domainShowInViewport = ui.domainShowInViewport;
+    domainMode->addItem(tr("Auto"));
+    domainMode->addItem(tr("Custom"));
+    domainFlow->addItem(tr("+X"));
+    domainFlow->addItem(tr("-X"));
+    domainFlow->addItem(tr("+Y"));
+    domainFlow->addItem(tr("-Y"));
+    domainFlow->addItem(tr("+Z"));
+    domainFlow->addItem(tr("-Z"));
+    domainPreset->addItem(tr("Compact"));
+    domainPreset->addItem(tr("Standard"));
+    domainPreset->addItem(tr("Large"));
+    domainMode->setCurrentIndex(0);   // Auto
+    domainFlow->setCurrentIndex(0);   // +X
+    domainPreset->setCurrentIndex(1); // Standard
+    const auto onDomainChanged = [this]() {
+        // Show the custom bounds editor only in Custom mode. prefillCustomFromAuto()
+        // only fills the fields when they are all empty, so switching presets
+        // while editing never clobbers manual values.
+        const bool custom = domainMode && domainMode->currentIndex() == 1;
+        if (domainCustomSection) domainCustomSection->setVisible(custom);
+        if (custom) prefillCustomFromAuto();
+        refreshDomainPreview();
+    };
+    connect(domainMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onDomainChanged);
+    connect(domainFlow, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onDomainChanged);
+    connect(domainPreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onDomainChanged);
+    for (QLineEdit* le : {domainCustomMinX, domainCustomMaxX, domainCustomMinY,
+                         domainCustomMaxY, domainCustomMinZ, domainCustomMaxZ})
+        if (le) connect(le, &QLineEdit::editingFinished, this, [this] { refreshDomainPreview(); });
+    if (domainCustomSection) domainCustomSection->setVisible(false);
+    if (domainShowInViewport)
+        connect(domainShowInViewport, &QCheckBox::toggled, this, [this](bool on) {
+            applyDomainVisibility(on);
+        });
+    // FD-P0-4: keep the checkbox in sync when the viewport's context menu toggles
+    // the same RenderSettings flag (block signals so this cannot re-enter).
+    if (S() && domainShowInViewport)
+        connect(S(), &RenderSettings::domainBoxVisibleChanged, this, [this](bool on) {
+            if (!domainShowInViewport) return;
+            domainShowInViewport->blockSignals(true);
+            domainShowInViewport->setChecked(on);
+            domainShowInViewport->blockSignals(false);
+            // Keep the pushed preview in sync when the viewport menu flips
+            // the toggle (the page checkbox is the UI source for the box).
+            if (m_domainValid) refreshDomainPreview();
+        });
+    refreshDomainPreview();
 
     auto named = [](QWidget* w, const char* obj) { w->setObjectName(QString::fromUtf8(obj)); };
     named(m_mesherHMin, "mesherHMin");
@@ -147,7 +271,7 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     m_remesh.curvaturePtsPerCircle = ui.remeshPtsPerCircle;
     configLine(m_remesh.curvaturePtsPerCircle, 3, 360, 32, 0);
     m_remesh.maxCurvaturePtsPerCircle = ui.remeshMaxPtsPerCircle;
-    configLine(m_remesh.maxCurvaturePtsPerCircle, 0, 360, 0, 0);
+    configLine(m_remesh.maxCurvaturePtsPerCircle, 0, 360, 200, 0);
     m_remesh.curvatureDeviation = ui.remeshCurvatureDeviation;
     m_remesh.maxChordalError = ui.remeshCurvatureDeviationDist;
     configLine(m_remesh.maxChordalError, 0.0, 1e6, 0.01, 4);
@@ -155,7 +279,7 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     // Surface Proximity
     m_remesh.proximityRefinement = ui.remeshProximityOn;
     m_remesh.proximityPointsInGap = ui.remeshPointsInGap;
-    configLine(m_remesh.proximityPointsInGap, 1, 50, 3, 0);
+    configLine(m_remesh.proximityPointsInGap, 1, 50, 2, 0);
     m_remesh.proximitySearchFloorPct = ui.remeshSearchFloor;
     configLine(m_remesh.proximitySearchFloorPct, 0.0, 100.0, 0.0, 1);
     m_remesh.proximitySearchCeilingPct = ui.remeshSearchCeiling;
@@ -170,6 +294,12 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     configLine(m_remesh.minSurfaceSizeFraction, 0, 100, 10, 0);
     m_remesh.maxSizePct = ui.remeshMaxSizePct;
     configLine(m_remesh.maxSizePct, 100.0, 1000000.0, 1000.0, 0);
+    m_remesh.gradationRate = ui.remeshSizeGradation;
+    configLine(m_remesh.gradationRate, 0.0, 2.0, 1.3, 2);
+    m_remesh.volumeGrowthRate = ui.remeshVolumeGrowth;
+    configLine(m_remesh.volumeGrowthRate, 1.0, 2.0, 1.2, 2);
+    m_remesh.minFaceQuality = ui.remeshMinFaceQuality;
+    configLine(m_remesh.minFaceQuality, 0.0, 0.5, 0.05, 2);
     m_remesh.prisms = ui.remeshPrisms;
     m_remesh.prismLayers = ui.remeshPrismLayers;
     configIntLine(m_remesh.prismLayers, 1, 255, 3);
@@ -184,104 +314,52 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     m_remesh.prismMaxLayerEdge = ui.remeshPrismMaxLayerEdge;
     configLine(m_remesh.prismMaxLayerEdge, 0.0, 100.0, 0.0, 2);
     if (m_remesh.prisms)
-        connect(m_remesh.prisms, &QCheckBox::toggled, this, [this] { syncMesherControls(); });
-    if (m_mesherVolumeMesh)
-        connect(m_mesherVolumeMesh, &QCheckBox::toggled, this, [this] { syncMesherControls(); });
-    m_remesh.surfaceGrowthRate = ui.remeshSurfaceGrowth;
-    configLine(m_remesh.surfaceGrowthRate, 1.0, 2.0, 1.3, 2);
-    m_remesh.volumeGrowthRate = ui.remeshVolumeGrowth;
-    configLine(m_remesh.volumeGrowthRate, 1.0, 2.0, 1.2, 2);
-    m_remesh.minFaceQuality = ui.remeshMinFaceQuality;
-    configLine(m_remesh.minFaceQuality, 0.0, 0.5, 0.05, 3);
-
-    // Uniform field widths / label alignment are owned by the shared sidebar
-    // normalization (fixLayoutOverflow + configureResponsiveForm in setContent),
-    // matching the CFD page. Do not re-implement a per-page label column here.
-
-    // What each control does, in plain terms.
-    m_remesh.curvatureRefinement->setToolTip(tr("Refine edges where the surface curves."));
-    m_remesh.curvaturePtsPerCircle->setToolTip(
-        tr("# Pts/circle: triangles around a full circle at the tightest curvature. "
-           "Higher = finer on curved surfaces."));
-    m_remesh.maxCurvaturePtsPerCircle->setToolTip(
-        tr("Upper bound on the curvature refinement. 0 = no upper bound."));
-    m_remesh.curvatureDeviation->setToolTip(
-        tr("Also limit edge length by the deviation between the mesh and the true surface."));
-    m_remesh.maxChordalError->setToolTip(
-        tr("Maximum distance allowed between the meshed surface and the true surface."));
-    m_remesh.proximityRefinement->setToolTip(
-        tr("Refine where two surface sheets come close to each other."));
-    m_remesh.proximityPointsInGap->setToolTip(
-        tr("Number of cells wanted across the narrowest gap."));
-    m_remesh.proximitySearchFloorPct->setToolTip(
-        tr("Ignore gaps smaller than this (percent of Base Size)."));
-    m_remesh.proximitySearchCeilingPct->setToolTip(
-        tr("Ignore gaps larger than this (percent of Base Size)."));
-    m_remesh.proximitySearchDirection->setToolTip(
-        tr("Which side of the surface to search: inside, outside, or both."));
-    m_remesh.targetSurfaceSizePctSpin->setToolTip(
-        tr("Target edge length as a percentage of Base Size."));
-    m_remesh.minSurfaceSizeFraction->setToolTip(
-        tr("Smallest edge length as a percentage of Base Size. 0 or 100 = no floor."));
-    m_remesh.surfaceGrowthRate->setToolTip(
-        tr("How fast cells may grow away from refined regions on the surface. 1 = no growth."));
-    m_remesh.volumeGrowthRate->setToolTip(
-        tr("How fast volume cells may grow away from the surface. 1 = no growth."));
-    m_remesh.minFaceQuality->setToolTip(
-        tr("Surface remesh face quality (2r/R). 0 = report only. "
-           "Volume-mesh quality is reported/warned, not gated."));
-    m_remesh.prismLayers->setToolTip(
-        tr("Maximum prism layers per wall patch. Terraced stacks may use fewer layers "
-           "where the wall is tighter."));
-    m_remesh.prismThickness->setToolTip(
-        tr("Total prism stack thickness as a percentage of Base Size."));
-    m_remesh.prismMinThickness->setToolTip(
-        tr("Retract a prism stack thinner than this share of the total stack thickness "
-           "instead of leaving a sliver. 0 = off."));
-    m_remesh.prismGapFill->setToolTip(
-        tr("Largest share of a narrow gap (as a percentage of the gap) the prism stack may fill."));
-    m_remesh.prismMaxLayerEdge->setToolTip(
-        tr("Cap on the total prism height as a multiple of the shortest wall edge. "
-           "0 = no cap."));
-
-    // Dependent fields follow their checkbox (and the busy state).
-    for (QCheckBox* cb : {m_remesh.curvatureRefinement, m_remesh.curvatureDeviation,
-                          m_remesh.proximityRefinement})
-        if (cb) connect(cb, &QCheckBox::toggled, this, [this] { syncMesherControls(); });
-
-    // No collapsible cards on this page: sections stay plain labelled
-    // groups (headers styled by uikit::applyTypography in setContent). The
-    // collapsible conversion also swallowed trailing items (the Generate
-    // button) into the last section's body.
-
-    // One shared label column across every form, so all line-edit columns
-    // start and end at the same x on every section.
-    int sharedLabelWidth = 0;
-    for (QLabel* lbl : page->findChildren<QLabel*>())
-        if (lbl->objectName().endsWith(QStringLiteral("Label")))
-            sharedLabelWidth = std::max(sharedLabelWidth, lbl->sizeHint().width());
-    // Headroom: hints are measured before panel styling sets the param font.
-    sharedLabelWidth += 8;
-    for (QLabel* lbl : page->findChildren<QLabel*>())
-        if (lbl->objectName().endsWith(QStringLiteral("Label")))
-            lbl->setMinimumWidth(sharedLabelWidth);
-
-    // Extra height goes after the last section (the Generate button), not
-    // distributed between sections.
-    if (auto* rootLayout = qobject_cast<QVBoxLayout*>(page->layout())) {
-        for (QWidget* sec : {static_cast<QWidget*>(ui.sizingSection),
-                             static_cast<QWidget*>(ui.curvatureSection),
-                             static_cast<QWidget*>(ui.proximitySection),
-                             static_cast<QWidget*>(ui.volumePrismsSection),
-                             static_cast<QWidget*>(ui.mesherGenerate)})
-            if (sec) sec->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
-        rootLayout->addStretch();
+        connect(m_remesh.prisms, &QCheckBox::toggled, this, [this](bool) {
+            // Remember the user's choice; it is only applied when a volume
+            // mesh exists (the checkbox is disabled otherwise).
+            m_primsWant = m_remesh.prisms && m_remesh.prisms->isChecked();
+            syncMesherControls();
+        });
+    if (m_mesherVolumeMesh) {
+        connect(m_mesherVolumeMesh, &QCheckBox::toggled, this, [this](bool on) {
+            if (m_remesh.prisms) {
+                const bool want = on ? m_primsWant : false;
+                m_remesh.prisms->blockSignals(true);
+                m_remesh.prisms->setChecked(want);
+                m_remesh.prisms->setEnabled(on);
+                m_remesh.prisms->blockSignals(false);
+            }
+            updateGenerateLabel();
+            syncMesherControls();
+        });
     }
+    // Initial state: Prisms require a volume mesh (and default on with it).
+    if (m_remesh.prisms && m_mesherVolumeMesh) {
+        const bool volumeOn = m_mesherVolumeMesh->isChecked();
+        m_remesh.prisms->setEnabled(volumeOn);
+        m_remesh.prisms->setChecked(volumeOn && m_primsWant);
+    }
+    // Refinement toggles drive their option visibility/enable state live:
+    // when a refinement is off its option rows are hidden, not grayed out.
+    connect(m_remesh.curvatureRefinement, &QCheckBox::toggled,
+            this, &MeshingPage::syncMesherControls);
+    connect(m_remesh.proximityRefinement, &QCheckBox::toggled,
+            this, &MeshingPage::syncMesherControls);
+    connect(m_remesh.curvatureDeviation, &QCheckBox::toggled,
+            this, &MeshingPage::syncMesherControls);
+    syncMesherControls();
+    updateGenerateLabel();
 
     if (m_ctrl) {
         connect(m_ctrl, &CfdController::meshGenerationFinished, this, [this](bool ok) {
             if (!ok)
                 logMesherStatus(tr("Generation Failed: %1").arg(m_ctrl->lastError()));
+            if (ok && m_ctrl && m_ctrl->lastResolvedDomain().valid) {
+                const auto& d = m_ctrl->lastResolvedDomain();
+                logMesherStatus(tr("Resolved domain: min %1 max %2 seed %3 (flow %4)")
+                                    .arg(fmt3(d.min), fmt3(d.max), fmt3(d.seed),
+                                         QString(cfd::flowName(d.flow))));
+            }
             if (ok && m_ctrl->meshResult().mesh3) {
                 QString text = tr("Mesh Generated — %1 Cells")
                                    .arg(static_cast<qlonglong>(m_ctrl->meshResult().mesh3->nCells()));
@@ -317,10 +395,20 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
                 [this] { refreshMesherStlStatus(); });
 
     connect(m_mesherGenerate, &QPushButton::clicked, this, [this]() {
+        if (!m_domainValid) {
+            // Never silently fall back to Auto for an invalid Custom box:
+            // stay explicit and tell the user what to fix.
+            logMesherStatus(tr("Cannot generate: fix the domain bounds in the Domain section."));
+            return;
+        }
         if (m_ctrl && m_ctrl->generateFromStl(collectMesherRequest())) syncMesherControls();
     });
     refreshMesherStlStatus();
 
+    // Match CfdCasePage: keep the sections packed to the top of the scroll
+    // widget so collapsing refinement/prism options leaves no dead space.
+    if (auto* vbox = qobject_cast<QVBoxLayout*>(page->layout()))
+        vbox->addStretch();
     setContent(page, true);
 }
 
@@ -416,6 +504,9 @@ void MeshingPage::refreshMesherStlStatus() {
         }
     }
     syncMesherControls();
+    // FD-P0-3/4: the STL (or its repair) changed -> re-resolve and refresh the
+    // viewport box/preflight.
+    refreshDomainPreview();
 }
 
 void MeshingPage::syncMesherControls() {
@@ -423,38 +514,146 @@ void MeshingPage::syncMesherControls() {
     const bool running = m_ctrl && m_ctrl->isRunning();
     const bool idle = !generating && !running;
     if (m_mesherGenerate)
-        m_mesherGenerate->setEnabled(m_mesherWatertight && !generating && !running);
+        m_mesherGenerate->setEnabled(m_mesherWatertight && !generating && !running && m_domainValid);
     auto setEnabled = [](std::initializer_list<QWidget*> widgets, bool on) {
         for (QWidget* w : widgets)
             if (w) w->setEnabled(on);
     };
+    // Volume Growth and the Domain section only apply to a volume mesh.
+    const bool volumeOn = m_mesherVolumeMesh && m_mesherVolumeMesh->isChecked();
     setEnabled({m_remesh.curvatureRefinement, m_remesh.curvatureDeviation,
-                m_remesh.proximityRefinement, m_remesh.surfaceGrowthRate,
-                m_remesh.volumeGrowthRate,
+                m_remesh.proximityRefinement, m_remesh.gradationRate,
                 m_remesh.minSurfaceSizeFraction, m_remesh.targetSurfaceSizePctSpin,
                 m_remesh.maxSizePct, m_remesh.minFaceQuality}, idle);
+    if (auto* lbl = findChild<QWidget*>(QStringLiteral("remeshVolumeGrowthLabel")))
+        lbl->setVisible(volumeOn);
+    if (m_remesh.volumeGrowthRate) {
+        m_remesh.volumeGrowthRate->setVisible(volumeOn);
+        m_remesh.volumeGrowthRate->setEnabled(volumeOn && idle);
+    }
+    for (const char* name : {"domainHeader", "domainSection"})
+        if (auto* w = findChild<QWidget*>(QString::fromUtf8(name)))
+            w->setVisible(volumeOn);
     // Prism settings are shown only while prisms can actually be built
     // (Volume mesh + Prisms checked); hidden rows take no space at all.
     // While generating they stay visible but disabled.
     const bool showPrisms = m_remesh.prisms && m_remesh.prisms->isChecked()
                         && m_mesherVolumeMesh && m_mesherVolumeMesh->isChecked();
-    if (auto* prismForm = findChild<QFormLayout*>(QStringLiteral("prismForm")))
-        for (int row = 0; row < prismForm->rowCount(); ++row)
-            prismForm->setRowVisible(row, showPrisms);
+    if (auto* opts = findChild<QWidget*>(QStringLiteral("prismOptions")))
+        opts->setVisible(showPrisms);
     setEnabled({m_remesh.prismLayers, m_remesh.prismExpansion, m_remesh.prismThickness,
                 m_remesh.prismMinThickness, m_remesh.prismGapFill, m_remesh.prismMaxLayerEdge},
                showPrisms && idle);
-    const bool curvature =
-        idle && m_remesh.curvatureRefinement && m_remesh.curvatureRefinement->isChecked();
-    const bool deviation =
-        idle && m_remesh.curvatureDeviation && m_remesh.curvatureDeviation->isChecked();
-    const bool proximity =
-        idle && m_remesh.proximityRefinement && m_remesh.proximityRefinement->isChecked();
-    setEnabled({m_remesh.curvaturePtsPerCircle, m_remesh.maxCurvaturePtsPerCircle}, curvature);
-    setEnabled({m_remesh.maxChordalError}, deviation);
+    const bool curvatureOn =
+        m_remesh.curvatureRefinement && m_remesh.curvatureRefinement->isChecked();
+    const bool deviationOn =
+        m_remesh.curvatureDeviation && m_remesh.curvatureDeviation->isChecked();
+    const bool proximityOn =
+        m_remesh.proximityRefinement && m_remesh.proximityRefinement->isChecked();
+    // Off -> hidden rows (not disabled); on -> visible/enabled while idle.
+    // Hide the whole option container when its gate is off: the checkbox
+    // stays as the toggle and the section collapses with no leftover space.
+    if (auto* opts = findChild<QWidget*>(QStringLiteral("curvatureOptions")))
+        opts->setVisible(curvatureOn);
+    if (auto* opts = findChild<QWidget*>(QStringLiteral("deviationOptions")))
+        opts->setVisible(curvatureOn && deviationOn);
+    if (auto* opts = findChild<QWidget*>(QStringLiteral("proximityOptions")))
+        opts->setVisible(proximityOn);
+    setEnabled({m_remesh.curvaturePtsPerCircle, m_remesh.maxCurvaturePtsPerCircle},
+               curvatureOn && idle);
+    setEnabled({m_remesh.maxChordalError}, curvatureOn && deviationOn && idle);
     setEnabled({m_remesh.proximityPointsInGap, m_remesh.proximitySearchFloorPct,
                 m_remesh.proximitySearchCeilingPct, m_remesh.proximitySearchDirection},
-               proximity);
+               proximityOn && idle);
+}
+
+void MeshingPage::refreshDomainPreview() {
+    if (!domainMode || !domainFlow || !domainPreset) return;
+    if (m_mesherSurface.tris.empty()) {
+        m_domainValid = false;
+        if (S()) S()->clearDomainPreview();
+        syncMesherControls();
+        return;
+    }
+    cfd::DomainSettings ds;
+    ds.mode = (domainMode->currentIndex() == 1) ? cfd::DomainMode::Custom
+                                               : cfd::DomainMode::Auto;
+    ds.flow = flowFromIndex(domainFlow->currentIndex());
+    ds.preset = presetFromIndex(domainPreset->currentIndex());
+    if (ds.mode == cfd::DomainMode::Custom) {
+        bool ok = false, okMax = false;
+        ds.hasCustomBounds = true;
+        ds.customMin = {domainCustomMinX->text().toDouble(&ok),
+                        domainCustomMinY->text().toDouble(&ok),
+                        domainCustomMinZ->text().toDouble(&ok)};
+        // Re-parse max with its own flag so a bad min doesn't poison the max.
+        ds.customMax = {domainCustomMaxX->text().toDouble(&okMax),
+                        domainCustomMaxY->text().toDouble(&okMax),
+                        domainCustomMaxZ->text().toDouble(&okMax)};
+        if (!ok || !okMax) {
+            // Not a number: the resolver refuses the Custom box with an
+            // actionable error; never substitute Auto here.
+            ds.hasCustomBounds = false;
+        }
+    }
+    const auto [mn, mx] = cfd::surfaceBounds(m_mesherSurface);
+    const cfd::DomainResolution r = cfd::resolveDomain(mn, mx, ds);
+    if (!r.valid) {
+        m_domainValid = false;
+        // No persistent preflight panel: log the actionable error once per
+        // change, and hide the viewport box until the domain is valid.
+        if (S()) S()->clearDomainPreview();
+        syncMesherControls();
+        const QString err = QString::fromStdString(cfd::joinErrors(r.errors));
+        if (err != m_lastDomainError) {
+            m_lastDomainError = err;
+            logMesherStatus(tr("Invalid domain: %1").arg(err));
+        }
+        return;
+    }
+    m_lastDomainError.clear();
+    m_domainValid = true;
+    // Push the exact box Generate will use to the viewport (FD-P0-4).
+    if (S()) {
+        const bool show = domainShowInViewport && domainShowInViewport->isChecked();
+        S()->setDomainPreview(r.min, r.max, r.flow, show);
+    }
+    syncMesherControls();
+}
+
+
+void MeshingPage::prefillCustomFromAuto() {
+    auto allEmpty = true;
+    for (QLineEdit* le : {domainCustomMinX, domainCustomMaxX, domainCustomMinY,
+                         domainCustomMaxY, domainCustomMinZ, domainCustomMaxZ})
+        if (le && !le->text().isEmpty()) allEmpty = false;
+    if (!allEmpty) return;
+    if (m_mesherSurface.tris.empty()) return;
+    const auto [mn, mx] = cfd::surfaceBounds(m_mesherSurface);
+    cfd::DomainSettings autoDs; // defaults: Auto, +X, Standard 3/6/3
+    const auto r = cfd::resolveDomain(mn, mx, autoDs);
+    if (!r.valid) return;
+    setCustomLine(domainCustomMinX, r.min[0]);
+    setCustomLine(domainCustomMaxX, r.max[0]);
+    setCustomLine(domainCustomMinY, r.min[1]);
+    setCustomLine(domainCustomMaxY, r.max[1]);
+    setCustomLine(domainCustomMinZ, r.min[2]);
+    setCustomLine(domainCustomMaxZ, r.max[2]);
+}
+
+void MeshingPage::applyDomainVisibility(bool show) {
+    if (S()) S()->setShowDomainBox(show);
+}
+
+
+void MeshingPage::updateGenerateLabel() {
+    if (!m_mesherGenerate) return;
+    const bool volume = m_mesherVolumeMesh && m_mesherVolumeMesh->isChecked();
+    m_mesherGenerate->setText(volume ? tr("Generate Volume Mesh")
+                                    : tr("Generate Surface Preview"));
+    m_mesherGenerate->setToolTip(volume
+        ? tr("Build a volume mesh of the fluid domain.")
+        : tr("Build a surface remesh preview (no volume mesh)."));
 }
 
 cfd::MesherRequest MeshingPage::collectMesherRequest() const {
@@ -486,15 +685,15 @@ cfd::MesherRequest MeshingPage::collectMesherRequest() const {
     req.remesh.proximityRefinement =
         m_remesh.proximityRefinement && m_remesh.proximityRefinement->isChecked();
     req.remesh.proximityPointsInGap =
-        doubleVal(m_remesh.proximityPointsInGap, 3.0);
+        doubleVal(m_remesh.proximityPointsInGap, 2.0);
     req.remesh.proximitySearchFloorPct =
         doubleVal(m_remesh.proximitySearchFloorPct, 0.0);
     req.remesh.proximitySearchCeilingPct =
         doubleVal(m_remesh.proximitySearchCeilingPct, 10.0);
     req.remesh.proximitySearchDirection =
         m_remesh.proximitySearchDirection ? m_remesh.proximitySearchDirection->currentIndex() : 2;
-    req.remesh.surfaceGrowthRate =
-        doubleVal(m_remesh.surfaceGrowthRate, 1.3);
+    req.remesh.gradationRate =
+        doubleVal(m_remesh.gradationRate, 1.3);
     req.remesh.volumeGrowthRate =
         doubleVal(m_remesh.volumeGrowthRate, 1.2);
     req.remesh.minSurfaceSizeFraction =
@@ -516,6 +715,30 @@ cfd::MesherRequest MeshingPage::collectMesherRequest() const {
     req.remesh.minFaceQuality =
         doubleVal(m_remesh.minFaceQuality, 0.05);
     req.hMin = doubleVal(m_mesherHMin, 0.0);
+    // FD-P0-3: forward the editable domain (Mode / flow / preset / custom
+    // bounds) to the mesher; defaults reproduce the old hidden auto box.
+    cfd::DomainSettings ds;
+    ds.mode = (domainMode && domainMode->currentIndex() == 1) ? cfd::DomainMode::Custom
+                                                             : cfd::DomainMode::Auto;
+    ds.flow = flowFromIndex(domainFlow ? domainFlow->currentIndex() : 0);
+    ds.preset = presetFromIndex(domainPreset ? domainPreset->currentIndex() : 1);
+    if (ds.mode == cfd::DomainMode::Custom) {
+        bool ok = false, okMax = false;
+        ds.hasCustomBounds = true;
+        ds.customMin = {domainCustomMinX->text().toDouble(&ok),
+                        domainCustomMinY->text().toDouble(&ok),
+                        domainCustomMinZ->text().toDouble(&ok)};
+        ds.customMax = {domainCustomMaxX->text().toDouble(&okMax),
+                        domainCustomMaxY->text().toDouble(&okMax),
+                        domainCustomMaxZ->text().toDouble(&okMax)};
+        if (!ok || !okMax) {
+            // Never fall back to Auto: hand the mesher an incomplete Custom
+            // domain so it refuses with the actionable bounds error. The UI
+            // blocks Generate in this state (m_domainValid) anyway.
+            ds.hasCustomBounds = false;
+        }
+    }
+    req.domain = ds;
     return req;
 }
 

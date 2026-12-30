@@ -1,4 +1,4 @@
-#include "streamlines_page.h"
+﻿#include "streamlines_page.h"
 
 #include <QCheckBox>
 #include <QColorDialog>
@@ -25,7 +25,7 @@
 #include "io/mesh_loader.h"
 #include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
-#include "ui/plane_geometry_fields.h"
+#include "ui/vector_input.h"
 
 namespace sidebar {
 namespace {
@@ -133,9 +133,16 @@ void StreamlinesPage::buildContent() {
     flowLay->setContentsMargins(4, 4, 4, 4);
     flowLay->setSpacing(4);
 
+    // One form per tab keeps every label column the same width, so combo and
+    // slider rows line up instead of each slider form sizing its own column.
+    auto* flowForm = new QFormLayout;
+    flowForm->setContentsMargins(0, 0, 0, 0);
+    flowForm->setSpacing(6);
+    flowLay->addLayout(flowForm);
+
     auto* flowHeader = new QLabel(tr("Flow Field"));
     flowHeader->setObjectName("flowHeader");
-    flowLay->addWidget(flowHeader);
+    flowForm->addRow(flowHeader);
 
     m_streamlineCombo = new QComboBox;
     m_streamlineCombo->addItems(s->getAvailableVectors());
@@ -144,7 +151,7 @@ void StreamlinesPage::buildContent() {
     connect(m_streamlineCombo, &QComboBox::activated, s, [this, s](int) {
         s->setStreamlineVectorField(m_streamlineCombo->currentText());
     });
-    sb::addCtlRow(flowLay, "vectorFieldLabel", tr("Field"), m_streamlineCombo, 1);
+    sb::addCtlRow(flowForm, "vectorFieldLabel", tr("Field"), m_streamlineCombo);
 
     auto* directionCombo = new QComboBox;
     directionCombo->addItems({"Forward", "Backward", "Both"});
@@ -154,16 +161,16 @@ void StreamlinesPage::buildContent() {
     connect(directionCombo, &QComboBox::activated, s, [this, directionCombo, s](int) {
         s->setStreamlineDirection(directionCombo->currentText());
     });
-    sb::addCtlRow(flowLay, "directionLabel", tr("Direction"), directionCombo, 1);
+    sb::addCtlRow(flowForm, "directionLabel", tr("Direction"), directionCombo);
 
     auto* arrowsCb = new QCheckBox(tr("Show Direction Arrows"));
     arrowsCb->setChecked(s->getShowStreamlineArrows());
     connect(arrowsCb, &QCheckBox::toggled, s, &RenderSettings::setShowStreamlineArrows);
-    flowLay->addWidget(arrowsCb);
+    flowForm->addRow(arrowsCb);
 
     auto* arrowHeader = new QLabel(tr("Direction Arrows"));
     arrowHeader->setObjectName("arrowHeader");
-    flowLay->addWidget(arrowHeader);
+    flowForm->addRow(arrowHeader);
 
     auto* arrowSpacingSpin = uikit::sidebarNumeric(new QDoubleSpinBox);
     arrowSpacingSpin->setToolTip("Distance between arrows as a fraction of the dataset extent");
@@ -173,17 +180,11 @@ void StreamlinesPage::buildContent() {
     arrowSpacingSpin->setValue(s->getStreamlineArrowSpacingFrac());
     connect(arrowSpacingSpin, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
             s, &RenderSettings::setStreamlineArrowSpacingFrac);
-    sb::addCtlRow(flowLay, "arrowSpacingLabel", tr("Spacing"), arrowSpacingSpin, 1);
+    sb::addCtlRow(flowForm, "arrowSpacingLabel", tr("Spacing"), arrowSpacingSpin);
 
-    {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setSpacing(6);
-        flowLay->addLayout(form);
-        sb::sliderRow(form, "arrowSizeLabel", tr("Size"),
-                      s->getStreamlineArrowSize(), 0.01, 0.2, 2,
-                      [s](double v) { s->setStreamlineArrowSize(v); });
-    }
+    sb::sliderRow(flowForm, "arrowSizeLabel", tr("Size"),
+                  s->getStreamlineArrowSize(), 0.01, 0.2, 2,
+                  [s](double v) { s->setStreamlineArrowSize(v); });
 
     flowLay->addStretch();
     m_structuralControls.push_back(flowTab);
@@ -195,9 +196,14 @@ void StreamlinesPage::buildContent() {
     seedsLay->setContentsMargins(4, 4, 4, 4);
     seedsLay->setSpacing(4);
 
+    auto* seedsForm = new QFormLayout;
+    seedsForm->setContentsMargins(0, 0, 0, 0);
+    seedsForm->setSpacing(6);
+    seedsLay->addLayout(seedsForm);
+
     auto* seedHeader = new QLabel(tr("Seed Placement"));
     seedHeader->setObjectName("seedPlacementHeader");
-    seedsLay->addWidget(seedHeader);
+    seedsForm->addRow(seedHeader);
 
     m_seedModeCombo = new QComboBox;
     m_seedModeCombo->addItems({"Volume", "Surface", "Plane"});
@@ -211,7 +217,7 @@ void StreamlinesPage::buildContent() {
         if (idx == 2 && !s->getShowSeeds()) s->setShowSeeds(true);
         syncSeedControls();
     });
-    sb::addCtlRow(seedsLay, "seedModeLabel", tr("Mode"), m_seedModeCombo, 1);
+    sb::addCtlRow(seedsForm, "seedModeLabel", tr("Mode"), m_seedModeCombo);
 
     m_seedCountSpin = uikit::sidebarNumeric(new QSpinBox);
     m_seedCountSpin->setRange(1, 5000);
@@ -220,14 +226,14 @@ void StreamlinesPage::buildContent() {
     m_seedCountSpin->setToolTip("Number of seeds for Volume and Surface modes");
     connect(m_seedCountSpin, QOverload<int>::of(&QSpinBox::valueChanged),
             s, &RenderSettings::setSeedCount);
-    sb::addCtlRow(seedsLay, "seedCountLabel", tr("Seed Count"), m_seedCountSpin, 1);
+    sb::addCtlRow(seedsForm, "seedCountLabel", tr("Seed Count"), m_seedCountSpin);
 
     // Plane seeding: orientation preset, exact origin/normal, and a derived
     // position slider. All three edit the same canonical PlaneGeometry.
     m_planeSeedGroup = new QWidget;
-    auto* planeLay = new QVBoxLayout(m_planeSeedGroup);
+    auto* planeLay = new QFormLayout(m_planeSeedGroup);
     planeLay->setContentsMargins(0, 0, 0, 0);
-    planeLay->setSpacing(4);
+    planeLay->setSpacing(6);
 
     m_seedPresetCombo = new QComboBox;
     m_seedPresetCombo->addItems({"X", "Y", "Z", "Custom"});
@@ -238,17 +244,17 @@ void StreamlinesPage::buildContent() {
         s->setSeedPlane({s->getSeedPlaneOrigin(), sb::presetNormal(idx)});
         syncSeedControls();
     });
-    sb::addCtlRow(planeLay, "seedPlanePresetLabel", tr("Orientation"), m_seedPresetCombo, 1);
+    sb::addCtlRow(planeLay, "seedPlanePresetLabel", tr("Orientation"), m_seedPresetCombo);
 
     m_seedOriginEdit = new QLineEdit;
     m_seedOriginEdit->setPlaceholderText("[x, y, z]");
     m_seedOriginEdit->setText(sb::formatVec3(s->getSeedPlaneOrigin()));
-    sb::addCtlRow(planeLay, "seedPlaneOriginLabel", tr("Origin"), m_seedOriginEdit, 1);
+    sb::addCtlRow(planeLay, "seedPlaneOriginLabel", tr("Origin"), m_seedOriginEdit);
 
     m_seedNormalEdit = new QLineEdit;
     m_seedNormalEdit->setPlaceholderText("[x, y, z]");
     m_seedNormalEdit->setText(sb::formatVec3(s->getSeedPlaneNormal()));
-    sb::addCtlRow(planeLay, "seedPlaneNormalLabel", tr("Normal"), m_seedNormalEdit, 1);
+    sb::addCtlRow(planeLay, "seedPlaneNormalLabel", tr("Normal"), m_seedNormalEdit);
 
     auto applyPlaneFields = [this, s]() {
         glm::vec3 origin, normal;
@@ -261,11 +267,7 @@ void StreamlinesPage::buildContent() {
     connect(m_seedNormalEdit, &QLineEdit::editingFinished, this, applyPlaneFields);
 
     {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setSpacing(6);
-        planeLay->addLayout(form);
-        auto posRow = sb::sliderRow(form, "planePosLabel", tr("Plane Position"), 0.5, 0.0, 1.0, 3,
+        auto posRow = sb::sliderRow(planeLay, "planePosLabel", tr("Plane Position"), 0.5, 0.0, 1.0, 3,
             [s](double v) {
                 glm::vec3 bmin, bmax;
                 if (!meshBounds(s, bmin, bmax)) return;
@@ -282,51 +284,39 @@ void StreamlinesPage::buildContent() {
     m_seedGridU->setValue(s->getSeedPlaneCountU());
     m_seedGridU->setToolTip("Seeds across the plane (U axis)");
     connect(m_seedGridU, &QSpinBox::valueChanged, s, &RenderSettings::setSeedPlaneCountU);
-    sb::addCtlRow(planeLay, "seedsULabel", tr("Grid U"), m_seedGridU, 1);
+    sb::addCtlRow(planeLay, "seedsULabel", tr("Grid U"), m_seedGridU);
 
     m_seedGridV = uikit::sidebarNumeric(new QSpinBox);
     m_seedGridV->setRange(1, 200);
     m_seedGridV->setValue(s->getSeedPlaneCountV());
     m_seedGridV->setToolTip("Seeds across the plane (V axis)");
     connect(m_seedGridV, &QSpinBox::valueChanged, s, &RenderSettings::setSeedPlaneCountV);
-    sb::addCtlRow(planeLay, "seedsVLabel", tr("Grid V"), m_seedGridV, 1);
+    sb::addCtlRow(planeLay, "seedsVLabel", tr("Grid V"), m_seedGridV);
 
     m_showPlaneManipCb = new QCheckBox(tr("Show plane handles"));
     m_showPlaneManipCb->setToolTip("Hide the plane manipulator once the seed setup is final");
     m_showPlaneManipCb->setChecked(s->getShowSeedPlaneManipulator());
     connect(m_showPlaneManipCb, &QCheckBox::toggled, s, &RenderSettings::setShowSeedPlaneManipulator);
-    planeLay->addWidget(m_showPlaneManipCb);
+    planeLay->addRow(m_showPlaneManipCb);
 
-    seedsLay->addWidget(m_planeSeedGroup);
+    seedsForm->addRow(m_planeSeedGroup);
 
-    {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setSpacing(6);
-        seedsLay->addLayout(form);
-        sb::sliderRow(form, "jitterLabel", tr("Jitter"),
-                      s->getSeedJitter(), 0.0, 1.0, 2,
-                      [s](double v) { s->setSeedJitter(v); });
-    }
+    sb::sliderRow(seedsForm, "jitterLabel", tr("Jitter"),
+                  s->getSeedJitter(), 0.0, 1.0, 2,
+                  [s](double v) { s->setSeedJitter(v); });
 
     auto* markerHeader = new QLabel(tr("Seed Markers"));
     markerHeader->setObjectName("seedMarkersHeader");
-    seedsLay->addWidget(markerHeader);
+    seedsForm->addRow(markerHeader);
 
     m_showSeedsCb = new QCheckBox(tr("Show seeds"));
     m_showSeedsCb->setChecked(s->getShowSeeds());
     connect(m_showSeedsCb, &QCheckBox::toggled, s, &RenderSettings::setShowSeeds);
-    seedsLay->addWidget(m_showSeedsCb);
+    seedsForm->addRow(m_showSeedsCb);
 
-    {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setSpacing(6);
-        seedsLay->addLayout(form);
-        sb::sliderRow(form, "seedSizeLabel", tr("Size"),
-                      s->getSeedPointSize(), 1.0, 20.0, 1,
-                      [s](double v) { s->setSeedPointSize(v); });
-    }
+    sb::sliderRow(seedsForm, "seedSizeLabel", tr("Size"),
+                  s->getSeedPointSize(), 1.0, 20.0, 1,
+                  [s](double v) { s->setSeedPointSize(v); });
 
     auto* seedBtn = sb::createSwatchButton(tr("Seed Color"), s->getSeedPointColorQml(), nullptr);
     connect(seedBtn, &QPushButton::clicked, this, [seedBtn, s]() {
@@ -339,7 +329,7 @@ void StreamlinesPage::buildContent() {
         });
         dlg->open();
     });
-    seedsLay->addWidget(seedBtn);
+    seedsForm->addRow(seedBtn);
     seedsLay->addStretch();
     updateSeedRows();
     syncSeedControls();
@@ -352,9 +342,14 @@ void StreamlinesPage::buildContent() {
     lookLay->setSpacing(4);
     lookLay->setContentsMargins(4, 4, 4, 4);
 
+    auto* lookForm = new QFormLayout;
+    lookForm->setContentsMargins(0, 0, 0, 0);
+    lookForm->setSpacing(6);
+    lookLay->addLayout(lookForm);
+
     auto* lookHeader = new QLabel(tr("Appearance"));
     lookHeader->setObjectName("appearanceHeader");
-    lookLay->addWidget(lookHeader);
+    lookForm->addRow(lookHeader);
 
     auto* streamlineBtn = sb::createSwatchButton(tr("Line color"), s->getStreamlineColorQml(), nullptr);
     connect(streamlineBtn, &QPushButton::clicked, this, [streamlineBtn, s]() {
@@ -365,7 +360,7 @@ void StreamlinesPage::buildContent() {
         });
         dlg->open();
     });
-    lookLay->addWidget(streamlineBtn);
+    lookForm->addRow(streamlineBtn);
 
     auto* slColorModeCombo = new QComboBox;
     slColorModeCombo->setObjectName("streamlineColorModeCombo");
@@ -374,17 +369,11 @@ void StreamlinesPage::buildContent() {
     uikit::sidebarControl(slColorModeCombo);
     connect(slColorModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, &RenderSettings::setStreamlineColorMode);
-    sb::addCtlRow(lookLay, "slColorByLabel", tr("Color By"), slColorModeCombo, 1);
+    sb::addCtlRow(lookForm, "slColorByLabel", tr("Color By"), slColorModeCombo);
 
-    {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setSpacing(6);
-        lookLay->addLayout(form);
-        sb::sliderRow(form, "opacityLabel", tr("Opacity"),
-                      s->getStreamlineOpacity(), 0.0, 1.0, 2,
-                      [s](double v) { s->setStreamlineOpacity(v); });
-    }
+    sb::sliderRow(lookForm, "opacityLabel", tr("Opacity"),
+                  s->getStreamlineOpacity(), 0.0, 1.0, 2,
+                  [s](double v) { s->setStreamlineOpacity(v); });
 
     auto* styleCombo = new QComboBox;
     styleCombo->addItems({"Line", "Tube", "Ribbon"});
@@ -406,30 +395,24 @@ void StreamlinesPage::buildContent() {
             s->setStreamlineArrowSize(0.03);
         }
     });
-    sb::addCtlRow(lookLay, "streamlineStyleLabel", tr("Style"), styleCombo, 1);
+    sb::addCtlRow(lookForm, "streamlineStyleLabel", tr("Style"), styleCombo);
     m_structuralControls.push_back(styleCombo);
 
-    {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setSpacing(6);
-        lookLay->addLayout(form);
-        sb::sliderRow(form, "ribbonWidthLabel", tr("Ribbon Width"),
-                      s->getStreamlineRibbonWidth(), 0.0001, 0.01, 4,
-                      [s](double v) { s->setStreamlineRibbonWidth(v); });
-        sb::sliderRow(form, "taperFactorLabel", tr("Taper Factor"),
-                      s->getStreamlineTaperFactor(), 0.0, 0.8, 2,
-                      [s](double v) { s->setStreamlineTaperFactor(v); });
-    }
+    sb::sliderRow(lookForm, "ribbonWidthLabel", tr("Ribbon Width"),
+                  s->getStreamlineRibbonWidth(), 0.0001, 0.01, 4,
+                  [s](double v) { s->setStreamlineRibbonWidth(v); });
+    sb::sliderRow(lookForm, "taperFactorLabel", tr("Taper Factor"),
+                  s->getStreamlineTaperFactor(), 0.0, 0.8, 2,
+                  [s](double v) { s->setStreamlineTaperFactor(v); });
 
     auto* rangeHeader = new QLabel(tr("Color Range"));
     rangeHeader->setObjectName("colorRangeHeader");
-    lookLay->addWidget(rangeHeader);
+    lookForm->addRow(rangeHeader);
     auto* autoFitBtn = new QPushButton(tr("Auto-fit Ranges"));
     connect(autoFitBtn, &QPushButton::clicked, s, [s]() {
         s->resetStreamlineMagRangeOverride();
     });
-    lookLay->addWidget(autoFitBtn);
+    lookForm->addRow(autoFitBtn);
     lookLay->addStretch();
     tabs->addTab(lookTab, tr("Look"));
 
@@ -628,3 +611,4 @@ void StreamlinesPage::updateAnimationGate() {
 }
 
 } // namespace sidebar
+

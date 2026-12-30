@@ -33,13 +33,20 @@ meshgen::SizeField makeSizes(const meshgen::SurfaceMesh& s, double hMin) {
     return meshgen::SizeField(s, {mn[0], mn[1], mn[2]}, {mx[0], mx[1], mx[2]}, lim);
 }
 
+meshgen::RemeshLimits thinLimits() {
+    meshgen::RemeshLimits l;
+    l.featureAngleDeg = 45.0;
+    l.collapseFactor = 0.7;
+    return l;
+}
+
 } // namespace
 
 TEST_CASE("meshgen.thin_surface.noop_on_clean_watertight") {
     const auto box = meshgen::fixtures::boxSurface({-1.0, -1.0, -1.0}, {1.0, 1.0, 1.0});
     const auto sizes = makeSizes(box, 0.1);
 
-    const auto r = meshgen::thinSurfaceStage(box, sizes, 45.0, 0.7);
+    const auto r = meshgen::runThinSurfaceStage({box, meshgen::TriIndex(box), sizes, thinLimits()});
     CHECK(r.ok);
     CHECK(r.ran);
     // Box has 6 flat faces (each face is flat), but they're connected
@@ -56,7 +63,7 @@ TEST_CASE("meshgen.thin_surface.flat_surface_detection") {
     quad.verts = {{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0}, {1.0, 1.0, 0.0}, {0.0, 1.0, 0.0}};
     quad.tris = {{0, 1, 2}, {0, 2, 3}};
     const auto sizes = makeSizes(quad, 0.1);
-    const auto r = meshgen::thinSurfaceStage(quad, sizes, 45.0, 0.7);
+    const auto r = meshgen::runThinSurfaceStage({quad, meshgen::TriIndex(quad), sizes, thinLimits()});
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.error.empty());
 }
@@ -64,7 +71,7 @@ TEST_CASE("meshgen.thin_surface.flat_surface_detection") {
 TEST_CASE("meshgen.thin_surface.empty_input_rejected") {
     meshgen::SurfaceMesh empty;
     const auto sizes = makeSizes(empty, 0.1);
-    const auto r = meshgen::thinSurfaceStage(empty, sizes, 45.0, 0.7);
+    const auto r = meshgen::runThinSurfaceStage({empty, meshgen::TriIndex(empty), sizes, thinLimits()});
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.error.empty());
 }
@@ -72,7 +79,7 @@ TEST_CASE("meshgen.thin_surface.empty_input_rejected") {
 TEST_CASE("meshgen.thin_surface.sphere_has_no_flat_surfaces") {
     const auto sphere = meshgen::fixtures::uvSphere(1.0, 16, 16);
     const auto sizes = makeSizes(sphere, 0.1);
-    const auto r = meshgen::thinSurfaceStage(sphere, sizes, 45.0, 0.7);
+    const auto r = meshgen::runThinSurfaceStage({sphere, meshgen::TriIndex(sphere), sizes, thinLimits()});
     CHECK(r.ok);
     CHECK(r.ran); // stage executed
     // UV sphere: all face normals vary continuously, no flat regions
@@ -88,7 +95,7 @@ TEST_CASE("meshgen.thin_surface.coarsens_flat_caps") {
     const auto sizes = makeSizes(cyl, 0.2);
     const auto lim_hmin = sizes.hMin();
 
-    const auto r = meshgen::thinSurfaceStage(cyl, sizes, 45.0, 0.7);
+    const auto r = meshgen::runThinSurfaceStage({cyl, meshgen::TriIndex(cyl), sizes, thinLimits()});
     CHECK(r.ok);
     CHECK(r.ran);
     CHECK(r.numFlatSurfs > 0); // caps are flat regions

@@ -381,6 +381,21 @@ class TriIndex {
         return tri >= 0 ? static_cast<std::uint32_t>(tri) : UINT32_MAX;
     }
 
+    // Closest distance and the closest triangle id in ONE traversal, and
+    // bit-identical to calling closestTriangle() and distance() separately
+    // (same best triangle, same distance formula). The prism fill
+    // candidate filter calls both for every lattice point, so it was paying
+    // for two full BVH walks per point.
+    std::pair<double, std::uint32_t> distanceAndTriangle(const std::array<double, 3>& p) const {
+        if (!surf_ || bvh_.empty())
+            return {std::numeric_limits<double>::infinity(), UINT32_MAX};
+        int tri = -1;
+        const auto q = bvh_.closestPoint(p, &tri);
+        const double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+        return {std::sqrt(dx * dx + dy * dy + dz * dz),
+                tri >= 0 ? static_cast<std::uint32_t>(tri) : UINT32_MAX};
+    }
+
     // Distance from p to the indexed surface; +inf when empty.
     double distance(const std::array<double, 3>& p) const {
         if (!surf_ || bvh_.empty())

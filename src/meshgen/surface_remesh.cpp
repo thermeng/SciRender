@@ -1,4 +1,5 @@
 #include "meshgen/surface_remesh.h"
+#include "meshgen/remesh_engine.h"
 
 #include <algorithm>
 #include <cmath>
@@ -105,7 +106,6 @@ SurfaceMesh smoothPhase(SurfaceMesh cur, const TriIndex& origIndex,
 }
 SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& rep) {
     const HalfEdgeIndex idx(cur, {lim.featureAngleDeg});
-    SurfaceMesh out = cur;
     std::vector<char> usedTri(cur.tris.size(), 0);
     // Live edge set maintained across flips (O(1) average diagonal checks
     // instead of rescanning all triangles per candidate).
@@ -194,14 +194,14 @@ SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& re
         if (flipCreatesFeatureEdge(cur, idx, a, b, c, d, t1, t2, nt1, nt2,
                                    lim.featureAngleDeg))
             continue;
-        out.tris[t1] = nt1;
-        out.tris[t2] = nt2;
+        cur.tris[t1] = nt1;
+        cur.tris[t2] = nt2;
         edgeSet.erase(edgeKey64(a, b));
         edgeSet.insert(diagKey);
         usedTri[t1] = usedTri[t2] = 1;
         ++rep.flips;
     }
-    return out;
+    return cur;
 }
 SurfaceMesh cleanupPhase(const SurfaceMesh& cur, const TriIndex& origIndex,
                                 const SizeField& sizes, const RemeshLimits& lim,
@@ -209,6 +209,10 @@ SurfaceMesh cleanupPhase(const SurfaceMesh& cur, const TriIndex& origIndex,
     if (!(lim.coarsenFactor > 1.0)) return cur;
     SurfaceMesh out = cur;
     const double startArea = totalArea(cur);
+    if (!(startArea > 0.0)) return cur;
+    const double maxDrift = (std::isfinite(lim.maxAreaDrift) && lim.maxAreaDrift >= 0.0)
+                                ? lim.maxAreaDrift
+                                : 0.01;
     const int passes = std::max(1, maxPasses);
     for (int p = 0; p < passes; ++p) {
         const std::size_t facesBefore = out.tris.size();
@@ -216,7 +220,7 @@ SurfaceMesh cleanupPhase(const SurfaceMesh& cur, const TriIndex& origIndex,
         SurfaceMesh next = cleanupPass(out, origIndex, sizes, lim, rep);
         if (next.tris.size() == facesBefore) break; // stable / idempotent
         const double drift = std::fabs(totalArea(next) - startArea) / startArea;
-        if (drift > 0.01) {
+        if (drift > maxDrift) {
             // Roll back this batch; the previous out is within the limit.
             rep.collapses = collapsesBefore;
             break;
@@ -258,10 +262,19 @@ SurfaceMesh collapsePhase(SurfaceMesh cur, const TriIndex& origIndex,
     // opposite vertices, except cluster members (vertices within tiny
     // distance of an endpoint), which a sequential cluster collapse
     // merges in later steps of the same batch.
-    auto linkOk = [](const std::vector<std::uint32_t>& common,
-                     const std::vector<std::uint32_t>& opp, std::uint32_t a, std::uint32_t b,
-                     const std::vector<Pt>& verts, double hLocal) {
-        const double tiny2 = 0.05 * hLocal * 0.05 * hLocal;
+    // Extremely-tiny threshold: 5% of the local target, but at least 10%
+    // of the size floor when the target is at/near the floor. At a floored
+    // target (hLocal == hFloor, e.g. a trailing edge whose input stations
+    // sit ~0.75% of Base Size apart under a 10% floor) a plain 5%-of-hLocal
+    // threshold misses the near-duplicate pairs it exists to merge.
+    const double floor = sizes.hFloor();
+    const double tinyFloor = 0.1 * floor;
+    auto linkOk = [&](const std::vector<std::uint32_t>& common,
+                      const std::vector<std::uint32_t>& opp, std::uint32_t a, std::uint32_t b,
+                      const std::vector<Pt>& verts, double hLocal) {
+        const double tinyTol = std::max(0.05 * hLocal,
+                                        (hLocal <= 2.0 * floor) ? tinyFloor : 0.0);
+        const double tiny2 = tinyTol * tinyTol;
         for (const auto x : common) {
             if (std::binary_search(opp.begin(), opp.end(), x)) continue;
             auto nearPt = [&](const Pt& P, const Pt& Q) {
@@ -282,7 +295,8 @@ SurfaceMesh collapsePhase(SurfaceMesh cur, const TriIndex& origIndex,
         // stations) otherwise survives every pass as a needle strip. The
         // collapse target is projected back to the original surface, and
         // link/min-angle guards below still apply.
-        const bool tinyAll = len < 0.05 * hLocal;
+        const bool tinyAll = len < std::max(0.05 * hLocal,
+                                            (hLocal <= 2.0 * floor) ? tinyFloor : 0.0);
         if (!tinyAll &&
             (idx.isFeatureEdge(a, b) || idx.isFeatureVertex(a) || idx.isFeatureVertex(b)))
             continue;
@@ -300,6 +314,7 @@ SurfaceMesh collapsePhase(SurfaceMesh cur, const TriIndex& origIndex,
             if (isNew[a] && isNew[b]) continue;
             if (splitUndoRisk && (isNew[a] || isNew[b])) continue;
         }
+        if (!(len < lim.collapseFactor * hLocal)) continue;
         // Link condition: collapsing (a,b) must not pinch the surface.
         na.assign(idx.vertexNeighbours(a).begin(), idx.vertexNeighbours(a).end());
         nb.assign(idx.vertexNeighbours(b).begin(), idx.vertexNeighbours(b).end());
@@ -314,7 +329,7 @@ SurfaceMesh collapsePhase(SurfaceMesh cur, const TriIndex& origIndex,
         std::set_intersection(na.begin(), na.end(), nb.begin(), nb.end(),
                               std::back_inserter(common));
         if (!linkOk(common, opp, a, b, cur.verts, hLocal)) continue;
-        if (len < lim.collapseFactor * hLocal) cand.push_back({len, a, b});
+        cand.push_back({len, a, b});
     }
     std::sort(cand.begin(), cand.end(), [](const Cand& x, const Cand& y) { return x.len < y.len; });
 
@@ -477,7 +492,7 @@ GradingPassResult gradingPass(const SurfaceMesh& cur, const TriIndex& origIndex,
                                     const SizeField& sizes, const RemeshLimits& lim,
                                     int maxPasses ) {
     GradingPassResult result;
-    result.active = std::isfinite(lim.surfaceGrowthRate) && lim.surfaceGrowthRate > 1.0;
+    result.active = std::isfinite(lim.gradationRate) && lim.gradationRate > 1.0;
     if (!result.active) {
         result.mesh = cur;
         return result;
@@ -590,7 +605,7 @@ std::pair<SurfaceMesh, std::vector<std::uint32_t>> splitPhase(
             // (splitting every outlier creates new outliers), refining to the
             // min-size floor. The size stage already owns the absolute band.
             const double h = sizes.sizeAt(m);
-            shouldSplit = edgeLen(cur, a, b) > std::max(lim.surfaceGrowthRate * neighborMax, h);
+            shouldSplit = edgeLen(cur, a, b) > std::max(lim.gradationRate * neighborMax, h);
         } else {
             shouldSplit = edgeLen(cur, a, b) > lim.splitFactor * sizes.sizeAt(m);
         }
@@ -604,6 +619,7 @@ std::pair<SurfaceMesh, std::vector<std::uint32_t>> splitPhase(
         }
     }
     rep.splits += midpointOf.size();
+    if (midpointOf.empty()) return {std::move(cur), std::move(newVerts)};
     std::vector<std::array<std::uint32_t, 3>> tris;
     // Exactly F + 2 per split edge: every split edge is shared by two
     // triangles and adds one triangle to each. The old x2 under-reserved
@@ -712,6 +728,7 @@ RemeshReport remeshSurface(SurfaceMesh& surf, const SizeField& sizes,
     // Output quality against the active target (minFaceQuality == 0 means the
     // report is plain worst/sub-10 style; >0 counts faces below the target).
     applyQuality(rep, cur);
+    const std::size_t failedSubQuality = rep.subQualityTriangles;
     const bool qualityOk = !lim.strictMinFaceQuality || rep.subQualityTriangles == 0;
     const bool ok = watertight && drift <= lim.maxAreaDrift && qualityOk;
     rep.ok = ok;
@@ -720,9 +737,9 @@ RemeshReport remeshSurface(SurfaceMesh& surf, const SizeField& sizes,
             rep.error = "remesh broke watertightness";
         else if (drift > lim.maxAreaDrift)
             rep.error = "surface area drifted by " + std::to_string(drift * 100.0) + "%";
-        else if (lim.strictMinFaceQuality && rep.subQualityTriangles > 0)
+        else if (lim.strictMinFaceQuality && failedSubQuality > 0)
             rep.error = "strict min face quality: " +
-                        std::to_string(rep.subQualityTriangles) + " faces below " +
+                        std::to_string(failedSubQuality) + " faces below " +
                         std::to_string(lim.minFaceQuality);
         else
             rep.error = "surface not acceptable";

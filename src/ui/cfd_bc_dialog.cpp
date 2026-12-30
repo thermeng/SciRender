@@ -5,20 +5,20 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
-#include <QDoubleSpinBox>
+#include <QDoubleValidator>
 #include <QEvent>
 #include <QFont>
-#include <QFormLayout>
-#include <QFrame>
-#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QSizePolicy>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace {
 
@@ -56,7 +56,7 @@ QString labelForType(cfd::BCType type) {
 }
 
 // Conditions that take no parameters still deserve a line explaining what the
-// solver will do, so the empty right-hand pane never reads as "broken".
+// solver will do, so the pane never reads as "broken".
 const char* hintForType(cfd::BCType type) {
     switch (type) {
         case cfd::BCType::WallNoSlip:
@@ -72,17 +72,39 @@ const char* hintForType(cfd::BCType type) {
     }
 }
 
-// Fixed-pitch numerals keep the coefficient columns from shifting as values
-// change width; matches the range editor's spin boxes.
-QDoubleSpinBox* coefficientSpin(double value, QWidget* parent) {
-    auto* spin = new QDoubleSpinBox(parent);
-    spin->setRange(-1e6, 1e6);
-    spin->setDecimals(4);
-    spin->setValue(value);
-    spin->setMinimumWidth(84);
-    spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    spin->setFont(uikit::mono());
-    return spin;
+// Numeric fields are validated line edits (not spin boxes) so a stray scroll
+// wheel cannot change a boundary value; editingFinished clamps and reformats.
+QLineEdit* numericLine(double lo, double hi, double val, int dec, QWidget* parent) {
+    auto* le = new QLineEdit(parent);
+    auto* v = new QDoubleValidator(lo, hi, dec, le);
+    v->setNotation(QDoubleValidator::ScientificNotation);
+    le->setValidator(v);
+    le->setText(QString::number(val, 'f', dec));
+    le->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    le->setMinimumWidth(70);
+    le->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    uikit::markNumeric(le);
+    QObject::connect(le, &QLineEdit::editingFinished, le, [le, lo, hi, dec]() {
+        bool ok = false;
+        double d = le->text().toDouble(&ok);
+        if (!ok) d = lo;
+        le->setText(QString::number(std::clamp(d, lo, hi), 'f', dec));
+    });
+    return le;
+}
+
+double lineVal(const QLineEdit* le, double fallback) {
+    if (!le) return fallback;
+    bool ok = false;
+    double d = le->text().toDouble(&ok);
+    if (!ok) return fallback;
+    if (const auto* v = qobject_cast<const QDoubleValidator*>(le->validator()))
+        return std::clamp(d, v->bottom(), v->top());
+    return d;
+}
+
+void setLine(QLineEdit* le, double v) {
+    if (le) le->setText(QString::number(v, 'g', 6));
 }
 
 } // namespace
@@ -101,33 +123,22 @@ CfdBoundaryConditionsDialog::CfdBoundaryConditionsDialog(std::vector<cfd::PatchB
     auto* detail = new QWidget(this);
     buildDetail(detail);
 
-    auto* body = new QWidget(this);
-    auto* bodyLayout = new QHBoxLayout(body);
-    bodyLayout->setContentsMargins(0, 0, 0, 0);
-    bodyLayout->setSpacing(14);
-    bodyLayout->addWidget(m_table, 0);
-    bodyLayout->addWidget(uikit::vline(body));
-    bodyLayout->addWidget(detail, 1);
+    auto* root = new QVBoxLayout(this);
+    root->addWidget(m_table, 1);
+    root->addWidget(detail, 0);
 
-    auto* description = uikit::note(
-        "Assign a condition to each mesh patch. Select a patch to edit its parameters.", this);
-
-    auto* presetRow = new QHBoxLayout();
-    presetRow->setSpacing(6);
-    presetRow->addWidget(uikit::note("Presets", this));
     auto* allNoSlip = new QPushButton("All: No-slip", this);
     auto* allSlip = new QPushButton("All: Slip", this);
     auto* allSymmetry = new QPushButton("All: Symmetry", this);
-    for (QPushButton* b : {allNoSlip, allSlip, allSymmetry}) presetRow->addWidget(b);
-    presetRow->addStretch(1);
-
     auto* buttons = uikit::buttons(this, false);
 
-    auto* root = new QVBoxLayout(this);
-    root->addWidget(description);
-    root->addWidget(body, 1);
-    root->addLayout(presetRow);
-    root->addWidget(buttons);
+    auto* footer = new QHBoxLayout;
+    footer->setSpacing(6);
+    footer->addWidget(uikit::note("Presets", this));
+    for (QPushButton* b : {allNoSlip, allSlip, allSymmetry}) footer->addWidget(b);
+    footer->addStretch(1);
+    footer->addWidget(buttons);
+    root->addLayout(footer);
 
     // ── Wiring ───────────────────────────────────────────────────────────────
     connect(m_table, &QTableWidget::currentCellChanged, this,
@@ -160,11 +171,12 @@ CfdBoundaryConditionsDialog::CfdBoundaryConditionsDialog(std::vector<cfd::PatchB
         updateConditionVisibility();
     });
 
-    for (QDoubleSpinBox* spin : {m_u, m_v, m_w, m_normalVelocity, m_pressure, m_backflowU,
-                                 m_backflowV, m_backflowW, m_backflowK, m_backflowOmega,
-                                 m_intensity, m_viscosityRatio, m_temperature}) {
-        connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
-                [this](double) { if (!m_syncing) commitCurrent(); });
+    for (QLineEdit* le : {m_u, m_v, m_w, m_normalVelocity, m_pressure, m_backflowU,
+                          m_backflowV, m_backflowW, m_backflowK, m_backflowOmega,
+                          m_intensity, m_viscosityRatio, m_temperature}) {
+        connect(le, &QLineEdit::editingFinished, this, [this]() {
+            if (!m_syncing) commitCurrent();
+        });
     }
 
     connect(allNoSlip, &QPushButton::clicked, this, [this] { applyToAll(cfd::BCType::WallNoSlip); });
@@ -172,7 +184,17 @@ CfdBoundaryConditionsDialog::CfdBoundaryConditionsDialog(std::vector<cfd::PatchB
     connect(allSymmetry, &QPushButton::clicked, this, [this] { applyToAll(cfd::BCType::Symmetry); });
 
     if (!m_bcs.empty()) m_table->setCurrentCell(0, 0);
-    uikit::prepareDialog(this, 760, 470);
+    uikit::prepareDialog(this, 560, 380);
+}
+
+void CfdBoundaryConditionsDialog::applyTableTheme() {
+    if (!m_table) return;
+    // Explicit selection colors: without this the selected row keeps
+    // WindowText (dark) on the dark Highlight background.
+    m_table->setStyleSheet(
+        "QTableWidget::item:selected {"
+        " background: palette(highlight);"
+        " color: palette(highlightedText); }");
 }
 
 void CfdBoundaryConditionsDialog::buildTable() {
@@ -183,20 +205,18 @@ void CfdBoundaryConditionsDialog::buildTable() {
     m_table->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
     m_table->horizontalHeader()->setHighlightSections(false);
     m_table->verticalHeader()->setVisible(false);
-    m_table->verticalHeader()->setDefaultSectionSize(26);
+    m_table->verticalHeader()->setDefaultSectionSize(24);
     m_table->setShowGrid(false);
-    m_table->setAlternatingRowColors(true);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_table->setMinimumWidth(240);
-    m_table->setMaximumWidth(320);
+    m_table->setMinimumHeight(120);
     m_table->setRowCount(int(m_bcs.size()));
+    applyTableTheme();
 
     for (int row = 0; row < int(m_bcs.size()); ++row) {
         auto* nameItem = new QTableWidgetItem(QString::fromStdString(m_bcs[row].patchName));
         nameItem->setFlags(nameItem->flags() & ~Qt::ItemIsEditable);
-        const std::size_t faces = row < int(m_faceCounts.size()) ? m_faceCounts[row] : 0;
         m_table->setItem(row, 0, nameItem);
 
         auto* condItem = new QTableWidgetItem;
@@ -208,166 +228,167 @@ void CfdBoundaryConditionsDialog::buildTable() {
 
 void CfdBoundaryConditionsDialog::buildDetail(QWidget* detail) {
     auto* lay = new QVBoxLayout(detail);
-    lay->setContentsMargins(0, 0, 0, 0);
-    lay->setSpacing(8);
+    lay->setContentsMargins(0, 6, 0, 0);
+    lay->setSpacing(5);
 
     m_patchTitle = new QLabel(detail);
-    QFont titleFont = m_patchTitle->font();
-    titleFont.setPixelSize(13);
-    titleFont.setWeight(QFont::DemiBold);
-    m_patchTitle->setFont(titleFont);
-
     m_patchMeta = uikit::note(QString(), detail);
 
-    lay->addWidget(m_patchTitle);
-    lay->addWidget(m_patchMeta);
-    lay->addWidget(uikit::hline(detail));
+    auto* headRow = new QHBoxLayout;
+    headRow->setSpacing(8);
+    headRow->addWidget(m_patchTitle);
+    headRow->addWidget(m_patchMeta, 0, Qt::AlignBottom);
+    headRow->addStretch(1);
+    lay->addLayout(headRow);
+
+    // A labelled row helper: label in a fixed column, control expands.
+    const auto addRow = [detail, lay](const QString& label, QWidget* w) {
+        auto* row = new QHBoxLayout;
+        row->setSpacing(6);
+        auto* lbl = new QLabel(label, detail);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
+        row->addWidget(w, 1);
+        lay->addLayout(row);
+        return row;
+    };
 
     // ── Condition ──
-    auto* conditionForm = new QFormLayout;
-    conditionForm->setContentsMargins(0, 0, 0, 0);
-    conditionForm->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-    conditionForm->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    conditionForm->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
     m_typeCombo = new QComboBox(detail);
     for (const BcTypeInfo& info : kBcTypes) m_typeCombo->addItem(QString::fromUtf8(info.label));
-    conditionForm->addRow(uikit::note("Condition", detail), m_typeCombo);
-    lay->addLayout(conditionForm);
+    addRow("Condition", m_typeCombo);
 
     // ── Velocity (inlet / moving wall) ──
     m_velocitySection = new QWidget(detail);
     auto* velocityLay = new QVBoxLayout(m_velocitySection);
     velocityLay->setContentsMargins(0, 0, 0, 0);
-    velocityLay->setSpacing(4);
-    velocityLay->addWidget(uikit::header("Velocity", m_velocitySection));
+    velocityLay->setSpacing(5);
 
     m_velocitySpecCombo = new QComboBox(m_velocitySection);
     m_velocitySpecCombo->addItem("Components");
     m_velocitySpecCombo->addItem("Normal to boundary");
     {
-        auto* specForm = new QFormLayout;
-        specForm->setContentsMargins(0, 0, 0, 0);
-        specForm->addRow(uikit::note("Specification", m_velocitySection), m_velocitySpecCombo);
-        velocityLay->addLayout(specForm);
+        auto* specRow = new QWidget(m_velocitySection);
+        auto* specLay = new QHBoxLayout(specRow);
+        specLay->setContentsMargins(0, 0, 0, 0);
+        specLay->setSpacing(6);
+        auto* lbl = new QLabel("Specification", specRow);
+        lbl->setMinimumWidth(110);
+        specLay->addWidget(lbl);
+        specLay->addWidget(m_velocitySpecCombo, 1);
+        velocityLay->addWidget(specRow);
     }
 
-    m_u = coefficientSpin(0.0, m_velocitySection);
-    m_v = coefficientSpin(0.0, m_velocitySection);
-    m_w = coefficientSpin(0.0, m_velocitySection);
+    m_u = numericLine(-1e6, 1e6, 0.0, 4, m_velocitySection);
+    m_v = numericLine(-1e6, 1e6, 0.0, 4, m_velocitySection);
+    m_w = numericLine(-1e6, 1e6, 0.0, 4, m_velocitySection);
     m_componentsBox = new QWidget(m_velocitySection);
-    auto* componentsLay = new QVBoxLayout(m_componentsBox);
-    componentsLay->setContentsMargins(0, 0, 0, 0);
-    componentsLay->setSpacing(4);
     {
-        auto* grid = new QGridLayout;
-        grid->setContentsMargins(0, 0, 0, 0);
-        grid->setHorizontalSpacing(8);
-        grid->setVerticalSpacing(4);
+        auto* row = new QHBoxLayout(m_componentsBox);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(6);
         const char* axis[3] = {"U_x", "U_y", "U_z"};
-        QDoubleSpinBox* spins[3] = {m_u, m_v, m_w};
+        QLineEdit* edits[3] = {m_u, m_v, m_w};
+        auto* lbl = new QLabel("Velocity", m_componentsBox);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
         for (int c = 0; c < 3; ++c) {
-            grid->addWidget(uikit::note(QString::fromUtf8(axis[c]), m_velocitySection), 0, c * 2);
-            grid->addWidget(spins[c], 0, c * 2 + 1);
-            grid->setColumnStretch(c * 2 + 1, 1);
+            row->addWidget(new QLabel(QString::fromUtf8(axis[c]), m_componentsBox));
+            row->addWidget(edits[c], 1);
         }
-        componentsLay->addLayout(grid);
     }
     velocityLay->addWidget(m_componentsBox);
 
     m_normalBox = new QWidget(m_velocitySection);
-    auto* normalLay = new QVBoxLayout(m_normalBox);
-    normalLay->setContentsMargins(0, 0, 0, 0);
-    m_normalVelocity = coefficientSpin(1.0, m_normalBox);
     {
-        auto* normalForm = new QFormLayout;
-        normalForm->setContentsMargins(0, 0, 0, 0);
-        normalForm->addRow(uikit::note("Magnitude (normal)", m_normalBox), m_normalVelocity);
-        normalLay->addLayout(normalForm);
+        auto* row = new QHBoxLayout(m_normalBox);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(6);
+        auto* lbl = new QLabel("Magnitude", m_normalBox);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
+        m_normalVelocity = numericLine(-1e6, 1e6, 1.0, 4, m_normalBox);
+        row->addWidget(m_normalVelocity, 1);
     }
     m_normalBox->setVisible(false);
     velocityLay->addWidget(m_normalBox);
-     // Turbulence inlet values (velocity inlet only)
-     m_turbulenceBox = new QWidget(m_velocitySection);
-     auto* turbLay = new QVBoxLayout(m_turbulenceBox);
-     turbLay->setContentsMargins(0, 0, 0, 0);
-     turbLay->setSpacing(4);
-     turbLay->addWidget(uikit::note("Turbulence inlet", m_turbulenceBox));
-     m_intensity = coefficientSpin(5.0, m_turbulenceBox);
-     m_intensity->setRange(0.0, 100.0);
-     m_viscosityRatio = coefficientSpin(1.0, m_turbulenceBox);
-     {
-         auto* grid = new QGridLayout;
-         grid->setContentsMargins(0, 0, 0, 0);
-         grid->setHorizontalSpacing(8);
-         grid->setVerticalSpacing(4);
-         grid->addWidget(uikit::note("Intensity (%)", m_turbulenceBox), 0, 0);
-         grid->addWidget(m_intensity, 0, 1);
-         grid->addWidget(uikit::note("Viscosity Ratio", m_turbulenceBox), 0, 2);
-         grid->addWidget(m_viscosityRatio, 0, 3);
-         grid->setColumnStretch(1, 1);
-         grid->setColumnStretch(3, 1);
-         turbLay->addLayout(grid);
-     }
-     m_turbulenceBox->setVisible(m_turbulenceEnabled);
-     velocityLay->addWidget(m_turbulenceBox);
-     lay->addWidget(m_velocitySection);
+
+    // Turbulence inlet values (velocity inlet only)
+    m_turbulenceBox = new QWidget(m_velocitySection);
+    auto* turbLay = new QHBoxLayout(m_turbulenceBox);
+    turbLay->setContentsMargins(0, 0, 0, 0);
+    turbLay->setSpacing(6);
+    {
+        auto* lbl = new QLabel("Turbulence", m_turbulenceBox);
+        lbl->setMinimumWidth(110);
+        turbLay->addWidget(lbl);
+        turbLay->addWidget(new QLabel("Intensity (%)", m_turbulenceBox));
+        m_intensity = numericLine(0.0, 100.0, 5.0, 2, m_turbulenceBox);
+        turbLay->addWidget(m_intensity, 1);
+        turbLay->addWidget(new QLabel("Viscosity ratio", m_turbulenceBox));
+        m_viscosityRatio = numericLine(-1e6, 1e6, 1.0, 4, m_turbulenceBox);
+        turbLay->addWidget(m_viscosityRatio, 1);
+    }
+    m_turbulenceBox->setVisible(m_turbulenceEnabled);
+    velocityLay->addWidget(m_turbulenceBox);
+    lay->addWidget(m_velocitySection);
 
     // ── Pressure & backflow (pressure outlet) ──
     m_pressureSection = new QWidget(detail);
     auto* pressureLay = new QVBoxLayout(m_pressureSection);
     pressureLay->setContentsMargins(0, 0, 0, 0);
-    pressureLay->setSpacing(4);
-    pressureLay->addWidget(uikit::header("Pressure & backflow", m_pressureSection));
+    pressureLay->setSpacing(5);
 
-    m_pressure = coefficientSpin(0.0, m_pressureSection);
-    m_suppressBackflow = new QCheckBox("Suppress backflow", m_pressureSection);
+    m_pressure = numericLine(-1e6, 1e6, 0.0, 4, m_pressureSection);
     {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        form->addRow(uikit::note("Static pressure", m_pressureSection), m_pressure);
-        form->addRow(m_suppressBackflow);
-        pressureLay->addLayout(form);
+        auto* row = new QHBoxLayout;
+        row->setSpacing(6);
+        auto* lbl = new QLabel("Static pressure", m_pressureSection);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
+        row->addWidget(m_pressure, 1);
+        pressureLay->addLayout(row);
     }
+
+    m_suppressBackflow = new QCheckBox("Suppress backflow", m_pressureSection);
+    pressureLay->addWidget(m_suppressBackflow);
 
     m_backflowBox = new QWidget(m_pressureSection);
     auto* backflowLay = new QVBoxLayout(m_backflowBox);
-    backflowLay->setContentsMargins(0, 2, 0, 0);
-    backflowLay->setSpacing(4);
-    backflowLay->addWidget(uikit::note("Backflow velocity", m_backflowBox));
-    m_backflowU = coefficientSpin(0.0, m_backflowBox);
-    m_backflowV = coefficientSpin(0.0, m_backflowBox);
-    m_backflowW = coefficientSpin(0.0, m_backflowBox);
+    backflowLay->setContentsMargins(0, 0, 0, 0);
+    backflowLay->setSpacing(5);
+
+    m_backflowU = numericLine(-1e6, 1e6, 0.0, 4, m_backflowBox);
+    m_backflowV = numericLine(-1e6, 1e6, 0.0, 4, m_backflowBox);
+    m_backflowW = numericLine(-1e6, 1e6, 0.0, 4, m_backflowBox);
     {
-        auto* grid = new QGridLayout;
-        grid->setContentsMargins(0, 0, 0, 0);
-        grid->setHorizontalSpacing(8);
-        grid->setVerticalSpacing(4);
+        auto* row = new QHBoxLayout;
+        row->setSpacing(6);
         const char* axis[3] = {"U_x", "U_y", "U_z"};
-        QDoubleSpinBox* spins[3] = {m_backflowU, m_backflowV, m_backflowW};
+        QLineEdit* edits[3] = {m_backflowU, m_backflowV, m_backflowW};
+        auto* lbl = new QLabel("Backflow velocity", m_backflowBox);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
         for (int c = 0; c < 3; ++c) {
-            grid->addWidget(uikit::note(QString::fromUtf8(axis[c]), m_backflowBox), 0, c * 2);
-            grid->addWidget(spins[c], 0, c * 2 + 1);
-            grid->setColumnStretch(c * 2 + 1, 1);
+            row->addWidget(new QLabel(QString::fromUtf8(axis[c]), m_backflowBox));
+            row->addWidget(edits[c], 1);
         }
-        backflowLay->addLayout(grid);
+        backflowLay->addLayout(row);
     }
-    backflowLay->addWidget(uikit::note("Backflow turbulence", m_backflowBox));
-    m_backflowK = coefficientSpin(0.0, m_backflowBox);
-    m_backflowOmega = coefficientSpin(0.0, m_backflowBox);
+
+    m_backflowK = numericLine(-1e6, 1e6, 0.0, 4, m_backflowBox);
+    m_backflowOmega = numericLine(-1e6, 1e6, 0.0, 4, m_backflowBox);
     {
-        auto* grid = new QGridLayout;
-        grid->setContentsMargins(0, 0, 0, 0);
-        grid->setHorizontalSpacing(8);
-        grid->setVerticalSpacing(4);
-        grid->addWidget(uikit::note("Turbulent k", m_backflowBox), 0, 0);
-        grid->addWidget(m_backflowK, 0, 1);
-        grid->addWidget(uikit::note("Omega", m_backflowBox), 0, 2);
-        grid->addWidget(m_backflowOmega, 0, 3);
-        grid->setColumnStretch(1, 1);
-        grid->setColumnStretch(3, 1);
-        backflowLay->addLayout(grid);
+        auto* row = new QHBoxLayout;
+        row->setSpacing(6);
+        auto* lbl = new QLabel("Backflow turbulence", m_backflowBox);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
+        row->addWidget(new QLabel("Turbulent k", m_backflowBox));
+        row->addWidget(m_backflowK, 1);
+        row->addWidget(new QLabel("Omega", m_backflowBox));
+        row->addWidget(m_backflowOmega, 1);
+        backflowLay->addLayout(row);
     }
     pressureLay->addWidget(m_backflowBox);
     lay->addWidget(m_pressureSection);
@@ -376,18 +397,18 @@ void CfdBoundaryConditionsDialog::buildDetail(QWidget* detail) {
     m_thermalSection = new QWidget(detail);
     auto* thermalLay = new QVBoxLayout(m_thermalSection);
     thermalLay->setContentsMargins(0, 0, 0, 0);
-    thermalLay->setSpacing(4);
-    thermalLay->addWidget(uikit::header("Temperature", m_thermalSection));
+    thermalLay->setSpacing(5);
     m_thermalSpecified = new QCheckBox("Prescribed temperature", m_thermalSection);
-    m_temperature = coefficientSpin(300.0, m_thermalSection);
+    thermalLay->addWidget(m_thermalSpecified);
+    m_temperature = numericLine(-1e6, 1e6, 300.0, 4, m_thermalSection);
     {
-        auto* form = new QFormLayout;
-        form->setContentsMargins(0, 0, 0, 0);
-        form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
-        form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        form->addRow(m_thermalSpecified);
-        form->addRow(uikit::note("Temperature", m_thermalSection), m_temperature);
-        thermalLay->addLayout(form);
+        auto* row = new QHBoxLayout;
+        row->setSpacing(6);
+        auto* lbl = new QLabel("Temperature", m_thermalSection);
+        lbl->setMinimumWidth(110);
+        row->addWidget(lbl);
+        row->addWidget(m_temperature, 1);
+        thermalLay->addLayout(row);
     }
     lay->addWidget(m_thermalSection);
 
@@ -412,25 +433,25 @@ void CfdBoundaryConditionsDialog::loadCurrent() {
     const std::size_t faces = m_current < int(m_faceCounts.size()) ? m_faceCounts[m_current] : 0;
 
     m_patchTitle->setText(QString::fromStdString(bc.patchName));
-    m_patchMeta->setText(QString("%1 faces").arg(faces));
+    m_patchMeta->setText(QString("· %1 faces").arg(faces));
     m_typeCombo->setCurrentIndex(indexOfType(bc.type));
-    m_u->setValue(bc.u);
-    m_v->setValue(bc.v);
-    m_w->setValue(bc.w);
+    setLine(m_u, bc.u);
+    setLine(m_v, bc.v);
+    setLine(m_w, bc.w);
     m_velocitySpecCombo->setCurrentIndex(
         bc.velocitySpec == cfd::VelocitySpec::Normal ? 1 : 0);
-    m_normalVelocity->setValue(bc.normalVelocity);
-    m_pressure->setValue(bc.pressure);
+    setLine(m_normalVelocity, bc.normalVelocity);
+    setLine(m_pressure, bc.pressure);
     m_suppressBackflow->setChecked(bc.suppressBackflow);
-    m_backflowU->setValue(bc.backflowU);
-    m_backflowV->setValue(bc.backflowV);
-    m_backflowW->setValue(bc.backflowW);
-    m_backflowK->setValue(bc.backflowK);
-    m_backflowOmega->setValue(bc.backflowOmega);
-    if (m_intensity) m_intensity->setValue(bc.turbulenceIntensity * 100.0);
-    if (m_viscosityRatio) m_viscosityRatio->setValue(bc.turbulentViscosityRatio);
-    if (m_thermalSpecified) m_thermalSpecified->setChecked(bc.temperature.has_value());
-    if (m_temperature) m_temperature->setValue(bc.temperature.value_or(300.0));
+    setLine(m_backflowU, bc.backflowU);
+    setLine(m_backflowV, bc.backflowV);
+    setLine(m_backflowW, bc.backflowW);
+    setLine(m_backflowK, bc.backflowK);
+    setLine(m_backflowOmega, bc.backflowOmega);
+    setLine(m_intensity, bc.turbulenceIntensity * 100.0);
+    setLine(m_viscosityRatio, bc.turbulentViscosityRatio);
+    m_thermalSpecified->setChecked(bc.temperature.has_value());
+    setLine(m_temperature, bc.temperature.value_or(300.0));
     m_syncing = false;
 
     updateConditionVisibility();
@@ -441,23 +462,23 @@ void CfdBoundaryConditionsDialog::commitCurrent() {
 
     cfd::PatchBC& bc = m_bcs[m_current];
     bc.type = typeAt(m_typeCombo->currentIndex());
-    bc.u = m_u->value();
-    bc.v = m_v->value();
-    bc.w = m_w->value();
+    bc.u = lineVal(m_u, 0.0);
+    bc.v = lineVal(m_v, 0.0);
+    bc.w = lineVal(m_w, 0.0);
     bc.velocitySpec = (m_velocitySpecCombo->currentIndex() == 1)
         ? cfd::VelocitySpec::Normal : cfd::VelocitySpec::Components;
-    bc.normalVelocity = m_normalVelocity->value();
-    bc.pressure = m_pressure->value();
+    bc.normalVelocity = lineVal(m_normalVelocity, 1.0);
+    bc.pressure = lineVal(m_pressure, 0.0);
     bc.suppressBackflow = m_suppressBackflow->isChecked();
-    bc.backflowU = m_backflowU->value();
-    bc.backflowV = m_backflowV->value();
-    bc.backflowW = m_backflowW->value();
-    bc.backflowK = m_backflowK->value();
-    bc.backflowOmega = m_backflowOmega->value();
-    if (m_intensity) bc.turbulenceIntensity = m_intensity->value() / 100.0;
-    if (m_viscosityRatio) bc.turbulentViscosityRatio = m_viscosityRatio->value();
+    bc.backflowU = lineVal(m_backflowU, 0.0);
+    bc.backflowV = lineVal(m_backflowV, 0.0);
+    bc.backflowW = lineVal(m_backflowW, 0.0);
+    bc.backflowK = lineVal(m_backflowK, 0.0);
+    bc.backflowOmega = lineVal(m_backflowOmega, 0.0);
+    bc.turbulenceIntensity = lineVal(m_intensity, 5.0) / 100.0;
+    bc.turbulentViscosityRatio = lineVal(m_viscosityRatio, 1.0);
     if (m_thermalSpecified && m_thermalSpecified->isChecked())
-        bc.temperature = m_temperature->value();
+        bc.temperature = lineVal(m_temperature, 300.0);
     else
         bc.temperature.reset();
 }
@@ -476,7 +497,8 @@ void CfdBoundaryConditionsDialog::updateConditionVisibility() {
 
     const bool isVelocityInlet = (type == cfd::BCType::VelocityInlet);
     const bool normalMode = isVelocityInlet && m_velocitySpecCombo->currentIndex() == 1;
-    m_velocitySpecCombo->setVisible(isVelocityInlet);
+    if (QWidget* specRow = m_velocitySpecCombo->parentWidget())
+        specRow->setVisible(isVelocityInlet);
     m_componentsBox->setVisible(!normalMode);
     m_normalBox->setVisible(normalMode);
 
@@ -508,8 +530,11 @@ void CfdBoundaryConditionsDialog::applyToAll(cfd::BCType type) {
 
 void CfdBoundaryConditionsDialog::changeEvent(QEvent* ev) {
     QDialog::changeEvent(ev);
-    // palette()-based stylesheets (uikit::note / hline / vline) cache their
-    // resolved colour, so re-apply them when the OS light/dark theme flips
-    // while the dialog is open.
-    if (ev->type() == QEvent::PaletteChange) uikit::repolishTheme(this);
+    // palette()-based stylesheets (uikit::note / hline / the table selection
+    // rule) cache their resolved colour, so re-apply them when the OS
+    // light/dark theme flips while the dialog is open.
+    if (ev->type() == QEvent::PaletteChange) {
+        applyTableTheme();
+        uikit::repolishTheme(this);
+    }
 }

@@ -1409,6 +1409,10 @@ void Renderer::renderFrame() {
 
     double np = 0.1, fp = 100.0;
     glm::mat4 proj = computeProjection(deviceW, deviceH, np, fp);
+    // FD-P0-4: cache the view/projection for viewport 2D overlays (worldToScreen).
+    m_lastView = view;
+    m_lastProj = proj;
+    m_hasViewProj = true;
     nearPlane = np;
     farPlane = fp;
     if (m_state.orthographic && m_orthoRefDist <= 0.0)

@@ -9,30 +9,9 @@
 #include <cstdio>
 #include <cstring>
 
+#include "embedded_shaders.h"
+
 namespace {
-
-const char* vsSrc = R"(
-#version 460 core
-layout(location = 0) in vec2 aPos;
-layout(location = 1) in vec2 aUV;
-out vec2 vUV;
-void main() {
-    vUV = aUV;
-    gl_Position = vec4(aPos, 0.0, 1.0);
-}
-)";
-
-const char* fsSrc = R"(
-#version 460 core
-in vec2 vUV;
-uniform sampler2D uTex;
-out vec4 frag;
-void main() {
-    vec4 c = texture(uTex, vUV);
-    if (c.a < 0.02) discard;
-    frag = c;
-}
-)";
 
 enum class FontKind { Title, Tick };
 
@@ -113,7 +92,7 @@ bool ColorbarOverlay::init(std::span<const uint8_t> fontBytes) {
 }
 
 bool ColorbarOverlay::buildProgram() {
-    program_.reset(compileProgram(vsSrc, fsSrc, "ColorbarOverlay"));
+    program_.reset(compileProgram(colorbarOverlayVS, colorbarOverlayFS, "ColorbarOverlay"));
     if (!program_.has()) return false;
     samplerLoc_ = glGetUniformLocation(program_, "uTex");
     return true;

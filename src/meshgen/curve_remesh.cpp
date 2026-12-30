@@ -9,10 +9,12 @@
 #include <utility>
 
 namespace meshgen {
-CurveRemeshResult curveRemeshStage(
-    const SurfaceMesh& s, const TriIndex& origIndex, const SizeField& sizes,
-    const RemeshLimits& lim) {
-    CurveRemeshResult r;
+RemeshStageResult runCurveRemeshStage(const RemeshStageInput& in) {
+    const SurfaceMesh& s = in.mesh;
+    const TriIndex& origIndex = in.origIndex;
+    const SizeField& sizes = in.sizes;
+    const RemeshLimits& lim = in.lim;
+    RemeshStageResult r;
     r.mesh = s;
 
     if (!triangleIndicesValid(s) || s.tris.empty() || s.verts.empty()) {

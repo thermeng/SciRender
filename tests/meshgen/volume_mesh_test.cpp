@@ -644,6 +644,13 @@ TEST_CASE("meshgen.prism_volume.no_layers_fills_the_whole_domain") {
     CHECK(rep.frontTriangles == cyl.tris.size());
     CHECK(rep.frontRecovered == rep.frontTriangles);
     CHECK(rep.nonManifoldFaces == 0);
+    // Without prisms the wall faces weld at their jittered Delaunay
+    // positions; they must still be labelled "wall", never "stray".
+    // (No wall-size equality here: the fixture's top cap is coplanar with
+    // the box top, so those faces label as a box surface instead.)
+    const auto& groups = mesh.boundaryGroups();
+    CHECK(groups.count("stray") == 0);
+    CHECK(groups.count("wall") == 1);
     const double cylVol = 3.14159265358979323846 * 2.0;
     CHECK(rep.fluidVolume == doctest::Approx(64.0 - cylVol).epsilon(0.03));
 }

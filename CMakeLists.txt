@@ -1,8 +1,22 @@
-cmake_minimum_required(VERSION 3.19)
+﻿cmake_minimum_required(VERSION 3.19)
 project(SciRender LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Generate a header embedding the Qt-free overlay shaders (kept as separate
+# files under src/shaders) so RenderLib stays Qt-free while still shipping
+# them as string literals.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(SCIRENDER_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+execute_process(
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tools/gen_embedded_shaders.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}" "${SCIRENDER_GENERATED_DIR}/embedded_shaders.h"
+    RESULT_VARIABLE _gen_result
+)
+if(NOT _gen_result EQUAL 0)
+    message(FATAL_ERROR "Failed to generate embedded_shaders.h")
+endif()
 
 # ---------------------------------------------------------------------------
 # 0. Build switches
@@ -43,7 +57,7 @@ find_package(OpenMP REQUIRED)
 
 
 # ---------------------------------------------------------------------------
-# 1c. Optional CGNS — .cgns mesh import for CFD
+# 1c. Optional CGNS â€” .cgns mesh import for CFD
 #
 #     Vendored at vendor/cgns (4.5.2) + vendor/hdf5 (1.14.6). Build the static
 #     stack once with `python tools/build_vendored_deps.py`; it installs into
@@ -131,7 +145,7 @@ target_link_options(glad PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     target_include_directories(zlib PUBLIC "vendor/zlib")
 
     # -----------------------------------------------------------------------
-    # 3. CoreLib — parser, mesh, camera, colormaps   (Qt-free)
+    # 3. CoreLib â€” parser, mesh, camera, colormaps   (Qt-free)
     # -----------------------------------------------------------------------
     set(_scirender_corelib_sources
         src/core/Camera.cpp
@@ -177,7 +191,7 @@ target_link_options(CoreLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     endif()
 
     # -----------------------------------------------------------------------
-    # 3b. FvmCore — absorbed FVM solver (fvm_core) + CfdLib glue   (Qt-free)
+    # 3b. FvmCore â€” absorbed FVM solver (fvm_core) + CfdLib glue   (Qt-free)
     # -----------------------------------------------------------------------
     set(_scirender_fvmcore_sources
         src/mesh/Mesh.cpp
@@ -303,7 +317,7 @@ target_link_options(CfdLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     endif()
 
     # -----------------------------------------------------------------------
-    # 3b. MeshGenLib — surface remesher (Qt-free)
+    # 3b. MeshGenLib â€” surface remesher (Qt-free)
     # -----------------------------------------------------------------------
     set(_scirender_meshgenlib_sources
         src/meshgen/size_field.cpp
@@ -316,6 +330,8 @@ target_link_options(CfdLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
         src/meshgen/surface_repair.cpp
         src/meshgen/solid_normalization.cpp
         src/meshgen/surface_remesh_staged.cpp
+        src/meshgen/mesh_pipeline.cpp
+        src/meshgen/volume_meshing.cpp
         src/meshgen/triangle_quality.cpp
         src/meshgen/octree.cpp
         src/meshgen/volume_mesh.cpp
@@ -342,7 +358,7 @@ target_link_options(MeshGenLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     endif()
 
     # -----------------------------------------------------------------------
-    # 3c. RenderCore — the CPU-side of the render layer   (Qt-free)
+    # 3c. RenderCore â€” the CPU-side of the render layer   (Qt-free)
     #
     #     Streamline/vector-glyph set construction and the GL RAII helpers
     #     carry no Qt dependency, so they can be linked (and tested) without
@@ -376,6 +392,7 @@ target_link_options(MeshGenLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
     set_target_properties(RenderCore PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON INTERPROCEDURAL_OPTIMIZATION OFF)
 target_compile_options(RenderCore PRIVATE $<$<CONFIG:Release>:-Os -fno-lto>)
 target_link_options(RenderCore PRIVATE $<$<CONFIG:Release>:-fno-lto>)
+    target_include_directories(RenderCore PRIVATE ${SCIRENDER_GENERATED_DIR})
     target_link_libraries(RenderCore PUBLIC CoreLib glad)
     target_include_directories(RenderCore PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/stb")
     if(SCIRENDER_BUILD_TESTS)
@@ -391,7 +408,7 @@ endif()
 
 if(SCIRENDER_BUILD_APP OR SCIRENDER_BUILD_RENDERLIB)
     # -----------------------------------------------------------------------
-    # 4. RenderLib — renderer, GL managers, streamlines, glyphs, overlays
+    # 4. RenderLib â€” renderer, GL managers, streamlines, glyphs, overlays
     #    (Qt-free: links only CoreLib/RenderCore/glad/OpenGL)
     #
     #    All Qt-free libs are now built as shared libraries (DLLs on Windows).
@@ -445,6 +462,7 @@ target_link_options(RenderLib PRIVATE $<$<CONFIG:Release>:-fno-lto>)
             COMMENT "Copying RenderLib shared library next to test executables"
         )
     endif()
+    target_include_directories(RenderLib PRIVATE ${SCIRENDER_GENERATED_DIR})
     target_link_libraries(RenderLib PUBLIC CoreLib RenderCore glad OpenGL::GL)
 
 endif()
@@ -527,8 +545,8 @@ if(SCIRENDER_BUILD_APP)
         src/ui/forms/cfd_case_page.ui
         src/ui/panel_helpers.h
         src/ui/panel_helpers.cpp
-        src/ui/plane_geometry_fields.h
-        src/ui/plane_geometry_fields.cpp
+        src/ui/vector_input.h
+        src/ui/vector_input.cpp
         src/ui/pages/sidebar_page.h
         src/ui/pages/sidebar_page.cpp
         src/ui/pages/lighting_page.h
@@ -651,7 +669,7 @@ if(SCIRENDER_BUILD_APP)
             src/resources/icons/reset.svg
     )
 
-    # Bundled font for the bbox SDF atlas (DejaVu Sans, OFL — see
+    # Bundled font for the bbox SDF atlas (DejaVu Sans, OFL â€” see
     # src/resources/fonts/LICENSE-DejaVu.txt).
     qt_add_resources(SciRender "fonts"
         PREFIX "/"
@@ -684,13 +702,14 @@ if(SCIRENDER_BUILD_APP)
 endif()
 
 # ---------------------------------------------------------------------------
-# 9. Test Suite — one CTest row per doctest test case
+# 9. Test Suite â€” one CTest row per doctest test case
 # ---------------------------------------------------------------------------
 if(SCIRENDER_BUILD_TESTS)
     add_subdirectory(vendor/doctest)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
 
 
 

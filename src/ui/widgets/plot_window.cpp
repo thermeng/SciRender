@@ -8,7 +8,7 @@
 #include "render/passes/PlotKernel.h"
 #include <QVBoxLayout>
 #include <QHBoxLayout>
-#include <QTabBar>
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QMenu>
 #include <QPushButton>
@@ -108,28 +108,46 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
     m_stack->addWidget(linePage);
     m_stack->addWidget(m_monitors[0]->page());
     m_stack->addWidget(m_monitors[1]->page());
-    // --- canvas toolbar: mode tabs (row 1) + display/export (row 2) ---
+    // --- canvas toolbar: mode tabs and compact controls all on one row ---
     {
         auto* toolbar = new QWidget(this);
-        auto* tbRoot = new QVBoxLayout(toolbar);
-        tbRoot->setContentsMargins(0, 0, 0, 0);
-        tbRoot->setSpacing(4);
-        auto* tbModes = new QHBoxLayout;
-        tbModes->setSpacing(4);
-        m_modeTabs = new QTabBar(toolbar);
-        m_modeTabs->setTabsClosable(false);
-        const QStringList modeNames = {tr("Histogram"), tr("Line Plot"), tr("Residual"), tr("Reports")};
-        for (const QString& name : modeNames) m_modeTabs->addTab(name);
-        tbModes->addWidget(m_modeTabs);
-        connect(m_modeTabs, &QTabBar::currentChanged, this,
-                [this](int i) { if (i >= 0) requestMode(i); });
-        tbModes->addStretch(1);
-        tbRoot->addLayout(tbModes);
-
-        auto* tb = new QHBoxLayout;
+        auto* tb = new QHBoxLayout(toolbar);
+        tb->setContentsMargins(0, 0, 0, 0);
         tb->setSpacing(4);
-        tbRoot->addLayout(tb);
-        m_resetBtn = new QPushButton(tr("Reset view"), toolbar);
+        // Segmented control: exclusive toggle buttons, one per plot mode.
+        auto* modeBar = new QWidget(toolbar);
+        auto* modeLay = new QHBoxLayout(modeBar);
+        modeLay->setContentsMargins(0, 0, 0, 0);
+        modeLay->setSpacing(0);
+        // Fusion's native checkable-button state supplies the highlight colour;
+        // a palette()-based stylesheet can cache a stale colour across themes.
+        m_modeGroup = new QButtonGroup(this);
+        m_modeGroup->setExclusive(true);
+        const QStringList modeNames = {tr("Histogram"), tr("Line"), tr("Residual"), tr("Reports")};
+        const QStringList modeTips = {tr("Histogram"), tr("Line Plot"), tr("Residuals"), tr("Reports")};
+        for (int i = 0; i < modeNames.size(); ++i) {
+            auto* btn = new QToolButton(modeBar);
+            btn->setText(modeNames[i]);
+            btn->setToolTip(modeTips[i]);
+            btn->setCheckable(true);
+            btn->setFixedHeight(24);
+            m_modeGroup->addButton(btn, i);
+            modeLay->addWidget(btn);
+        }
+        connect(m_modeGroup, &QButtonGroup::idClicked, this,
+                [this](int i) { if (i >= 0) requestMode(i); });
+        tb->addWidget(modeBar);
+        tb->addSpacing(6);
+        auto compactTool = [](QToolButton* b) {
+            b->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            b->setFixedHeight(24);
+        };
+        m_resetBtn = new QPushButton(tr("Reset"), toolbar);
+        m_resetBtn->setFixedHeight(24);
+        m_resetBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        m_resetBtn->setMinimumWidth(0);
+        m_resetBtn->setMaximumWidth(
+            m_resetBtn->fontMetrics().horizontalAdvance(m_resetBtn->text()) + 16);
         m_resetBtn->setToolTip(tr("Reset zoom/pan (double-click canvas does the same)"));
         connect(m_resetBtn, &QPushButton::clicked, this, [this]() {
             if (m_mode >= 2) {
@@ -145,6 +163,7 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
         m_logBtn = new QToolButton(toolbar);
         m_logBtn->setText(tr("Log Y"));
         m_logBtn->setCheckable(true);
+        compactTool(m_logBtn);
         m_logBtn->setToolTip(tr("Logarithmic Y scale (only when all visible values are positive)"));
         connect(m_logBtn, &QToolButton::toggled, this, [this](bool on) {
             if (m_mode >= 2) setMonitorLogScale(static_cast<MonitorId>(m_mode - 2), on);
@@ -154,6 +173,7 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
         m_legendBtn = new QToolButton(toolbar);
         m_legendBtn->setText(tr("Legend"));
         m_legendBtn->setCheckable(true);
+        compactTool(m_legendBtn);
         connect(m_legendBtn, &QToolButton::toggled, this, [this](bool on) {
             if (m_mode >= 2) setMonitorLegendVisible(static_cast<MonitorId>(m_mode - 2), on);
             else if (m_mode == 1 && m_linePlot) m_linePlot->setLegendVisible(on);
@@ -162,6 +182,7 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
         m_gridBtn = new QToolButton(toolbar);
         m_gridBtn->setText(tr("Grid"));
         m_gridBtn->setCheckable(true);
+        compactTool(m_gridBtn);
         connect(m_gridBtn, &QToolButton::toggled, this, [this](bool on) {
             if (m_mode >= 2) setMonitorGridVisible(static_cast<MonitorId>(m_mode - 2), on);
             else if (m_mode == 1 && m_linePlot) m_linePlot->setGridVisible(on);
@@ -169,6 +190,7 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
         });
         tb->addWidget(m_gridBtn);
         m_xAxisCombo = new QComboBox(toolbar);
+        m_xAxisCombo->setFixedHeight(24);
         m_xAxisCombo->addItems({tr("Iteration"), tr("Time")});
         m_xAxisCombo->setToolTip(tr("Monitor X axis"));
         connect(m_xAxisCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int idx) {
@@ -178,6 +200,7 @@ PlotWindow::PlotWindow(RenderSettings* settings, QWidget* parent)
         tb->addStretch(1);
         auto* exportBtn = new QToolButton(toolbar);
         exportBtn->setText(tr("Export"));
+        compactTool(exportBtn);
         exportBtn->setPopupMode(QToolButton::MenuButtonPopup);
         auto* exportMenu = new QMenu(exportBtn);
         exportMenu->addAction(tr("CSV\u2026"), this, [this]() { exportCsv(); });
@@ -482,18 +505,21 @@ QStringList PlotWindow::monitorAvailableSeries(MonitorId id) const {
 }
 
 void PlotWindow::refreshToolbar() {
-    if (!m_modeTabs) return;
-    m_modeTabs->blockSignals(true);
-    m_modeTabs->setCurrentIndex(m_mode);
-    m_modeTabs->blockSignals(false);
+    if (!m_modeGroup) return;
+    if (auto* active = m_modeGroup->button(m_mode)) {
+        active->blockSignals(true);
+        active->setChecked(true);
+        active->blockSignals(false);
+    }
     const bool isMon = (m_mode >= 2);
     const bool isLine = (m_mode == 1);
     const bool isHist = (m_mode == 0);
-    if (m_resetBtn) m_resetBtn->setEnabled(isMon || isLine || isHist);
-    if (m_logBtn) m_logBtn->setEnabled(isMon || isLine);
-    if (m_legendBtn) m_legendBtn->setEnabled(isMon || isLine);
-    if (m_gridBtn) m_gridBtn->setEnabled(isMon || isLine || isHist);
-    if (m_xAxisCombo) m_xAxisCombo->setEnabled(isMon);
+    // Contextual controls: hide what the active canvas does not support.
+    if (m_resetBtn) m_resetBtn->setVisible(true);
+    if (m_logBtn) m_logBtn->setVisible(isMon || isLine);
+    if (m_legendBtn) m_legendBtn->setVisible(isMon || isLine);
+    if (m_gridBtn) m_gridBtn->setVisible(true);
+    if (m_xAxisCombo) m_xAxisCombo->setVisible(isMon);
     auto syncBtn = [](QToolButton* btn, bool v) {
         if (!btn) return;
         btn->blockSignals(true); btn->setChecked(v); btn->blockSignals(false);

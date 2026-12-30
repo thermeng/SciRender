@@ -25,6 +25,20 @@ struct HalfEdgeLimits {
 
 class HalfEdgeIndex {
   public:
+    // Incident triangles of an edge as a non-owning view (see
+    // edgeTriangles). Closed-manifold edges have at most two entries and
+    // point at inline storage; only non-manifold edges (>2) point at a
+    // heap vector, so building the index allocates nothing per edge.
+    struct EdgeTris {
+        const std::uint32_t* data = nullptr;
+        std::uint32_t count = 0;
+        std::uint32_t size() const { return count; }
+        bool empty() const { return count == 0; }
+        const std::uint32_t& operator[](std::uint32_t i) const { return data[i]; }
+        const std::uint32_t* begin() const { return data; }
+        const std::uint32_t* end() const { return data + count; }
+    };
+
     // Thread safety: construction and the const accessors that do not use the
     // traversal cache (nVerts/nTris/vertexTriangles/vertexNeighbours/
     // isFeatureEdge/dihedralDeg) are safe for concurrent reads.
@@ -41,14 +55,14 @@ class HalfEdgeIndex {
         return v < vertTris_.size() ? vertTris_[v] : empty;
     }
 
-    // Returns a reference stable for the lifetime of the index (edges_ is not
-    // modified after construction); callers must not hold it across a
-    // mutation (the class has none). A static empty vector is returned for
-    // absent edges.
-    const std::vector<std::uint32_t>& edgeTriangles(std::uint32_t a, std::uint32_t b) const {
-        static const std::vector<std::uint32_t> empty;
+    // Incident triangles of an edge as a non-owning view: empty for an
+    // absent edge, and stable for the lifetime of the index (edges_ is not
+    // modified after construction). Closed-manifold edges have at most two
+    // triangles, stored inline in EdgeInfo, so building the index allocates
+    // nothing per edge; only non-manifold edges (>2) keep a heap vector.
+    EdgeTris edgeTriangles(std::uint32_t a, std::uint32_t b) const {
         const auto it = edges_.find(edgeKey(a, b));
-        return it == edges_.end() ? empty : it->second.tris;
+        return it == edges_.end() ? EdgeTris{} : it->second.tris();
     }
 
     const std::vector<std::uint32_t>& vertexNeighbours(std::size_t v) const {
@@ -79,9 +93,16 @@ class HalfEdgeIndex {
 
   private:
     struct EdgeInfo {
-        std::vector<std::uint32_t> tris;
+        std::array<std::uint32_t, 2> t{};  // first two incident triangles
+        std::uint32_t count = 0;           // total incident triangles
+        std::vector<std::uint32_t> all;    // full list, only when count > 2
         double dihedral = 0.0;
         bool feature = false;
+
+        EdgeTris tris() const {
+            if (count <= 2) return EdgeTris{count != 0 ? t.data() : nullptr, count};
+            return EdgeTris{all.data(), static_cast<std::uint32_t>(all.size())};
+        }
     };
 
     static std::uint64_t edgeKey(std::uint32_t a, std::uint32_t b) {

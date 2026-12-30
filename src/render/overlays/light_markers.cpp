@@ -6,29 +6,12 @@
 #include "render/foundation/gl_raii.h"
 #include <cstring>
 
-// Simple solid-color shader for light-marker discs.
-static const char* markVS = R"(
-#version 460 core
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec3 aColor;
-uniform mat4 uMVP;
-out vec3 vColor;
-void main() {
-    vColor = aColor;
-    gl_Position = uMVP * vec4(aPos, 1.0);
-}
-)";
-static const char* markFS = R"(
-#version 460 core
-in vec3 vColor;
-out vec4 frag;
-void main() { frag = vec4(vColor, 1.0); }
-)";
+#include "embedded_shaders.h"
 
 LightMarkerOverlay::~LightMarkerOverlay() { shutdown(); }
 
 bool LightMarkerOverlay::buildProgram() {
-    markProgram.reset(compileProgram(markVS, markFS, "LightMarkers/mark"));
+    markProgram.reset(compileProgram(lightMarkersVS, lightMarkersFS, "LightMarkers/mark"));
     if (!markProgram.has()) return false;
     markMvpLoc = glGetUniformLocation(markProgram, "uMVP");
     GLint posLoc = glGetAttribLocation(markProgram, "aPos");

@@ -9,8 +9,8 @@
 
 class QCheckBox;
 class QComboBox;
-class QDoubleSpinBox;
 class QLabel;
+class QLineEdit;
 class QTableWidget;
 class QWidget;
 
@@ -41,6 +41,7 @@ protected:
 private:
     void buildTable();
     void buildDetail(QWidget* detail);
+    void applyTableTheme();
 
     void selectRow(int row);
     void loadCurrent();
@@ -67,27 +68,27 @@ private:
     QComboBox* m_velocitySpecCombo = nullptr;
     QWidget* m_componentsBox = nullptr;
     QWidget* m_normalBox = nullptr;
-    QDoubleSpinBox* m_normalVelocity = nullptr;
-    QDoubleSpinBox* m_u = nullptr;
-    QDoubleSpinBox* m_v = nullptr;
-    QDoubleSpinBox* m_w = nullptr;
-    QDoubleSpinBox* m_intensity = nullptr;       // inlet turbulence intensity (%)
-    QDoubleSpinBox* m_viscosityRatio = nullptr;  // turbulent viscosity ratio
+    QLineEdit* m_normalVelocity = nullptr;
+    QLineEdit* m_u = nullptr;
+    QLineEdit* m_v = nullptr;
+    QLineEdit* m_w = nullptr;
+    QLineEdit* m_intensity = nullptr;       // inlet turbulence intensity (%)
+    QLineEdit* m_viscosityRatio = nullptr;  // turbulent viscosity ratio
     QWidget* m_turbulenceBox = nullptr;
 
     QWidget* m_pressureSection = nullptr;
-    QDoubleSpinBox* m_pressure = nullptr;
+    QLineEdit* m_pressure = nullptr;
     QCheckBox* m_suppressBackflow = nullptr;
     QWidget* m_backflowBox = nullptr;
-    QDoubleSpinBox* m_backflowU = nullptr;
-    QDoubleSpinBox* m_backflowV = nullptr;
-    QDoubleSpinBox* m_backflowW = nullptr;
-    QDoubleSpinBox* m_backflowK = nullptr;
-    QDoubleSpinBox* m_backflowOmega = nullptr;
+    QLineEdit* m_backflowU = nullptr;
+    QLineEdit* m_backflowV = nullptr;
+    QLineEdit* m_backflowW = nullptr;
+    QLineEdit* m_backflowK = nullptr;
+    QLineEdit* m_backflowOmega = nullptr;
 
     QWidget* m_thermalSection = nullptr;
     QCheckBox* m_thermalSpecified = nullptr;
-    QDoubleSpinBox* m_temperature = nullptr;
+    QLineEdit* m_temperature = nullptr;
 
     QLabel* m_hint = nullptr;
 };

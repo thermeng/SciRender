@@ -11,6 +11,7 @@
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QGuiApplication>
+#include <QGridLayout>
 #include <QGroupBox>
 #include <QIcon>
 #include <QLabel>
@@ -25,6 +26,9 @@
 #include <QScreen>
 #include <QFormLayout>
 #include <QFrame>
+#include <QFormLayout>
+#include <QLayoutItem>
+#include <QPainter>
 #include <QStyle>
 #include <QSvgRenderer>
 #include <QHBoxLayout>
@@ -33,45 +37,109 @@
 
 namespace uikit {
 
-// Type scale is expressed relative to the base font so system text scaling
-// moves the whole UI together. 12/13/11 are the reference sizes at a 12px base.
+// All UI text uses the application's default font: no size scaling, weight
+// overrides, tracking or alternative families, so glyph spacing stays
+// consistent across every page and dialog.
 namespace {
 
-constexpr qreal kLabelFactor = 13.0 / 12.0;
-constexpr qreal kHeaderFactor = 13.0 / 12.0;
-constexpr qreal kNoteFactor = 11.0 / 12.0;
-constexpr qreal kMonoFactor = 11.0 / 12.0;
-constexpr qreal kHeaderSpacing = 0.2;
-
-QFont scaledFont(qreal factor, QFont::Weight weight, qreal letterSpacing) {
-    QFont f = QApplication::font();
-    if (f.pixelSize() > 0) {
-        f.setPixelSize(qMax(1, qRound(f.pixelSize() * factor)));
-    } else if (f.pointSizeF() > 0.0) {
-        f.setPointSizeF(qMax(0.1, f.pointSizeF() * factor));
-    } else {
-        f.setPixelSize(12);
-    }
-    f.setWeight(weight);
-    if (letterSpacing != 0.0)
-        f.setLetterSpacing(QFont::AbsoluteSpacing, letterSpacing);
-    return f;
+QFont scaledFont(qreal, QFont::Weight, qreal) {
+    return QApplication::font();
 }
 
-QFont makeMono(qreal factor) {
-    QFont f = scaledFont(factor, QFont::Normal, 0.0);
-    // JetBrains Mono when installed; Consolas is the crisp native Windows
-    // fallback instead of whatever Qt picks for a missing family.
-    f.setFamilies({QStringLiteral("JetBrains Mono"), QStringLiteral("Consolas"),
-                   QStringLiteral("Courier New")});
-    f.setStyleHint(QFont::Monospace);
-    f.setFixedPitch(true);
-    return f;
+QFont makeMono(qreal) {
+    return QApplication::font();
 }
 
 void applyHeaderFont(QWidget* w) {
     if (!w) return;
-    w->setFont(scaledFont(kHeaderFactor, QFont::DemiBold, kHeaderSpacing));
+    w->setFont(scaledFont(1.0, QFont::DemiBold, 0.0));
+}
+
+// Section caption drawn as a continuous rule with the title in a gap:
+// ─────Title─────. Uses the default UI font; the rule is the Mid palette role
+// so it follows light/dark. A QLabel subclass so call sites keep using
+// QLabel* and setText() works.
+class HeaderRule final : public QLabel {
+public:
+    explicit HeaderRule(const QString& text, QWidget* parent = nullptr)
+        : QLabel(text, parent) {
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        QFont f = font();
+        f.setBold(true);
+        setFont(f);
+    }
+    QSize sizeHint() const override {
+        const QFontMetrics fm(font());
+        return QSize(fm.horizontalAdvance(text()) + 40, fm.height() + 6);
+    }
+    // Header text may clip/shrink in a narrow panel; it must never dictate the
+    // page's minimum width.
+    QSize minimumSizeHint() const override { return QSize(0, sizeHint().height()); }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter p(this);
+        const QFontMetrics fm(font());
+        const QString t = text();
+        const int tw = fm.horizontalAdvance(t);
+        const int gap = 6;
+        // First letter starts at 10% of the row width; the rule fills the rest
+        // of the row (10:90 split).
+        const int left = std::clamp(int(width() * 0.1), 0, std::max(0, width() - tw));
+        const int right = std::min(width(), left + tw);
+        // Fill a 1px rect rather than stroking a 1px pen: pen rendering snaps
+        // to subpixels and makes some rules lighter/darker than others.
+        const int y = height() / 2;
+        // Blend the text colour instead of using QPalette::Mid: Mid can match
+        // the window background in a dark palette, hiding the rule.
+        QColor lineCol = palette().color(QPalette::WindowText);
+        lineCol.setAlpha(110);
+        if (left - gap > 0) p.fillRect(0, y, left - gap, 1, lineCol);
+        if (right + gap < width()) p.fillRect(right + gap, y, width() - (right + gap), 1, lineCol);
+        p.setPen(palette().color(QPalette::WindowText));
+        p.drawText(QRect(left, 0, std::max(tw, width() - left), height()),
+                   Qt::AlignLeft | Qt::AlignVCenter, t);
+    }
+};
+
+// Swap a plain *Header QLabel from a .ui file for a HeaderRule in its layout.
+bool swapHeaderLabel(QLabel* lbl, QWidget* parent) {
+    if (!parent || !parent->layout() || lbl->property("uikitHeaderRule").toBool()) return false;
+    auto* rule = new HeaderRule(lbl->text(), parent);
+    rule->setObjectName(lbl->objectName());
+    rule->setProperty("uikitFontRole", QStringLiteral("header"));
+    rule->setProperty("uikitHeaderRule", true);
+    // Preserve state that the original .ui label already had (e.g. a section
+    // header hidden by page logic before typography ran).
+    rule->setVisible(!lbl->isHidden());
+    rule->setEnabled(lbl->isEnabled());
+    bool placed = false;
+    const std::function<bool(QLayout*)> rec = [&](QLayout* l) -> bool {
+        for (int i = 0; i < l->count(); ++i) {
+            QLayoutItem* it = l->itemAt(i);
+            if (it->widget() == lbl) {
+                if (auto* f = qobject_cast<QFormLayout*>(l)) {
+                    int row = -1;
+                    QFormLayout::ItemRole role = QFormLayout::FieldRole;
+                    f->getWidgetPosition(lbl, &row, &role);
+                    f->removeWidget(lbl);
+                    if (row >= 0) f->setWidget(row, role, rule);
+                } else {
+                    l->replaceWidget(lbl, rule);
+                }
+                placed = true;
+                return true;
+            }
+            if (it->layout() && rec(it->layout())) return true;
+        }
+        return false;
+    };
+    rec(parent->layout());
+    if (!placed) { delete rule; return false; }
+    lbl->hide();
+    lbl->deleteLater();
+    return true;
 }
 
 } // namespace
@@ -79,10 +147,10 @@ void applyHeaderFont(QWidget* w) {
 namespace {
 
 QFont baseFont() { return scaledFont(1.0, QFont::Normal, 0.0); }
-QFont labelFont() { return scaledFont(kLabelFactor, QFont::Normal, 0.0); }
-QFont headerFont() { return scaledFont(kHeaderFactor, QFont::DemiBold, kHeaderSpacing); }
-QFont noteFont() { return scaledFont(kNoteFactor, QFont::Normal, 0.0); }
-QFont monoFont() { return makeMono(kMonoFactor); }
+QFont labelFont() { return scaledFont(1.0, QFont::Normal, 0.0); }
+QFont headerFont() { return scaledFont(1.0, QFont::DemiBold, 0.0); }
+QFont noteFont() { return scaledFont(1.0, QFont::Normal, 0.0); }
+QFont monoFont() { return makeMono(1.0); }
 
 } // namespace
 
@@ -91,8 +159,9 @@ QFont mono(qreal factor) {
 }
 
 QLabel* header(const QString& text, QWidget* parent) {
-    auto* label = new QLabel(text, parent);
+    auto* label = new HeaderRule(text, parent);
     label->setProperty("uikitFontRole", QStringLiteral("header"));
+    label->setProperty("uikitHeaderRule", true);
     label->setFont(headerFont());
     return label;
 }
@@ -107,6 +176,43 @@ QLabel* note(const QString& text, QWidget* parent) {
     label->setProperty("uikitFontRole", QStringLiteral("note"));
     label->setFont(noteFont());
     return label;
+}
+
+QWidget* boundsGrid(QWidget* parent, QWidget* minX, QWidget* maxX,
+                    QWidget* minY, QWidget* maxY,
+                    QWidget* minZ, QWidget* maxZ) {
+    auto* host = new QWidget(parent);
+    auto* grid = new QGridLayout(host);
+    grid->setContentsMargins(0, 0, 0, 0);
+    grid->setSpacing(4);
+    for (QWidget* w : {minX, maxX, minY, maxY, minZ, maxZ}) {
+        if (!w) continue;
+        w->setMinimumWidth(0);
+        w->setMaximumWidth(QWIDGETSIZE_MAX);
+        // Ignored horizontal policy: spin boxes otherwise keep the width of
+        // their six-decimal value text and push the grid past the panel edge.
+        w->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+    auto* minLbl = new QLabel(QObject::tr("Min"), host);
+    minLbl->setAlignment(Qt::AlignHCenter);
+    auto* maxLbl = new QLabel(QObject::tr("Max"), host);
+    maxLbl->setAlignment(Qt::AlignHCenter);
+    grid->addWidget(minLbl, 0, 1);
+    grid->addWidget(maxLbl, 0, 2);
+    grid->addWidget(new QLabel(QStringLiteral("X"), host), 1, 0);
+    grid->addWidget(minX, 1, 1);
+    grid->addWidget(maxX, 1, 2);
+    grid->addWidget(new QLabel(QStringLiteral("Y"), host), 2, 0);
+    grid->addWidget(minY, 2, 1);
+    grid->addWidget(maxY, 2, 2);
+    if (minZ && maxZ) {
+        grid->addWidget(new QLabel(QStringLiteral("Z"), host), 3, 0);
+        grid->addWidget(minZ, 3, 1);
+        grid->addWidget(maxZ, 3, 2);
+    }
+    grid->setColumnStretch(1, 1);
+    grid->setColumnStretch(2, 1);
+    return host;
 }
 
 QFrame* hline(QWidget* parent) {
@@ -138,47 +244,41 @@ void applyTypography(QWidget* root) {
     if (!root) return;
 
     const QFont base = baseFont();
-    const QFont label = labelFont();
-    const QFont header = headerFont();
-    const QFont note = noteFont();
-    const QFont mono = monoFont();
+
+    // Convert plain *Header QLabels from .ui files into rule-drawn headers
+    // before restyling, so every section caption shares the same look.
+    for (QLabel* lbl : root->findChildren<QLabel*>()) {
+        const QString role = lbl->property("uikitFontRole").toString();
+        const bool isHeader = role == QLatin1String("header")
+                              || lbl->objectName().endsWith(QLatin1String("Header"));
+        if (isHeader) swapHeaderLabel(lbl, lbl->parentWidget());
+    }
 
     for (QLabel* lbl : root->findChildren<QLabel*>()) {
         const QString role = lbl->property("uikitFontRole").toString();
-        const bool isNote = role == QLatin1String("note");
         const bool isHeader = role == QLatin1String("header")
                               || lbl->objectName().endsWith(QLatin1String("Header"));
-        if (isNote) {
-            lbl->setFont(note);
-            if (lbl->styleSheet().isEmpty())
-                lbl->setStyleSheet("background: transparent;");
-        } else if (isHeader) {
-            lbl->setFont(header);
-            if (lbl->styleSheet().isEmpty())
-                lbl->setStyleSheet("background: transparent; padding-top: 8px;");
-        } else {
-            lbl->setFont(label);
-            if (lbl->styleSheet().isEmpty())
-                lbl->setStyleSheet("background: transparent;");
+        QFont f = base;
+        if (isHeader) f.setBold(true);
+        lbl->setFont(f);
+        if (lbl->styleSheet().isEmpty() &&
+            !lbl->property("uikitHeaderRule").toBool()) {
+            lbl->setStyleSheet(isHeader ? "background: transparent; padding-top: 8px;"
+                                        : "background: transparent;");
         }
     }
 
-    for (QLineEdit* le : root->findChildren<QLineEdit*>())
-        le->setFont(le->property("uikitNumeric").toBool() ? mono : base);
-    for (QSpinBox* sb : root->findChildren<QSpinBox*>()) sb->setFont(mono);
-    for (QDoubleSpinBox* sb : root->findChildren<QDoubleSpinBox*>()) sb->setFont(mono);
+    for (QLineEdit* le : root->findChildren<QLineEdit*>()) le->setFont(base);
+    for (QSpinBox* sb : root->findChildren<QSpinBox*>()) sb->setFont(base);
+    for (QDoubleSpinBox* sb : root->findChildren<QDoubleSpinBox*>()) sb->setFont(base);
     for (QComboBox* cb : root->findChildren<QComboBox*>()) cb->setFont(base);
     for (QCheckBox* cb : root->findChildren<QCheckBox*>()) cb->setFont(base);
     for (QRadioButton* rb : root->findChildren<QRadioButton*>()) rb->setFont(base);
     for (QPushButton* btn : root->findChildren<QPushButton*>()) btn->setFont(base);
     for (QSlider* sl : root->findChildren<QSlider*>()) sl->setFont(base);
     for (QGroupBox* gb : root->findChildren<QGroupBox*>()) gb->setFont(base);
-    for (QToolButton* tb : root->findChildren<QToolButton*>()) {
-        if (tb->objectName().endsWith(QLatin1String("Header")) ||
-            tb->property("uikitFontRole").toString() == QLatin1String("header"))
-            continue;
+    for (QToolButton* tb : root->findChildren<QToolButton*>())
         tb->setFont(base);
-    }
 }
 
 QFormLayout* form(QWidget* host) {
@@ -243,6 +343,9 @@ void repolishTheme(QWidget* root) {
         const QString ss = btn->styleSheet();
         if (!ss.isEmpty()) btn->setStyleSheet(ss);
     }
+    // Custom-painted headers read colours in paintEvent; repaint them.
+    for (QLabel* lbl : root->findChildren<QLabel*>())
+        if (lbl->property("uikitHeaderRule").toBool()) lbl->update();
 }
 
 QIcon themedIcon(const QString& path) {

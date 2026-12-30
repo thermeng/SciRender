@@ -1,4 +1,4 @@
-#include "main_window.h"
+﻿#include "main_window.h"
 #include "ui_main_window.h"
 #include <QTextEdit>
 #include "animation_export_dialog.h"
@@ -31,6 +31,9 @@
 #include <QComboBox>
 #include <QLineEdit>
 #include <QFrame>
+#include <QSettings>
+#include <QStyleFactory>
+#include <QStyleHints>
 #include <QAbstractItemView>
 #include <QFile>
 #include <QPainter>
@@ -118,7 +121,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     // Plot: dockable viewport constrained to original viewport location.
     // Inner QMainWindow hosts viewport + plot so plot can only dock around the
-    // viewport (Left/Right/Top/Bottom of central area) Ã¢â‚¬â€ never before the sidebar.
+    // viewport (Left/Right/Top/Bottom of central area) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â never before the sidebar.
     m_centralHost = new QMainWindow(this);
     m_centralHost->setObjectName("CentralHost");
     m_centralHost->setWindowFlags(Qt::Widget);
@@ -137,7 +140,7 @@ MainWindow::MainWindow(QWidget* parent)
     m_plotDock->setObjectName("PlotDock");
     m_plotDock->setWidget(m_histContainer);
     m_plotDock->setAllowedAreas(Qt::AllDockWidgetAreas);
-    // No Floatable Ã¢â‚¬â€ plot must stay docked inside central host (original viewport location)
+    // No Floatable ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â plot must stay docked inside central host (original viewport location)
     m_plotDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetFloatable);
     m_centralHost->addDockWidget(Qt::RightDockWidgetArea, m_plotDock); // default: horizontally beside scene
     m_plotDock->hide();
@@ -157,21 +160,9 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_solverOutputText = new QTextEdit(m_solverOutputContainer);
     m_solverOutputText->setReadOnly(true);
-    m_solverOutputText->setFont(QFont("Consolas", 9));
     m_solverOutputText->setLineWrapMode(QTextEdit::NoWrap);
+    m_solverOutputText->setContextMenuPolicy(Qt::CustomContextMenu);
     solLay->addWidget(m_solverOutputText, 1);
-
-    auto* solBtnRow = new QHBoxLayout;
-    solBtnRow->setContentsMargins(4, 2, 4, 2);
-    solBtnRow->setSpacing(6);
-    auto* solCopyBtn = new QPushButton(tr("Copy"), m_solverOutputContainer);
-    auto* solClearBtn = new QPushButton(tr("Clear"), m_solverOutputContainer);
-    m_solverWrapCheck = new QCheckBox(tr("Wrap"), m_solverOutputContainer);
-    solBtnRow->addWidget(solCopyBtn);
-    solBtnRow->addWidget(solClearBtn);
-    solBtnRow->addWidget(m_solverWrapCheck);
-    solBtnRow->addStretch(1);
-    solLay->addLayout(solBtnRow);
 
     m_solverOutputDock = new QDockWidget(tr("Solver Output"), m_centralHost);
     m_solverOutputDock->setObjectName("SolverOutputDock");
@@ -180,14 +171,28 @@ MainWindow::MainWindow(QWidget* parent)
     m_solverOutputDock->setFeatures(QDockWidget::DockWidgetMovable | QDockWidget::DockWidgetClosable);
     m_centralHost->addDockWidget(Qt::BottomDockWidgetArea, m_solverOutputDock);
 
-    connect(solCopyBtn, &QPushButton::clicked, this, [this]() {
-        if (m_solverOutputText) QApplication::clipboard()->setText(m_solverOutputText->toPlainText());
-    });
-    connect(solClearBtn, &QPushButton::clicked, this, [this]() {
-        if (m_solverOutputText) m_solverOutputText->clear();
-    });
-    connect(m_solverWrapCheck, &QCheckBox::toggled, this, [this](bool on) {
-        if (m_solverOutputText) m_solverOutputText->setLineWrapMode(on ? QTextEdit::WidgetWidth : QTextEdit::NoWrap);
+    connect(m_solverOutputText, &QWidget::customContextMenuRequested, this,
+            [this](const QPoint& pos) {
+        if (!m_solverOutputText) return;
+        QMenu menu(this);
+        QAction* copySel = menu.addAction(tr("Copy Selection"));
+        copySel->setEnabled(m_solverOutputText->textCursor().hasSelection());
+        QAction* copyAll = menu.addAction(tr("Copy All"));
+        menu.addSeparator();
+        QAction* wrap = menu.addAction(tr("Word Wrap"));
+        wrap->setCheckable(true);
+        wrap->setChecked(m_solverOutputText->lineWrapMode() != QTextEdit::NoWrap);
+        menu.addSeparator();
+        QAction* selectAll = menu.addAction(tr("Select All"));
+        QAction* clear = menu.addAction(tr("Clear"));
+        QAction* chosen = menu.exec(m_solverOutputText->viewport()->mapToGlobal(pos));
+        if (!chosen) return;
+        if (chosen == copySel) m_solverOutputText->copy();
+        else if (chosen == copyAll) QApplication::clipboard()->setText(m_solverOutputText->toPlainText());
+        else if (chosen == wrap) m_solverOutputText->setLineWrapMode(
+            wrap->isChecked() ? QTextEdit::WidgetWidth : QTextEdit::NoWrap);
+        else if (chosen == selectAll) m_solverOutputText->selectAll();
+        else if (chosen == clear) m_solverOutputText->clear();
     });
     connect(m_outputSink, &SolverOutputSink::text, this, [this](const QString& t) {
         if (m_solverOutputText) {
@@ -267,6 +272,12 @@ void MainWindow::setupMenus() {
 
     // View menu
     auto* viewMenu = ui->menuView;
+    m_viewMenu = viewMenu->addMenu("&Mesh View");
+    connect(m_viewMenu, &QMenu::aboutToShow, this, [this]() {
+        refreshViewOptions();
+        syncViewToViewer();
+    });
+    viewMenu->addSeparator();
     viewMenu->addAction("&Mesh Info", this, [this]() { setSidebarSectionById("mesh-info"); });
     viewMenu->addAction("&Lighting", this, [this]() { setSidebarSectionById("lighting"); });
     viewMenu->addAction("&Clipping", this, [this]() { setSidebarSectionById("clipping"); });
@@ -400,6 +411,69 @@ void MainWindow::setupMenus() {
         connect(m_solverOutputDock, &QDockWidget::visibilityChanged, solverOutputAction, &QAction::setChecked);
     }
 
+    // Preferences menu: runtime Qt style + light/dark theme switch (persisted).
+    {
+        auto* prefMenu = new QMenu("&Preferences", this);
+        menuBar->insertMenu(ui->menuHelp->menuAction(), prefMenu);
+
+        auto* themeMenu = prefMenu->addMenu("&Theme");
+        auto* themeGroup = new QActionGroup(this);
+        themeGroup->setExclusive(true);
+        const QList<QPair<QString, QString>> themes = {
+            {QStringLiteral("system"), QStringLiteral("Follow System")},
+            {QStringLiteral("light"), QStringLiteral("Light")},
+            {QStringLiteral("dark"), QStringLiteral("Dark")},
+        };
+        const QString currentTheme =
+            QSettings().value("appearance/theme", QStringLiteral("system")).toString();
+        for (const auto& [key, label] : themes) {
+            QAction* act = themeGroup->addAction(label);
+            act->setCheckable(true);
+            act->setChecked(key == currentTheme);
+            connect(act, &QAction::triggered, this, [key]() {
+                const Qt::ColorScheme scheme = key == "dark" ? Qt::ColorScheme::Dark
+                    : key == "light" ? Qt::ColorScheme::Light
+                                     : Qt::ColorScheme::Unknown;
+                QGuiApplication::styleHints()->setColorScheme(scheme);
+                QSettings().setValue("appearance/theme", key);
+                for (QWidget* w : QApplication::topLevelWidgets())
+                    uikit::repolishTheme(w);
+            });
+            themeMenu->addAction(act);
+        }
+        prefMenu->addSeparator();
+
+        auto* styleMenu = prefMenu->addMenu("&Style");
+        auto* styleGroup = new QActionGroup(this);
+        styleGroup->setExclusive(true);
+        const QList<QPair<QString, QString>> styles = {
+            {QStringLiteral("fusion"), QStringLiteral("Fusion")},
+            {QStringLiteral("windows"), QStringLiteral("Windows")},
+            {QStringLiteral("windowsvista"), QStringLiteral("Windows Vista")},
+            {QStringLiteral("windows11"), QStringLiteral("Windows 11")},
+        };
+        const QStringList available = QStyleFactory::keys();
+        const QString currentStyle = qApp->style()->objectName().toLower();
+        for (const auto& [key, label] : styles) {
+            if (!available.contains(key, Qt::CaseInsensitive)) continue;
+            QAction* act = styleGroup->addAction(label);
+            act->setCheckable(true);
+            act->setChecked(key == currentStyle);
+            connect(act, &QAction::triggered, this, [key]() {
+                if (auto* style = QStyleFactory::create(key)) {
+                    qApp->setStyle(style);
+                    QSettings().setValue("appearance/style", key);
+                    for (QWidget* w : QApplication::topLevelWidgets()) {
+                        w->style()->unpolish(w);
+                        w->style()->polish(w);
+                        w->update();
+                    }
+                }
+            });
+            styleMenu->addAction(act);
+        }
+    }
+
     // Help menu
     auto* helpMenu = ui->menuHelp;
     helpMenu->addAction("&Keyboard Shortcuts", this, &MainWindow::showShortcuts);
@@ -423,7 +497,7 @@ void MainWindow::setupMenus() {
 //
 // The capability drives the predicate; `unavailableReason` is deliberately
 // per-section rather than per-capability. Two sections can need the same data
-// and still describe it in their own terms Ã¢â‚¬â€ Volume and Slice Plane both need a
+// and still describe it in their own terms ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â Volume and Slice Plane both need a
 // 3D grid with a scalar field, but only one of them is volume rendering, and
 // showing the wrong feature name on a page reads as a bug.
 // NavCapability + PageSpec are declared in main_window.h.
@@ -432,6 +506,14 @@ void MainWindow::setupMenus() {
 // preserved; stable ids are the durable handles for lookup/navigation.
 static const PageSpec kSeedPageSpecs[] = {
     { "mesh-info",       "Mesh Info",       NavCapability::Always,        nullptr },
+    { "meshing",        "Meshing",        NavCapability::StlSurface,
+      QT_TRANSLATE_NOOP("MainWindow", "Meshing needs an STL surface. Load an STL via File > Open Mesh.") },
+    { "cfd",             "CFD",             NavCapability::CfdMesh,
+      QT_TRANSLATE_NOOP("MainWindow", "CFD needs a runnable mesh. Load a CFD mesh (.msh/.cgns) or a case via File > Open Mesh / Load Case.") },
+    { "reports",         "Reports",         NavCapability::Always,        nullptr },
+    { "plots",           "Plots",           NavCapability::PlotData,
+      QT_TRANSLATE_NOOP("MainWindow", "Histograms need a mesh with scalar data. "
+                                      "Load a mesh with scalars, for example a .vtu.") },
     { "lighting",        "Lighting",        NavCapability::Always,        nullptr },
     { "clipping",        "Clipping",        NavCapability::Always,        nullptr },
     { "scalar",          "Scalar",          NavCapability::ScalarData,
@@ -455,18 +537,10 @@ static const PageSpec kSeedPageSpecs[] = {
                                       "field to contour. Load a .vtu, .vts or .vti "
                                       "volume dataset.") },
     { "post-processing", "Post Processing", NavCapability::Always,        nullptr },
-    { "screenshot",      "Screenshot",      NavCapability::Always,        nullptr },
     { "animation",       "Animation",       NavCapability::SequenceData,
       QT_TRANSLATE_NOOP("MainWindow", "No time-series sequence loaded. "
                                       "Open a .pvd collection to animate frames.") },
-    { "plots",           "Plots",           NavCapability::PlotData,
-      QT_TRANSLATE_NOOP("MainWindow", "Histograms need a mesh with scalar data. "
-                                      "Load a mesh with scalars, for example a .vtu.") },
-    { "cfd",             "CFD",             NavCapability::CfdMesh,
-      QT_TRANSLATE_NOOP("MainWindow", "CFD needs a runnable mesh. Load a CFD mesh (.msh/.cgns) or a case via File > Open Mesh / Load Case.") },
-    { "meshing",        "Meshing",        NavCapability::StlSurface,
-      QT_TRANSLATE_NOOP("MainWindow", "Meshing needs an STL surface. Load an STL via File > Open Mesh.") },
-    { "reports",         "Reports",         NavCapability::Always,        nullptr },
+    { "screenshot",      "Screenshot",      NavCapability::Always,        nullptr },
 };
 
 
@@ -606,6 +680,16 @@ void MainWindow::setupSidebar() {
         return page;
     });
 
+    // Registration order may differ from the visible PageSpec order. Rebuild
+    // the stacked pages in PageSpec order so row -> page -> banner all agree.
+    for (int i = 0; i < int(m_pageSpecs.size()); ++i) {
+        if (i >= int(m_sectionBanners.size()) || !m_sectionBanners[i]) continue;
+        QWidget* wrapper = m_sectionBanners[i]->parentWidget();
+        if (!wrapper) continue;
+        m_sectionStack->removeWidget(wrapper);
+        m_sectionStack->insertWidget(i, wrapper);
+    }
+
     rightLayout->addWidget(m_sectionStack, 1);
     m_sectionStack->setVisible(false);
 
@@ -647,7 +731,8 @@ void MainWindow::setupSidebar() {
 
     m_sidebarDock->setWidget(m_sidebarWidget);
     m_sidebarDock->setMinimumWidth(m_navWidth);
-    m_lastExpandedSidebarWidth = m_navWidth + kSidebarWidth;
+    // Launch at the expanded minimum width; the user can widen it by dragging.
+    m_lastExpandedSidebarWidth = m_navWidth + sb::kInspectorMinWidth;
     addDockWidget(Qt::LeftDockWidgetArea, m_sidebarDock);
 
     setSidebarSectionById("mesh-info");
@@ -669,12 +754,6 @@ void MainWindow::addSectionPage(int section, QWidget* page) {
     auto* banner = new QLabel;
     banner->setObjectName("sectionUnavailableBanner");
     banner->setWordWrap(true);
-    // Match the page header scale from applyPanelStyling (11px, Medium weight)
-    // so the banner reads as part of the panel rather than a foreign overlay.
-    QFont bannerFont = banner->font();
-    bannerFont.setPixelSize(11);
-    bannerFont.setWeight(QFont::Medium);
-    banner->setFont(bannerFont);
     // Full-bleed strip: it spans the panel and carries the accent bar, while
     // padding is tuned so the text lands on the pages' content column. Every
     // badged page uses leftMargin/rightMargin 10, so border-left (3) +
@@ -843,6 +922,13 @@ void MainWindow::wireCfdMonitor() {
 
 sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
     if (m_cfdPage) {
+        if (QMenu* um = m_cfdPage->updateMenu()) {
+            if (um->menuAction()->parent() != menuBar()) {
+                QAction* before = ui->menuHelp ? ui->menuHelp->menuAction() : nullptr;
+                if (before) menuBar()->insertMenu(before, um);
+                else menuBar()->addMenu(um);
+            }
+        }
         ensureControllerWiring(m_cfdPage->controller());
         return m_cfdPage;
     }
@@ -851,23 +937,19 @@ sidebar::CfdCasePage* MainWindow::ensureCfdPage() {
         // Fallback if the cfd factory was not registered (should not happen).
         m_cfdPage = new sidebar::CfdCasePage(m_settings);
     }
+    if (QMenu* um = m_cfdPage->updateMenu()) {
+        if (um->menuAction()->parent() != menuBar()) {
+                QAction* before = ui->menuHelp ? ui->menuHelp->menuAction() : nullptr;
+                if (before) menuBar()->insertMenu(before, um);
+                else menuBar()->addMenu(um);
+            }
+    }
     // Wire residual history into the plot window once both exist. The plot
     // window is lazy too, so this may run again from ensurePlotWindow().
     wireCfdMonitor();
-    if (m_tbUpdatePolicy) {
-        // The update-policy button mirrors the solver's run state: editable only
-        // while idle.
-        connect(m_cfdPage, &sidebar::CfdCasePage::runningChanged,
-                this, [this](bool running) {
-                    m_tbUpdatePolicy->setEnabled(!running);
-                    // A run without visible residuals is blind: bring the
-                    // Monitor canvas up when the solve starts.
-                    if (running) showMonitor(2);
-                });
-        connect(m_cfdPage, &sidebar::CfdCasePage::settingsChanged,
-                this, [this]() { updateUpdatePolicyLabel(); });
-        updateUpdatePolicyLabel();
-    }
+    connect(m_cfdPage, &sidebar::CfdCasePage::runningChanged, this, [this](bool running) {
+        if (running) showMonitor(2);
+    });
     ensureControllerWiring(m_cfdPage->controller());
     return m_cfdPage;
 }
@@ -903,9 +985,9 @@ void MainWindow::ensureControllerWiring(CfdController* ctrl) {
             const auto& res = ctrl->meshResult();
             QString msg = tr("Done");
             if (res.mesh3)
-                msg = tr("Done — %1 cells").arg(static_cast<qlonglong>(res.mesh3->nCells()));
+                msg = tr("Done â€” %1 cells").arg(static_cast<qlonglong>(res.mesh3->nCells()));
             else if (res.renderMesh)
-                msg = tr("Done — %1 triangles")
+                msg = tr("Done â€” %1 triangles")
                           .arg(static_cast<qlonglong>(res.renderMesh->indices.size() / 3));
             finishMeshProgress(true, msg);
         } else {
@@ -1235,7 +1317,7 @@ void MainWindow::setupTopToolbar() {
         auto* peelSpin = new QSpinBox(peelRow);
         peelSpin->setRange(1, 64);
         peelSpin->setValue(m_settings->getMaxPeelLayers());
-        peelSpin->setToolTip("Quality ceiling only Ã¢â‚¬â€ raising it bounds worst-case CPU cost, not transparency.");
+        peelSpin->setToolTip("Quality ceiling only ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â raising it bounds worst-case CPU cost, not transparency.");
         peelLay->addWidget(peelSpin, 1);
         lay->addWidget(peelRow);
         connect(peelSpin, QOverload<int>::of(&QSpinBox::valueChanged), m_settings,
@@ -1305,80 +1387,7 @@ void MainWindow::setupTopToolbar() {
 
     m_topToolbar->addSeparator();
 
-    // View selector: Imported STL / Remeshed Surface Mesh / Volume Mesh, enabled
-    // according to which meshes the controller and the last loaded STL provide.
-    auto* viewLabel = new QLabel("View:", m_topToolbar);
-    m_topToolbar->addWidget(viewLabel);
-    m_viewCombo = new QComboBox(m_topToolbar);
-    m_viewCombo->addItems({"Imported STL", "Remeshed Surface Mesh", "Volume Mesh"});
-    // Size to the contents instead of a fixed width.
-    m_viewCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
-    m_viewCombo->setToolTip("Switch between the loaded meshes");
-    connect(m_viewCombo, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, [this](int index) { applyViewIndex(index); });
-    m_topToolbar->addWidget(m_viewCombo);
-    refreshViewOptions();
-    syncViewToViewer();
-
-    // Result update policy: a tool button with a drop-down panel (mode + value)
-    // anchored to it. Disabled while a run is active (see runningChanged).
-    m_tbUpdatePolicy = new QToolButton(m_topToolbar);
-    m_tbUpdatePolicy->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    m_tbUpdatePolicy->setMinimumWidth(120);
-    m_tbUpdatePolicy->setToolTip("How often the viewport refreshes during a run");
-    m_tbUpdatePolicy->setPopupMode(QToolButton::InstantPopup);
-    // Give it real button chrome (the toolbar style is transparent until hover,
-    // which reads as a label) so it looks clickable.
-    m_tbUpdatePolicy->setStyleSheet(
-        "QToolButton { background: palette(button); border: 1px solid palette(mid);"
-        " border-radius: 4px; padding: 2px 10px; color: palette(button-text); }"
-        "QToolButton:hover { background: palette(midlight); border: 1px solid palette(dark); }"
-        "QToolButton:pressed { background: palette(mid); }");
-
-    m_updateMenu = new QMenu(m_tbUpdatePolicy);
-    auto* panel = new QWidget(m_updateMenu);
-    m_updatePanel = panel;
-    panel->setFixedWidth(180);
-    auto* panelLay = new QVBoxLayout(panel);
-    panelLay->setContentsMargins(8, 8, 8, 8);
-    panelLay->setSpacing(6);
-
-    m_updateTriggerRow = new QWidget(panel);
-    auto* triggerLay = new QHBoxLayout(m_updateTriggerRow);
-    triggerLay->setContentsMargins(0, 0, 0, 0);
-    auto* triggerLabel = new QLabel("Trigger", m_updateTriggerRow);
-    triggerLabel->setFixedWidth(72);
-    triggerLay->addWidget(triggerLabel);
-    m_updateModeCombo = new QComboBox(m_updateTriggerRow);
-    m_updateModeCombo->addItem("Time Steps");
-    m_updateModeCombo->addItem("Seconds");
-    triggerLay->addWidget(m_updateModeCombo, 1);
-    panelLay->addWidget(m_updateTriggerRow);
-
-    auto* valueRow = new QWidget(panel);
-    auto* valueLay = new QHBoxLayout(valueRow);
-    valueLay->setContentsMargins(0, 0, 0, 0);
-    m_updateValueLabel = new QLabel("Iterations", valueRow);
-    m_updateValueLabel->setFixedWidth(72);
-    valueLay->addWidget(m_updateValueLabel);
-    m_updateValueSpin = new QDoubleSpinBox(valueRow);
-    m_updateValueSpin->setRange(1.0, 1e6);
-    m_updateValueSpin->setDecimals(0);
-    valueLay->addWidget(m_updateValueSpin, 1);
-    panelLay->addWidget(valueRow);
-    auto* panelAction = new QWidgetAction(m_updateMenu);
-    panelAction->setDefaultWidget(panel);
-    m_updateMenu->addAction(panelAction);
-    m_tbUpdatePolicy->setMenu(m_updateMenu);
-
-    connect(m_updateModeCombo, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, [this](int) { syncUpdatePolicyControls(); });
-    connect(m_updateValueSpin, qOverload<double>(&QDoubleSpinBox::valueChanged),
-            this, [this](double) { syncUpdatePolicyControls(); });
-
-    m_topToolbar->addWidget(m_tbUpdatePolicy);
-    syncUpdatePolicyControls();
-    updateUpdatePolicyLabel();
+    // Mesh view switching lives in View > Mesh View (see setupMenus).
 }
 
 void MainWindow::syncTopToolbar() {
@@ -1392,76 +1401,6 @@ void MainWindow::syncTopToolbar() {
         m_tbVolume->setEnabled(m_settings->hasVolumeData());
         m_tbVolume->setChecked(m_settings->getShowVolume());
     }
-}
-
-void MainWindow::updateUpdatePolicyLabel() {
-    cfd::CaseSettings::ResultUpdateMode mode = cfd::CaseSettings::ResultUpdateMode::EveryNSteps;
-    int steps = 1;
-    double seconds = 0.1;
-    bool transient = false;
-    if (m_cfdPage && m_cfdPage->controller()) {
-        const auto& s = m_cfdPage->controller()->settings();
-        mode = s.resultUpdateMode;
-        steps = s.visualizationInterval;
-        seconds = s.resultUpdateTimeInterval;
-        transient = m_cfdPage->isTransient();
-        // Steady has no time-based mode: force it back to iterations.
-        if (!transient && mode != cfd::CaseSettings::ResultUpdateMode::EveryNSteps) {
-            mode = cfd::CaseSettings::ResultUpdateMode::EveryNSteps;
-            seconds = 0.0;
-            m_cfdPage->controller()->setResultUpdatePolicy(
-                cfd::CaseSettings::ResultUpdateMode::EveryNSteps, steps, 0.0);
-        }
-    }
-    const bool toTime = mode == cfd::CaseSettings::ResultUpdateMode::EveryNTime;
-    // Keep BOTH rows always present. Hiding the trigger row made the popup keep
-    // the old (shorter) height and clip it after a mode switch. Steady simply
-    // fixes the trigger to iterations and disables it.
-    if (m_updateModeCombo) {
-        m_updateModeCombo->blockSignals(true);
-        m_updateModeCombo->clear();
-        if (transient) {
-            m_updateModeCombo->addItem("Time Steps");
-            m_updateModeCombo->addItem("Seconds");
-            m_updateModeCombo->setCurrentIndex(toTime ? 1 : 0);
-            m_updateModeCombo->setEnabled(true);
-        } else {
-            m_updateModeCombo->addItem("Iterations");
-            m_updateModeCombo->setCurrentIndex(0);
-            m_updateModeCombo->setEnabled(false);
-        }
-        m_updateModeCombo->blockSignals(false);
-    }
-    if (m_updateValueSpin) {
-        m_updateValueSpin->setDecimals(toTime ? 6 : 0);
-        m_updateValueSpin->setRange(toTime ? 0.0 : 1.0, 1e6);
-        m_updateValueSpin->setValue(toTime ? seconds : steps);
-    }
-    if (m_updateValueLabel)
-        m_updateValueLabel->setText(toTime ? "Seconds" : (transient ? "Time Steps" : "Iterations"));
-    if (m_tbUpdatePolicy) {
-        // The trailing chevron is the affordance: without it the text reads as a
-        // static label.
-        if (toTime) m_tbUpdatePolicy->setText(QString("Update: %1 s").arg(seconds));
-        else if (transient) m_tbUpdatePolicy->setText(QString("Update: %1 Step").arg(steps));
-        else m_tbUpdatePolicy->setText(QString("Update: %1 Iteration").arg(steps));
-    }
-}
-
-void MainWindow::syncUpdatePolicyControls() {
-    // Widget -> controller. The menu is only usable while idle (the button is
-    // disabled during a run, and this guard is the second line of defence).
-    if (m_updateModeCombo && m_updateValueSpin && m_cfdPage && m_cfdPage->controller()
-        && !m_cfdPage->controller()->isRunning()) {
-        const bool transient = m_cfdPage->isTransient();
-        const bool toTime = transient && m_updateModeCombo->currentIndex() == 1;
-        m_cfdPage->controller()->setResultUpdatePolicy(
-            toTime ? cfd::CaseSettings::ResultUpdateMode::EveryNTime
-                   : cfd::CaseSettings::ResultUpdateMode::EveryNSteps,
-            toTime ? 1 : static_cast<int>(m_updateValueSpin->value()),
-            toTime ? m_updateValueSpin->value() : 0.0);
-    }
-    updateUpdatePolicyLabel();
 }
 
 void MainWindow::setupKeyboardShortcuts() {
@@ -1497,7 +1436,7 @@ void MainWindow::setupKeyboardShortcuts() {
 // Connect settings signals
 
 void MainWindow::refreshViewOptions() {
-    if (!m_viewCombo) return;
+    if (!m_viewMenu) return;
     auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
     struct Item {
         int type;
@@ -1519,25 +1458,26 @@ void MainWindow::refreshViewOptions() {
         if (current && items[i].mesh == current) { target = i; break; }
     if (target < 0) {
         int prevType = -1;
-        if (m_viewCombo->count() > 0 && m_viewCombo->currentIndex() >= 0)
-            prevType = m_viewCombo->itemData(m_viewCombo->currentIndex()).toInt();
+        const auto actions = m_viewMenu->actions();
+        for (QAction* a : actions)
+            if (a->isChecked()) { prevType = a->data().toInt(); break; }
         for (int i = 0; i < static_cast<int>(items.size()); ++i)
             if (items[i].type == prevType) { target = i; break; }
     }
     if (target < 0 && !items.empty()) target = 0;
 
-    m_viewCombo->blockSignals(true);
-    m_viewCombo->clear();
-    for (const auto& item : items)
-        m_viewCombo->addItem(item.name, item.type);
-    if (target >= 0 && target < static_cast<int>(items.size()))
-        m_viewCombo->setCurrentIndex(target);
-    m_viewCombo->setEnabled(!items.empty());
-    m_viewCombo->blockSignals(false);
+    m_viewMenu->clear();
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        QAction* act = m_viewMenu->addAction(items[i].name);
+        act->setCheckable(true);
+        act->setData(items[i].type);
+        act->setChecked(i == target);
+        connect(act, &QAction::triggered, this, [this, i]() { applyViewIndex(i); });
+    }
 }
 
 void MainWindow::syncViewToViewer() {
-    if (!m_viewCombo) return;
+    if (!m_viewMenu) return;
     const auto current = m_settings->getLoadedMeshShared();
     auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
     int type = -1;
@@ -1547,18 +1487,19 @@ void MainWindow::syncViewToViewer() {
     else if (current && ctrl && ctrl->volumeMesh()
              && current == ctrl->volumeMesh()) type = 2;
     if (type < 0) return;
-    m_viewCombo->blockSignals(true);
-    for (int i = 0; i < m_viewCombo->count(); ++i)
-        if (m_viewCombo->itemData(i).toInt() == type) {
-            m_viewCombo->setCurrentIndex(i);
+    for (QAction* a : m_viewMenu->actions()) {
+        if (a->data().toInt() == type) {
+            a->setChecked(true);
             break;
         }
-    m_viewCombo->blockSignals(false);
+    }
 }
 
 void MainWindow::applyViewIndex(int index) {
-    if (!m_viewCombo || index < 0 || index >= m_viewCombo->count()) return;
-    const int type = m_viewCombo->itemData(index).toInt();
+    if (!m_viewMenu) return;
+    const auto actions = m_viewMenu->actions();
+    if (index < 0 || index >= actions.size()) return;
+    const int type = actions[index]->data().toInt();
     auto* ctrl = m_cfdPage ? m_cfdPage->controller() : nullptr;
     std::shared_ptr<const RenderMesh> mesh;
     QString name;
@@ -1610,27 +1551,76 @@ void MainWindow::connectSettings() {
 // Status bar
 
 void MainWindow::updateStatusBar() {
-    auto* sb = statusBar();
-    if (m_settings->getHasMeshLoaded()) {
-        sb->showMessage(QString("Mesh: %1   |   Type: %2   |   Points: %3   |   Triangles: %4")
-            .arg(m_settings->getCurrentMeshNameQStr())
-            .arg(m_settings->getMeshDataType())
-            .arg(m_settings->getPointCount())
-            .arg(m_settings->getTriangleCount()));
-    } else {
-        sb->showMessage("No mesh loaded | drag a .stl / .vtk / .obj / .vtu / .vts / .vti / .vtp / .vtr / .pvd file, or use File > Open Mesh");
-    }
+    if (!m_statusSidebar) return;
+    const bool hasMesh = m_settings->getHasMeshLoaded();
+    m_statusEmptyHint->setVisible(!hasMesh);
+    m_statusMeshDetails->setVisible(hasMesh);
+    if (!hasMesh) return;
+
+    const QString name = m_settings->getCurrentMeshNameQStr();
+    // Middle-elide so the extension stays visible; full name in the tooltip.
+    const QString elided = m_statusMeshName->fontMetrics().elidedText(name, Qt::ElideMiddle, 220);
+    m_statusMeshName->setText(QStringLiteral("\U0001F4C4 ") + elided);
+    m_statusMeshName->setToolTip(name);
+    m_statusMeshType->setText(m_settings->getMeshDataType());
+    m_statusMeshPoints->setText(tr("%1 pts").arg(m_settings->getPointCount()));
+    m_statusMeshTriangles->setText(tr("%1 tri").arg(m_settings->getTriangleCount()));
 }
 
 void MainWindow::setupMeshProgressStatusBar() {
     if (m_meshProgressWidget) return;
+
+    // Permanent left-side mesh summary: name, type, points, triangles with
+    // subtle vertical separators. Never erased by transient showMessage().
+    {
+        auto* sb = statusBar();
+        m_statusSidebar = new QWidget(sb);
+        auto* sl = new QHBoxLayout(m_statusSidebar);
+        sl->setContentsMargins(0, 0, 0, 0);
+        sl->setSpacing(8);
+
+        m_statusEmptyHint = new QLabel(tr("No mesh loaded \u2014 drop a file or File > Open Mesh"),
+                                       m_statusSidebar);
+        m_statusEmptyHint->setToolTip(
+            tr("Supported: .stl, .vtk, .obj, .vtu, .vts, .vti, .vtp, .vtr, .pvd"));
+        sl->addWidget(m_statusEmptyHint);
+
+        m_statusMeshDetails = new QWidget(m_statusSidebar);
+        auto* dl = new QHBoxLayout(m_statusMeshDetails);
+        dl->setContentsMargins(0, 0, 0, 0);
+        dl->setSpacing(8);
+        auto addSep = [this, dl]() {
+            auto* sep = new QFrame(m_statusMeshDetails);
+            sep->setFrameShape(QFrame::VLine);
+            sep->setFrameShadow(QFrame::Plain);
+            sep->setFixedHeight(14);
+            sep->setStyleSheet("color: palette(mid);");
+            dl->addWidget(sep);
+        };
+        m_statusMeshName = new QLabel(m_statusMeshDetails);
+        m_statusMeshName->setMaximumWidth(220);
+        dl->addWidget(m_statusMeshName);
+        addSep();
+        m_statusMeshType = new QLabel(m_statusMeshDetails);
+        dl->addWidget(m_statusMeshType);
+        addSep();
+        m_statusMeshPoints = new QLabel(m_statusMeshDetails);
+        dl->addWidget(m_statusMeshPoints);
+        addSep();
+        m_statusMeshTriangles = new QLabel(m_statusMeshDetails);
+        dl->addWidget(m_statusMeshTriangles);
+        m_statusMeshDetails->setVisible(false);
+        sl->addWidget(m_statusMeshDetails);
+        sl->addStretch(1);
+        sb->addPermanentWidget(m_statusSidebar, 1);
+    }
+
     auto* widget = new QWidget(statusBar());
     auto* lay = new QHBoxLayout(widget);
     lay->setContentsMargins(0, 0, 6, 0);
     lay->setSpacing(8);
     m_meshStateLabel = new QLabel(tr("Ready"), widget);
-    m_meshStateLabel->setMinimumWidth(120);
-    m_meshStateLabel->setMaximumWidth(320);
+    m_meshStateLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
     m_meshProgressBar = new QProgressBar(widget);
     m_meshProgressBar->setRange(0, 100);
     m_meshProgressBar->setFixedWidth(140);
@@ -1779,7 +1769,7 @@ void MainWindow::openRecent(const QString& path) {
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (suffix == "scfd") {
         ensureCfdPage()->loadCaseFromPath(path);
-        updateUpdatePolicyLabel();
+        ensureCfdPage()->updateUpdatePolicyLabel();
     } else if (suffix == "msh" || suffix == "cgns" || suffix == "h5") {
         ensureCfdPage()->loadMeshFromPath(path);
     } else {
@@ -2064,7 +2054,7 @@ void MainWindow::showShortcuts() {
     info.exec();
 }
 
-// Plots page (12) Ã¢â‚¬â€ dockable viewport launcher (constrained to central host)
+// Plots page (12) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â dockable viewport launcher (constrained to central host)
 void MainWindow::setHistogramVisible(bool visible) {
     m_histogramVisible = visible;
     if (m_plotDock) {
@@ -2086,6 +2076,7 @@ void MainWindow::showMonitor(int mode) {
     if (m_plotWindow) m_plotWindow->setMode(mode);
     setHistogramVisible(true);
 }
+
 
 
 

@@ -1,4 +1,4 @@
-#include "plane_section_page.h"
+﻿#include "plane_section_page.h"
 
 #include <QAbstractItemView>
 #include <QCheckBox>
@@ -22,7 +22,7 @@
 #include "ui_plane_section_page.h"
 #include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
-#include "ui/plane_geometry_fields.h"
+#include "ui/vector_input.h"
 #include "ui/uikit.h"
 
 #include <glm/geometric.hpp>
@@ -204,7 +204,7 @@ void PlaneSectionPage::refreshSelectionVisuals() {
 
 void PlaneSectionPage::applyListTheme() {
     if (!m_list) return;
-    // No border rule here — the native panel frame (setFrameShape) is what
+    // No border rule here â€” the native panel frame (setFrameShape) is what
     // gives the list its visible boundary; a stylesheet border would erase it.
     m_list->setStyleSheet(
         "QListWidget { outline: none; }"
@@ -548,3 +548,4 @@ void PlaneSectionPage::toggleSectionEye(int row, bool on) {
 }
 
 } // namespace sidebar
+

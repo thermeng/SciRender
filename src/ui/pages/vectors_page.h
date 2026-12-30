@@ -19,6 +19,8 @@ public:
 
 private:
     void refreshPageFields();
+    // Show only the current mode's option group (Field is shared, hidden Off).
+    void syncModeSections(int mode);
 
     QComboBox* m_vectorCombo = nullptr;
     QComboBox* m_vectorPlacementCombo = nullptr;

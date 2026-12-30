@@ -6,6 +6,8 @@
 
 #include <QString>
 
+#include <array>
+
 class QLabel;
 class QLineEdit;
 class QComboBox;
@@ -48,8 +50,8 @@ private:
         QLineEdit* prismMinThickness = nullptr;
         QLineEdit* prismGapFill = nullptr;
         QLineEdit* prismMaxLayerEdge = nullptr;
-        QLineEdit* surfaceGrowthRate = nullptr;
         QLineEdit* volumeGrowthRate = nullptr;
+        QLineEdit* gradationRate = nullptr;
         QLineEdit* minFaceQuality = nullptr;    };
 
     // Refresh the STL status by parsing/repairing the current path and gate
@@ -66,9 +68,38 @@ private:
     QLineEdit* m_mesherHMin = nullptr;
     QPushButton* m_mesherGenerate = nullptr;
     QCheckBox* m_mesherVolumeMesh = nullptr;
+    // FD-P0-3/4: Domain section controls + validity gate for Generate.
+    QCheckBox* domainShowInViewport = nullptr;
+    bool m_domainValid = true;
+    // FD-P0-4: whether Prisms should be on while a volume mesh is active.
+    bool m_primsWant = true;
+    // FD-P0-3: the editable Domain section (Mode / flow direction / preset)
+    // plus the visibility/reset controls.
+    QComboBox* domainMode = nullptr;
+    QComboBox* domainFlow = nullptr;
+    QComboBox* domainPreset = nullptr;
+    QWidget* domainCustomSection = nullptr;
+    QLineEdit* domainCustomMinX = nullptr;
+    QLineEdit* domainCustomMaxX = nullptr;
+    QLineEdit* domainCustomMinY = nullptr;
+    QLineEdit* domainCustomMaxY = nullptr;
+    QLineEdit* domainCustomMinZ = nullptr;
+    QLineEdit* domainCustomMaxZ = nullptr;
+    // FD-P0-3: resolve the current widgets + surface and push the resolved
+    // box to the viewport. Generate is disabled while the custom domain is
+    // invalid (no silent Auto fallback); invalid input is logged once.
+    void refreshDomainPreview();
+    // FD-P0-3: switch Custom into the current Auto resolution so editing starts
+    // from a valid box instead of empty fields.
+    void prefillCustomFromAuto();
+    // FD-P0-4: forward the visibility toggle to the shared RenderSettings.
+    void applyDomainVisibility(bool show);
+    // Keep the Generate label/tooltip in sync with the volume-mesh choice.
+    void updateGenerateLabel();
     meshgen::SurfaceMesh m_mesherSurface;
     QString m_mesherSurfacePath; // path m_mesherSurface was parsed from
     QString m_lastStlStatusText; // last status text logged (dedupe refresh logs)
+    QString m_lastDomainError;   // last invalid-domain text logged (dedupe)
     bool m_mesherWatertight = false;
     RemeshControls m_remesh;
 };

@@ -1,5 +1,5 @@
 // Surface growth-rate grading pass (Task 4): splits interior edges longer
-// than surfaceGrowthRate times the adjacent quad's longest perimeter edge,
+// than gradationRate times the adjacent quad's longest perimeter edge,
 // protects feature edges, is a no-op at growth 1.0, and is idempotent.
 #include "doctest/doctest.h"
 
@@ -83,7 +83,7 @@ meshgen::SurfaceMesh outwardTetra(std::array<double, 3> p0, std::array<double, 3
 
 meshgen::RemeshLimits gradingLimits(double growth) {
     meshgen::RemeshLimits lim;
-    lim.surfaceGrowthRate = growth;
+    lim.gradationRate = growth;
     lim.minAngleFloorDeg = 5.0;
     lim.featureAngleDeg = 45.0;
     lim.maxAreaDrift = 2e-2;
@@ -170,7 +170,7 @@ TEST_CASE("meshgen.growth.staged_grading_stage_splits_and_reports") {
 
     const auto sizes = makeSizes(surf, 1.0);
     meshgen::RemeshLimits lim;
-    lim.surfaceGrowthRate = 1.3;
+    lim.gradationRate = 1.3;
     lim.minAngleFloorDeg = 5.0;
     lim.featureAngleDeg = 45.0;
     lim.maxAreaDrift = 2e-2;

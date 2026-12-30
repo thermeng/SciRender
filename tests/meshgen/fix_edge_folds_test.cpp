@@ -66,7 +66,7 @@ TEST_CASE("meshgen.fix_edge_folds.noop_on_clean_input") {
     const auto lim = foldLimits();
     const meshgen::TriIndex origIndex(box);
 
-    const auto r = meshgen::fixEdgeFoldsStage(box, origIndex, sizes, lim);
+    const auto r = meshgen::runFixEdgeFoldsStage({box, origIndex, sizes, lim});
     CHECK(r.ok);
     CHECK(r.foldFacesFixed == 0);
     CHECK(r.watertight);
@@ -81,7 +81,7 @@ TEST_CASE("meshgen.fix_edge_folds.detects_overlapping_faces") {
     const auto lim = foldLimits();
     const meshgen::TriIndex origIndex(box);
 
-    const auto r = meshgen::fixEdgeFoldsStage(box, origIndex, sizes, lim);
+    const auto r = meshgen::runFixEdgeFoldsStage({box, origIndex, sizes, lim});
     CHECK(r.ok);
     CHECK(r.foldFacesFixed > 0); // duplicate triangle creates overlapping edges
     CHECK(r.watertight);
@@ -99,7 +99,7 @@ TEST_CASE("meshgen.fix_edge_folds.rolls_back_on_non_watertight_input") {
     const auto lim = foldLimits();
     const meshgen::TriIndex origIndex(tri);
 
-    const auto r = meshgen::fixEdgeFoldsStage(tri, origIndex, sizes, lim);
+    const auto r = meshgen::runFixEdgeFoldsStage({tri, origIndex, sizes, lim});
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.error.empty());
     CHECK(r.foldFacesFixed == 0);
@@ -111,7 +111,7 @@ TEST_CASE("meshgen.fix_edge_folds.empty_input_rejected") {
     const auto lim = foldLimits();
     const meshgen::TriIndex origIndex(empty);
 
-    const auto r = meshgen::fixEdgeFoldsStage(empty, origIndex, sizes, lim);
+    const auto r = meshgen::runFixEdgeFoldsStage({empty, origIndex, sizes, lim});
     CHECK_FALSE(r.ok);
     CHECK_FALSE(r.error.empty());
 }

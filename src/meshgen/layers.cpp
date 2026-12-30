@@ -84,15 +84,40 @@ MiterDirections computeMiterDirections(const SurfaceMesh& wall, bool extrudeInwa
         }
     }
 
-    std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> edgeFaces;
+    // Same edges/faces as the old std::map<pair, vector<uint32_t>>, but one
+    // sorted array with the incident ids inline: no map node and no per-edge
+    // heap block per wall build. Sorting the (edge, face) pairs first keeps
+    // the iteration order identical to std::map, so the union-find roots
+    // and every derived value stay bit-for-bit the same.
+    struct EdgeFaces {
+        std::pair<std::uint32_t, std::uint32_t> key;
+        std::uint32_t f[2];
+        std::uint32_t n = 0;
+    };
+    std::vector<std::pair<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t>>
+        edgeFacePairs;
+    edgeFacePairs.reserve(static_cast<std::size_t>(nf) * 3);
     for (int t = 0; t < nf; ++t)
         for (int e = 0; e < 3; ++e) {
             auto a = wall.tris[static_cast<std::size_t>(t)][static_cast<std::size_t>(e)];
             auto b = wall.tris[static_cast<std::size_t>(t)]
                            [static_cast<std::size_t>((e + 1) % 3)];
             if (a > b) std::swap(a, b);
-            edgeFaces[{a, b}].push_back(static_cast<std::uint32_t>(t));
+            edgeFacePairs.push_back({{a, b}, static_cast<std::uint32_t>(t)});
         }
+    std::sort(edgeFacePairs.begin(), edgeFacePairs.end(),
+              [](const auto& x, const auto& y) { return x.first < y.first; });
+    std::vector<EdgeFaces> edgeFaces;
+    edgeFaces.reserve(edgeFacePairs.size());
+    for (const auto& [key, t] : edgeFacePairs) {
+        if (!edgeFaces.empty() && edgeFaces.back().key == key) {
+            EdgeFaces& ef = edgeFaces.back();
+            if (ef.n < 2) ef.f[ef.n] = t;
+            ++ef.n;
+        } else {
+            edgeFaces.push_back(EdgeFaces{key, {t, 0}, 1});
+        }
+    }
 
     std::vector<int> parent(static_cast<std::size_t>(nf));
     for (int i = 0; i < nf; ++i) parent[i] = i;
@@ -112,14 +137,14 @@ MiterDirections computeMiterDirections(const SurfaceMesh& wall, bool extrudeInwa
     std::vector<std::vector<int>> vfaces(static_cast<std::size_t>(nv));
     std::vector<char> vSharp(static_cast<std::size_t>(nv), 0);
     const double sharpRad = 3.14159265358979323846 * sharpAngleDeg / 180.0;
-    for (const auto& [edge, faces] : edgeFaces) {
-        if (faces.size() != 2) continue;
-        const int f0 = static_cast<int>(faces[0]);
-        const int f1 = static_cast<int>(faces[1]);
+    for (const auto& ef : edgeFaces) {
+        if (ef.n != 2) continue;
+        const int f0 = static_cast<int>(ef.f[0]);
+        const int f1 = static_cast<int>(ef.f[1]);
         const double c = std::clamp(dot(fn[f0], fn[f1]), -1.0, 1.0);
         if (std::acos(c) > sharpRad) {
-            vSharp[edge.first] = 1;
-            vSharp[edge.second] = 1;
+            vSharp[ef.key.first] = 1;
+            vSharp[ef.key.second] = 1;
         } else {
             unite(f0, f1);
         }

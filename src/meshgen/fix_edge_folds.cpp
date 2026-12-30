@@ -9,10 +9,12 @@
 #include <utility>
 
 namespace meshgen {
-FixEdgeFoldsResult fixEdgeFoldsStage(
-    const SurfaceMesh& s, const TriIndex& origIndex, const SizeField& sizes,
-    const RemeshLimits& lim) {
-    FixEdgeFoldsResult r;
+RemeshStageResult runFixEdgeFoldsStage(const RemeshStageInput& in) {
+    const SurfaceMesh& s = in.mesh;
+    const TriIndex& origIndex = in.origIndex;
+    const SizeField& sizes = in.sizes;
+    const RemeshLimits& lim = in.lim;
+    RemeshStageResult r;
     r.mesh = s;
 
     if (!triangleIndicesValid(s) || s.tris.empty() || s.verts.empty()) {

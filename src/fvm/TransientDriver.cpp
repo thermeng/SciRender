@@ -388,11 +388,9 @@ void TransientDriver<Dim>::run(VectorField<Dim>& velocity, Field<Dim>& pressure)
     } else {
         s.status_ = CFDSolver<Dim>::Status::NotConverged;
     }
-    std::cout << "Transient solve " << s.statusText()
-              << ": steps=" << step << " time=" << time_ << " dt=" << dt_ << "\n";
     s.linearSolverDispatcher_.printStats();
     if (s.config_.pressureSolverStats) s.printPressureSolverStats_();
-    s.printFinalStats_(/*isTransient=*/true);
+    s.printFinalStats_(/*isTransient=*/true, step, time_, dt_);
 }
 
 template class TransientDriver<2>;

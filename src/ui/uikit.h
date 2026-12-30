@@ -91,6 +91,13 @@ W* sidebarNumeric(W* w, int minWidth = 60) {
 
 // The one form preset: right-aligned labels, fixed fields, no row wrapping.
 QFormLayout* form(QWidget* host);
+
+// Bounds grid: "Min"/"Max" column headers, X/Y (and optional Z) row labels.
+// Used for domain bounds (3D) and plot axis bounds (2D) so the input blocks
+// look identical everywhere.
+QWidget* boundsGrid(QWidget* parent, QWidget* minX, QWidget* maxX,
+                    QWidget* minY, QWidget* maxY,
+                    QWidget* minZ = nullptr, QWidget* maxZ = nullptr);
 // Group box plus its form. `out` receives the form (may be null).
 QGroupBox* group(const QString& title, QFormLayout** out = nullptr);
 

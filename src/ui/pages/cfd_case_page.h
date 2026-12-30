@@ -18,6 +18,8 @@ class QDoubleSpinBox;
 class QRadioButton;
 class QLineEdit;
 class QTimer;
+class QToolButton;
+class QMenu;
 class ScientificDoubleSpinBox;
 
 namespace sidebar {
@@ -40,6 +42,8 @@ signals:
 public:
     explicit CfdCasePage(RenderSettings* settings, QWidget* parent = nullptr);
     CfdController* controller() const { return m_ctrl; }
+    QMenu* updateMenu() const { return m_updateMenu; }
+    void updateUpdatePolicyLabel();
     // Current steady/transient selection (the radio is the live source of
     // truth; the controller settings only refresh on run).
     bool isTransient() const { return m_transientRadio && m_transientRadio->isChecked(); }
@@ -74,6 +78,9 @@ private:
     // The pause/step/stopping state is also refreshed on each iteration, so this
     // is the only place that spells it out.
     void refreshRunControls();
+    // Viewport update-policy control (button + popup panel), owned by this page.
+    void buildUpdateMenu();
+    void syncUpdatePolicyControls();
     void syncTimeDependencies();
     void syncBuoyancyControls();
     void rebuildPatchTable();
@@ -113,16 +120,19 @@ private:
     QLineEdit* m_cp = nullptr;
     QLineEdit* m_conductivity = nullptr;
     QCheckBox* m_buoyancyCheck = nullptr;
-    QComboBox* m_gravityPreset = nullptr;
-    QLineEdit* m_gravityX = nullptr;
-    QLineEdit* m_gravityY = nullptr;
-    QLineEdit* m_gravityZ = nullptr;
+    QWidget* m_gravityHeader = nullptr;
+    QWidget* m_gravityRow = nullptr;
+    QLineEdit* m_gravityEdit = nullptr;
     QLineEdit* m_beta = nullptr;
     QLineEdit* m_tRef = nullptr;
 
     QPushButton* m_bcEditBtn = nullptr;
     QPushButton* m_advancedBtn = nullptr;
     QPushButton* m_initBtn = nullptr;
+    QMenu* m_updateMenu = nullptr;
+    QComboBox* m_updateModeCombo = nullptr;
+    QDoubleSpinBox* m_updateValueSpin = nullptr;
+    QLabel* m_updateValueLabel = nullptr;
     QPushButton* m_runBtn = nullptr;
     QPushButton* m_cancelBtn = nullptr;
     QPushButton* m_pauseBtn = nullptr;

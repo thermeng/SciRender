@@ -53,6 +53,7 @@
 #include "render/overlays/QualityOverlayRenderer.h"
 #include "render/overlays/LineProbeOverlay.h"
 #include "render/overlays/ProbeOverlay.h"
+#include "meshgen/flow.h"
 #include "render/streamlines/StreamlineController.h"
 #include "render/passes/MeshPass.h"
 #include "render/passes/GlyphPass.h"
@@ -199,6 +200,20 @@ struct RenderRenderState {
     float peelOcclusionRatio = 0.0f;
     int cullMode = 0;
     bool showBounds = false;
+    // FD-P0-4: the meshing domain resolved for the current STL, pushed by the
+    // meshing page so the viewport can outline it (wireframe, axis labels and
+    // flow arrow). `active` requires a valid resolved domain; `show` is the
+    // user's visibility toggle. Drawn as a screen-space overlay (no depth
+    // test) so it stays readable over the mesh and never interferes with
+    // picking/camera input.
+    struct DomainBoxState {
+        bool active = false;
+        bool show = false;
+        std::array<double, 3> min{};
+        std::array<double, 3> max{};
+        meshgen::FlowDir flow = meshgen::FlowDir::PosX;
+    };
+    DomainBoxState domainBox;
     int gizmoCorner = 0;
     int gizmoSizeChoice = 1;
     bool showQualityOverlay = false;
@@ -409,7 +424,7 @@ struct RenderRenderState {
     glm::vec3 slicePlaneNormal[3] = {{1,0,0}, {0,1,0}, {0,0,1}};
     float slicePlaneOpacity[3] = {0.35f, 0.35f, 0.35f};
     bool slicePlaneShowColorbar[3] = {false, false, false};
-    bool showPlaneSections = true; // master visibility toggle; off hides every section
+    bool showPlaneSections = false; // master visibility toggle; off hides every section
 
     // Dynamic replacement for the fixed [3] slot plane arrays above. The
     // legacy slicePlane*[3] arrays are kept for the current renderer draw
@@ -568,6 +583,27 @@ public:
 
 
     void setState(const RenderRenderState& state);
+
+    // FD-P0-4: project a world point to viewport logical pixels (Qt top-left
+    // origin) with the last rendered frame's view/projection. false when no
+    // frame exists yet or the point is behind the camera. The meshing domain
+    // overlay uses this to draw its wireframe/labels in the viewport's 2D
+    // paint pass.
+    bool worldToScreen(const glm::dvec3& world, float dpr, glm::vec2* out) const {
+        if (!m_hasViewProj || !out) return false;
+        const glm::vec4 clip =
+            m_lastProj * m_lastView * glm::vec4(static_cast<float>(world.x),
+                                                static_cast<float>(world.y),
+                                                static_cast<float>(world.z), 1.0f);
+        if (!(clip.w > 0.0) || !std::isfinite(clip.w)) return false;
+        const glm::vec2 ndc(clip.x / clip.w, clip.y / clip.w);
+        const int w = effectiveDeviceW();
+        const int h = effectiveDeviceH();
+        if (w <= 0 || h <= 0 || dpr <= 0.0f) return false;
+        out->x = (ndc.x * 0.5f + 0.5f) * (static_cast<float>(w) / dpr);
+        out->y = (0.5f - ndc.y * 0.5f) * (static_cast<float>(h) / dpr);
+        return true;
+    }
 
 
     bool autoRotate() const { return m_state.autoRotate; }
@@ -868,6 +904,12 @@ private:
 
     mutable std::mutex meshQueueMutex;
     std::shared_ptr<const std::vector<float>> m_pendingScalarSrc;
+
+    // FD-P0-4: last frame's view/projection, for worldToScreen() (viewport
+    // overlays). Updated at the top of every renderFrame.
+    glm::mat4 m_lastView = glm::mat4(1.0f);
+    glm::mat4 m_lastProj = glm::mat4(1.0f);
+    bool m_hasViewProj = false;
 
 
 

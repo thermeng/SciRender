@@ -137,6 +137,9 @@ public:
     // never be meshed while another mesh is current.
     QString stlSourcePath() const { return m_stlSourcePath; }
     QString lastMesherReport() const { return m_lastMesherReport; }
+    // FD-P0-4: the domain resolved by the last generation, so the viewport
+    // can outline the resolved domain box (not just the mesh bounds).
+    const cfd::DomainResolution& lastResolvedDomain() const { return m_lastDomain; }
     QString casePath() const { return m_casePath; }
     QString lastError() const { return m_lastError; }
 
@@ -325,6 +328,7 @@ private:
     std::unique_ptr<QTemporaryDir> m_tempDir; // owns the extracted .scfd mesh
     QString m_lastError;
     QString m_lastMesherReport;
+    cfd::DomainResolution m_lastDomain; // FD-P0-4: last resolved domain box/seed
     bool m_meshIsGenerated = false; // current mesh came from the mesher (not a file)
     bool m_meshFromStlGeneration = false; // current mesh came from generateFromStl()
     // Last remesh-preview surface + settings key: the next volume

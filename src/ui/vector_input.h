@@ -1,7 +1,7 @@
 #pragma once
 
-// Shared [x, y, z] field formatting/parsing and axis-preset mapping for the
-// plane editors (Plane Section and Streamline seed plane).
+// Shared [x, y, z] vector-input formatting/parsing and axis-preset mapping
+// used by plane editors, plot line points, gravity, and other vector fields.
 
 #include <glm/vec3.hpp>
 

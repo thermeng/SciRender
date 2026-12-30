@@ -28,14 +28,6 @@ PostProcPage::PostProcPage(RenderSettings* settings, QWidget* parent)
     m_gradPCb = ppUi.gradPCb;
     m_autoCb = ppUi.autoCb;
     m_extractBtn = ppUi.extractBtn;
-    m_statusLbl = ppUi.statusLabel;
-    if (m_statusLbl) {
-        m_statusLbl->setWordWrap(true);
-        m_statusLbl->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-        m_statusLbl->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-        m_statusLbl->setMinimumHeight(88);
-        m_statusLbl->setStyleSheet("QLabel { padding: 8px; background: palette(base); border: 1px solid palette(mid); border-radius: 6px; font-family: monospace; font-size: 9pt; color: palette(text); }");
-    }
     m_velCombo->addItems(s->getAvailableVectors());
     m_velCombo->setCurrentText(s->getPostVelocitySource());
     m_presCombo->addItems(s->getAvailableScalars());
@@ -91,16 +83,6 @@ void PostProcPage::refreshPage() {
         m_velCombo->blockSignals(false);
         m_presCombo->clear(); m_presCombo->addItems(scals); m_presCombo->setCurrentText(curPres); m_presCombo->setEnabled(hasMesh);
         m_presCombo->blockSignals(false);
-    }
-    if (m_statusLbl) {
-        if (!hasMesh) m_statusLbl->setText("No mesh loaded");
-        else if (!canExtract) m_statusLbl->setText(cart?"Cartesian structured grid required":"Point vectors/scalars required");
-        else if (s->isPostBusy()) m_statusLbl->setText("Extracting...");
-        else {
-            QString txt = s->getPostStatus();
-            if (txt.isEmpty()) txt = cart?"Cartesian grid ready":"Unstructured grid ready (LSQ)";
-            m_statusLbl->setText(txt);
-        }
     }
     if (m_extractBtn) m_extractBtn->setEnabled(hasMesh && canExtract && !s->isPostBusy());
 }

@@ -10,7 +10,8 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
-#include <QFormLayout>
+#include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QPushButton>
 #include <QSlider>
@@ -108,56 +109,62 @@ ColorbarStyleDialog::ColorbarStyleDialog(RenderSettings* settings, const QString
         m_rangeBoundComp = (mode >= 2) ? mode - 2 : -1;
     }
 
-    auto* form = new QFormLayout;
+    auto* root = new QVBoxLayout(this);
+    auto addSection = [this, root](const QString& title) {
+        root->addWidget(uikit::header(title, this));
+    };
+    auto makeScale = [this](double lo, double hi, double val) {
+        auto* sp = new QDoubleSpinBox(this);
+        sp->setRange(lo, hi);
+        sp->setSingleStep(0.05);
+        sp->setDecimals(2);
+        sp->setValue(val);
+        sp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        return sp;
+    };
 
-    m_fontScale = new QDoubleSpinBox(this);
-    m_fontScale->setRange(0.6, 2.5);
-    m_fontScale->setSingleStep(0.05);
-    m_fontScale->setDecimals(2);
-    m_fontScale->setValue(m_initialFontScale);
-    form->addRow("Title font scale", m_fontScale);
-
-    m_tickFontScale = new QDoubleSpinBox(this);
-    m_tickFontScale->setRange(0.6, 2.5);
-    m_tickFontScale->setSingleStep(0.05);
-    m_tickFontScale->setDecimals(2);
-    m_tickFontScale->setValue(m_initialTickFontScale);
-    form->addRow("Tick font scale", m_tickFontScale);
-
-    m_lengthScale = new QDoubleSpinBox(this);
-    m_lengthScale->setRange(0.5, 2.0);
-    m_lengthScale->setSingleStep(0.05);
-    m_lengthScale->setDecimals(2);
-    m_lengthScale->setValue(m_initialLengthScale);
-    form->addRow("Bar length", m_lengthScale);
-
-    m_thicknessScale = new QDoubleSpinBox(this);
-    m_thicknessScale->setRange(0.5, 3.0);
-    m_thicknessScale->setSingleStep(0.05);
-    m_thicknessScale->setDecimals(2);
-    m_thicknessScale->setValue(m_initialThicknessScale);
-    form->addRow("Bar thickness", m_thicknessScale);
+    addSection("Appearance");
+    auto* scaleGrid = new QGridLayout;
+    scaleGrid->setHorizontalSpacing(8);
+    scaleGrid->setVerticalSpacing(2);
+    auto addScale = [this, scaleGrid](int row, int col, const QString& label, QDoubleSpinBox* sp) {
+        scaleGrid->addWidget(new QLabel(label, this), row, col);
+        scaleGrid->addWidget(sp, row + 1, col);
+    };
+    m_fontScale = makeScale(0.6, 2.5, m_initialFontScale);
+    m_tickFontScale = makeScale(0.6, 2.5, m_initialTickFontScale);
+    m_lengthScale = makeScale(0.5, 2.0, m_initialLengthScale);
+    m_thicknessScale = makeScale(0.5, 3.0, m_initialThicknessScale);
+    addScale(0, 0, "Title font", m_fontScale);
+    addScale(0, 1, "Tick font", m_tickFontScale);
+    addScale(2, 0, "Bar length", m_lengthScale);
+    addScale(2, 1, "Bar thickness", m_thicknessScale);
+    root->addLayout(scaleGrid);
 
     m_showAnnotation = new QCheckBox("Show annotation", this);
     m_showAnnotation->setChecked(m_initialShowAnnotation);
-    form->addRow(QString(), m_showAnnotation);
+    root->addWidget(m_showAnnotation);
 
     m_panelEnabled = new QCheckBox("Background panel", this);
     m_panelEnabled->setChecked(m_initialPanelEnabled);
-    form->addRow(QString(), m_panelEnabled);
+    root->addWidget(m_panelEnabled);
 
     m_panelOpacity = new QSlider(Qt::Horizontal, this);
     m_panelOpacity->setRange(0, 90);
     m_panelOpacity->setValue(static_cast<int>(m_initialPanelOpacity * 100.0f));
-    form->addRow("Panel opacity %", m_panelOpacity);
+    m_panelOpacity->setEnabled(m_initialPanelEnabled);
+    {
+        auto* row = new QHBoxLayout;
+        row->addWidget(new QLabel("Panel opacity %", this));
+        row->addWidget(m_panelOpacity, 1);
+        root->addLayout(row);
+    }
+    connect(m_panelEnabled, &QCheckBox::toggled, m_panelOpacity, &QWidget::setEnabled);
 
     // Palette per bar. Live-apply like other style rows. Use shared combo with
     // swatch preview. Use Colormap toggle stays in sidebar per spec.
     {
-        if (!m_barSubtitle.isEmpty()) {
-auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), this);
-        form->addRow(palHeader);
-        }
+        addSection("Palette");
         auto paletteSetter = [this](int v) {
             if (m_barSubtitle == "Scalar") m_settings->setColormapChoice(v);
             else if (m_barSubtitle == "Vector") m_settings->setVectorColormapChoice(v);
@@ -167,12 +174,12 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
             else if (m_barSubtitle == "Section") m_settings->setColormapChoice(v);
         };
         m_paletteCombo = createColormapCombo(m_initialPaletteChoice, paletteSetter, this);
-        form->addRow("Palette", m_paletteCombo);
+        root->addWidget(m_paletteCombo);
         m_paletteCombo->setEnabled(paletteSupported && !categoricalScalar());
-        m_paletteReverse = new QCheckBox("Reverse Palette", this);
+        m_paletteReverse = new QCheckBox("Reverse palette", this);
         m_paletteReverse->setChecked(m_initialPaletteReversed);
         m_paletteReverse->setEnabled(!categoricalScalar());
-        form->addRow(QString(), m_paletteReverse);
+        root->addWidget(m_paletteReverse);
         auto reverseSetter = [this](bool v) {
             if (m_barSubtitle == "Scalar") m_settings->setColormapReversed(v);
             else if (m_barSubtitle == "Vector") m_settings->setVectorColormapReversed(v);
@@ -209,24 +216,23 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
 
     // Fixed Range per bar (RangeEditor + Enable checkbox). Adaptive for Vector/Streamline.
     {
-        auto* rangeHeader = uikit::header(
-            QString("Fixed Range — %1").arg(m_barSubtitle.isEmpty() ? QString("scalar") : m_barSubtitle),
-            this);
-        form->addRow(rangeHeader);
+        addSection("Range");
 
         m_rangeModeLabel = uikit::note(QString(), this);
-        form->addRow(m_rangeModeLabel);
+        root->addWidget(m_rangeModeLabel);
 
         m_rangeEnable = new QCheckBox("Fixed Range", this);
         if (m_barSubtitle == "Scalar") m_rangeEnable->setToolTip("Map a fixed value range to the palette; values below/above clamp to the end colors");
         else if (m_barSubtitle == "Volume") m_rangeEnable->setToolTip("Map a fixed value range to the volume palette; values outside clamp to the end colors");
-        else if (m_barSubtitle == "Slice") m_rangeEnable->setToolTip("Map a fixed value range to the slice palette; values outside clamp to the end colors");
+        else if (m_barSubtitle == "Slice") m_rangeEnable->setToolTip("Map a fixed value range to the slice palette (shared across X/Y/Z planes); values outside clamp to the end colors");
         else if (m_barSubtitle == "Vector") m_rangeEnable->setToolTip("Map a fixed range to glyph palette for the active 'Color By' mode; values outside clamp to end colors");
         else if (m_barSubtitle == "Streamline") m_rangeEnable->setToolTip("Map a fixed range to streamline palette for the active 'Color By' mode; values outside clamp to end colors");
-        form->addRow(m_rangeEnable);
 
         m_rangeEditor = new RangeEditor(this);
-        form->addRow(m_rangeEditor);
+        auto* row = new QHBoxLayout;
+        row->addWidget(m_rangeEnable);
+        row->addWidget(m_rangeEditor, 1);
+        root->addLayout(row);
 
         // Live-apply wiring
         connect(m_rangeEnable, &QCheckBox::toggled, this, [this](bool v) { applyRangeEnable(v); });
@@ -246,9 +252,9 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
     // Per-bar band count control. Determine the bar type from its subtitle so we
     // can map to the correct RenderSettings setter. Hide the spinbox if the bar
     // type is unrecognized or the index is out of range.
+    addSection("Bars & ticks");
     m_bandCount = new QSpinBox(this);
     m_bandCount->setRange(0, 32);
-    m_bandCount->setSuffix(" bands");
     m_bandCount->setToolTip("Number of discrete color bands (0 = continuous)");
     {
         m_initialBandCount = initialBandCount;
@@ -267,7 +273,6 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
         }
     }
     m_bandCount->setEnabled(!categoricalScalar());
-    form->addRow("Color bands", m_bandCount);
 
     // Ticks are global (single RenderRenderState::colorbarTicks for all bars).
     m_initialTicks = m_settings->getColorbarTicks();
@@ -278,13 +283,22 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
     connect(m_ticksSpin, &QSpinBox::valueChanged,
             m_settings, &RenderSettings::setColorbarTicks);
     m_ticksSpin->setEnabled(!categoricalScalar());
-    form->addRow("Ticks", m_ticksSpin);
+
+    {
+        auto* grid = new QGridLayout;
+        grid->setHorizontalSpacing(8);
+        grid->setVerticalSpacing(2);
+        grid->addWidget(new QLabel("Color bands", this), 0, 0);
+        grid->addWidget(new QLabel("Ticks", this), 0, 1);
+        for (auto* sp : {m_bandCount, m_ticksSpin})
+            sp->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        grid->addWidget(m_bandCount, 1, 0);
+        grid->addWidget(m_ticksSpin, 1, 1);
+        root->addLayout(grid);
+    }
 
     auto* buttons = uikit::buttons(this, true);
     auto* defaultsBtn = buttons->button(QDialogButtonBox::RestoreDefaults);
-
-    auto* root = new QVBoxLayout(this);
-    root->addLayout(form);
     root->addWidget(buttons);
 
     // Single built-in font (Qt-free); font family/bold/italic controls removed.
@@ -343,7 +357,7 @@ auto* palHeader = uikit::header(QString("Palette — %1").arg(m_barSubtitle), th
     connect(m_settings, &RenderSettings::meshDataUpdated, this,
             [refreshCategoricalGuards]() { refreshCategoricalGuards(); });
 
-    uikit::prepareDialog(this, 480);
+    uikit::prepareDialog(this, 360);
 }
 
 void ColorbarStyleDialog::reject() {
@@ -423,9 +437,8 @@ void ColorbarStyleDialog::syncRangeFromSettings() {
         double hi = m_settings->getColorRangeHi();
         bool hasScalars = m_settings->hasMeshScalars();
         const bool categorical = m_settings->snapshot().scalarCategorical;
-        m_rangeModeLabel->setText(categorical ? "Categorical field — fixed palette, no numeric range"
-                                               : "Scalar field range");
-        m_rangeModeLabel->setVisible(true);
+        m_rangeModeLabel->setText(categorical ? "Categorical field — fixed palette, no numeric range" : QString());
+        m_rangeModeLabel->setVisible(categorical);
         m_rangeEnable->blockSignals(true); m_rangeEnable->setChecked(categorical ? false : en);
         m_rangeEnable->setEnabled(hasScalars && !categorical); m_rangeEnable->blockSignals(false);
         m_rangeEditor->blockSignals(true);
@@ -441,8 +454,8 @@ void ColorbarStyleDialog::syncRangeFromSettings() {
         double lo = m_settings->getVolumeColorRangeLo();
         double hi = m_settings->getVolumeColorRangeHi();
         bool hasVol = m_settings->hasVolumeData();
-        m_rangeModeLabel->setText("Volume field range");
-        m_rangeModeLabel->setVisible(true);
+        m_rangeModeLabel->setText(QString());
+        m_rangeModeLabel->setVisible(false);
         m_rangeEnable->blockSignals(true); m_rangeEnable->setChecked(en); m_rangeEnable->setEnabled(hasVol); m_rangeEnable->blockSignals(false);
         m_rangeEditor->blockSignals(true);
         m_rangeEditor->setBounds(bLo, bHi);
@@ -455,8 +468,8 @@ void ColorbarStyleDialog::syncRangeFromSettings() {
         double lo = m_settings->getSliceColorRangeLo();
         double hi = m_settings->getSliceColorRangeHi();
         bool hasVol = m_settings->hasVolumeData();
-        m_rangeModeLabel->setText("Slice field range (shared across X/Y/Z planes)");
-        m_rangeModeLabel->setVisible(true);
+        m_rangeModeLabel->setText(QString());
+        m_rangeModeLabel->setVisible(false);
         m_rangeEnable->blockSignals(true); m_rangeEnable->setChecked(en); m_rangeEnable->setEnabled(hasVol); m_rangeEnable->blockSignals(false);
         m_rangeEditor->blockSignals(true);
         m_rangeEditor->setBounds(bLo, bHi);

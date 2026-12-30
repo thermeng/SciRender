@@ -545,7 +545,7 @@
    </item>
    <item>
     <widget class="QWidget" name="energyRow" native="true">
-     <layout class="QHBoxLayout" name="energyRowLayout">
+     <layout class="QVBoxLayout" name="energyRowLayout">
       <property name="spacing">
        <number>6</number>
       </property>
@@ -568,13 +568,20 @@
         </property>
        </widget>
       </item>
+      <item>
+       <widget class="QCheckBox" name="buoyancyCheck">
+        <property name="text">
+         <string>Boussinesq Buoyancy</string>
+        </property>
+       </widget>
+      </item>
      </layout>
     </widget>
    </item>
    <item>
     <widget class="QLabel" name="physicsHeader">
      <property name="text">
-      <string>Material Properties   </string>
+      <string>Material Properties</string>
      </property>
      <property name="wordWrap">
       <bool>true</bool>
@@ -830,88 +837,7 @@
         </item>
        </layout>
       </item>
-      <item row="6" column="0" colspan="2">
-       <widget class="QCheckBox" name="buoyancyCheck">
-        <property name="text">
-         <string>Boussinesq buoyancy</string>
-        </property>
-       </widget>
-      </item>
-      <item row="7" column="0">
-       <widget class="QLabel" name="gravityPresetLabel">
-        <property name="text">
-         <string>Gravity direction</string>
-        </property>
-        <property name="wordWrap">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
-      <item row="7" column="1">
-       <widget class="QComboBox" name="gravityPresetCombo">
-       </widget>
-      </item>
-      <item row="8" column="0">
-       <widget class="QLabel" name="gravityXLabel">
-        <property name="text">
-         <string>Gravity X</string>
-        </property>
-        <property name="wordWrap">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
-      <item row="8" column="1">
-       <widget class="QLineEdit" name="gravityXEdit">
-        <property name="sizePolicy">
-         <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-          <horstretch>1</horstretch>
-          <verstretch>0</verstretch>
-         </sizepolicy>
-        </property>
-       </widget>
-      </item>
-      <item row="9" column="0">
-       <widget class="QLabel" name="gravityYLabel">
-        <property name="text">
-         <string>Gravity Y</string>
-        </property>
-        <property name="wordWrap">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
-      <item row="9" column="1">
-       <widget class="QLineEdit" name="gravityYEdit">
-        <property name="sizePolicy">
-         <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-          <horstretch>1</horstretch>
-          <verstretch>0</verstretch>
-         </sizepolicy>
-        </property>
-       </widget>
-      </item>
-      <item row="10" column="0">
-       <widget class="QLabel" name="gravityZLabel">
-        <property name="text">
-         <string>Gravity Z</string>
-        </property>
-        <property name="wordWrap">
-         <bool>true</bool>
-        </property>
-       </widget>
-      </item>
-      <item row="10" column="1">
-       <widget class="QLineEdit" name="gravityZEdit">
-        <property name="sizePolicy">
-         <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
-          <horstretch>1</horstretch>
-          <verstretch>0</verstretch>
-         </sizepolicy>
-        </property>
-       </widget>
-      </item>
-      <item row="11" column="0">
+      <item row="6" column="0">
        <widget class="QLabel" name="betaLabel">
         <property name="text">
          <string>Beta</string>
@@ -921,7 +847,7 @@
         </property>
        </widget>
       </item>
-      <item row="11" column="1">
+      <item row="6" column="1">
        <layout class="QHBoxLayout" name="betaEditRowLayoutField">
         <property name="spacing">
          <number>6</number>
@@ -960,7 +886,7 @@
         </item>
        </layout>
       </item>
-      <item row="12" column="0">
+      <item row="7" column="0">
        <widget class="QLabel" name="tRefLabel">
         <property name="text">
          <string>T reference</string>
@@ -970,7 +896,7 @@
         </property>
        </widget>
       </item>
-      <item row="12" column="1">
+      <item row="7" column="1">
        <layout class="QHBoxLayout" name="tRefEditRowLayoutField">
         <property name="spacing">
          <number>6</number>
@@ -1041,6 +967,57 @@
        <widget class="QPushButton" name="deleteMaterialBtn">
         <property name="text">
          <string>Delete</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="gravityHeader">
+     <property name="text">
+      <string>Gravity</string>
+     </property>
+     <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QWidget" name="gravityRow" native="true">
+     <layout class="QFormLayout" name="gravityRowLayout">
+      <property name="spacing">
+       <number>6</number>
+      </property>
+      <property name="leftMargin">
+       <number>0</number>
+      </property>
+      <property name="topMargin">
+       <number>0</number>
+      </property>
+      <property name="rightMargin">
+       <number>0</number>
+      </property>
+      <property name="bottomMargin">
+       <number>0</number>
+      </property>
+      <item row="0" column="0">
+       <widget class="QLabel" name="gravityLabel">
+        <property name="text">
+         <string>Gravity</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QLineEdit" name="gravityEdit">
+        <property name="sizePolicy">
+         <sizepolicy hsizetype="Expanding" vsizetype="Fixed">
+          <horstretch>1</horstretch>
+          <verstretch>0</verstretch>
+         </sizepolicy>
         </property>
        </widget>
       </item>

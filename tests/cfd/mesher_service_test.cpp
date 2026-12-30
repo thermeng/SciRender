@@ -8,8 +8,17 @@
 
 #include "../meshgen/surface_fixtures.h"
 
+#include <algorithm>
+#include <array>
 #include <map>
 #include <string>
+
+namespace {
+bool sameVec3(const std::array<double, 3>& a,
+             const std::array<double, 3>& b) {
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+}
+} // namespace
 
 TEST_SUITE("cfd") {
 
@@ -48,6 +57,12 @@ TEST_CASE("cfd.mesher_service.volume_mesh_defaults_to_prism_front") {
     CHECK(groups.count("wall") == 1);
     for (int i = 1; i <= 6; ++i)
         CHECK(groups.count("surface_" + std::to_string(i)) == 1);
+    // Wall patch triangles must stay 1:1 with the input (remeshed) wall.
+    CHECK(out.result.mesh3->boundaryGroups().at("wall").size() ==
+          out.previewSurface.tris.size());
+    // No stray boundary faces anywhere (a dropped fill tet next to the
+    // prism front would expose its prism top and a tet side as strays).
+    CHECK(groups.count("stray") == 0);
     // The report names the cell types, so one glance shows the prism count.
     CHECK(out.report.find("cellTypes=") != std::string::npos);
     CHECK(out.report.find("tets=") != std::string::npos);
@@ -140,6 +155,12 @@ TEST_CASE("cfd.mesher_service.thick_prism_request_still_builds_prisms") {
     REQUIRE(out.result.mesh3 != nullptr);
     CHECK(out.report.find("prismCells=0;") == std::string::npos);
     CHECK(out.report.find("prismsSkipped=1") == std::string::npos);
+    // The user's repro geometry: no stray boundary faces, wall stays 1:1
+    // with the remeshed input wall.
+    const auto& groups = out.result.mesh3->boundaryGroups();
+    CHECK(groups.count("stray") == 0);
+    REQUIRE(groups.count("wall") == 1);
+    CHECK(groups.at("wall").size() == out.previewSurface.tris.size());
     const auto firstLayer = [](const std::string& report) {
         const auto pos = report.find("firstLayer=");
         return pos == std::string::npos ? -1.0 : std::stod(report.substr(pos + 11));
@@ -153,5 +174,153 @@ TEST_CASE("cfd.mesher_service.thick_prism_request_still_builds_prisms") {
     CHECK(firstLayer(out.report) == doctest::Approx(requested(out.report)));
 }
 
+
+TEST_CASE("cfd.mesher_service.gradation_single_source_fans_out") {
+    // One setting must drive both the size-field gradation and the remesh
+    // grading pass; there is no second field/min-merge to drift from.
+    cfd::RemeshSettings s;
+    s.gradationRate = 1.4;
+    const auto lim = cfd::remeshLimitsFrom(s);
+    meshgen::SizeFieldLimits slim{};
+    cfd::applyRemeshSizeField(s, slim, 1.0, 1.0);
+    CHECK(lim.gradationRate == 1.4);
+    CHECK(slim.gradationRate == 1.4);
+
+    // 1.0 is off in both mechanisms.
+    s.gradationRate = 1.0;
+    const auto limOff = cfd::remeshLimitsFrom(s);
+    meshgen::SizeFieldLimits slimOff{};
+    cfd::applyRemeshSizeField(s, slimOff, 1.0, 1.0);
+    CHECK(limOff.gradationRate == 1.0);
+    CHECK(slimOff.gradationRate == 1.0);
+}
+
+TEST_CASE("cfd.mesher_service.domain_default_matches_auto_and_report") {
+    const auto s = meshgen::fixtures::icosphere(1.0, 2);
+    const auto [mn, mx] = cfd::surfaceBounds(s);
+    const auto old = cfd::autoDomain(s, meshgen::FlowDir::PosX);
+    cfd::DomainSettings ds; // Auto, +X, Standard (3/6/3)
+    const auto r = cfd::resolveDomain(mn, mx, ds);
+    REQUIRE(r.valid);
+    // The default resolution equals the previous hidden auto box exactly.
+    const bool defaultMin = sameVec3(r.min, old.first);
+    CHECK(defaultMin);
+    const bool defaultMax = sameVec3(r.max, old.second);
+    CHECK(defaultMax);
+    CHECK(r.upstream == 3.0);
+    CHECK(r.downstream == 6.0);
+    CHECK(r.sides == 3.0);
+    // The request carries the domain and the report includes the recipe.
+    cfd::MesherRequest req;
+    req.preloadedSurface = s;
+    req.hMin = 0.5;
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    INFO("error: " << out.result.error);
+    REQUIRE(out.result.error.empty());
+    const bool hasDomainRecipe = out.report.find("[Domain]") != std::string::npos;
+    CHECK(hasDomainRecipe);
+    CHECK(out.report.find("mode=auto") != std::string::npos);
+    CHECK(out.domain.valid);
+    const bool outMin = sameVec3(out.domain.min, old.first);
+    CHECK(outMin);
+    const bool outMax = sameVec3(out.domain.max, old.second);
+    CHECK(outMax);
+}
+
+TEST_CASE("cfd.mesher_service.domain_presets_and_direction") {
+    const auto s = meshgen::fixtures::icosphere(1.0, 2);
+    const auto [mn, mx] = cfd::surfaceBounds(s);
+    cfd::DomainSettings std;
+    std.preset = cfd::DomainPreset::Standard;
+    const auto rs = cfd::resolveDomain(mn, mx, std);
+    cfd::DomainSettings compact;
+    compact.preset = cfd::DomainPreset::Compact;
+    const auto rc = cfd::resolveDomain(mn, mx, compact);
+    cfd::DomainSettings large;
+    large.preset = cfd::DomainPreset::Large;
+    const auto rl = cfd::resolveDomain(mn, mx, large);
+    REQUIRE(rs.valid);
+    REQUIRE(rc.valid);
+    REQUIRE(rl.valid);
+    const auto maxSide = [](const cfd::DomainResolution& r) {
+        return std::max({r.max[0] - r.min[0], r.max[1] - r.min[1],
+                        r.max[2] - r.min[2]});
+    };
+    CHECK(maxSide(rc) < maxSide(rs));
+    CHECK(maxSide(rl) > maxSide(rs));
+    // PosZ pads along Z (upstream+downstream on Z vs sides-only on Z for +X).
+    cfd::DomainSettings pz;
+    pz.flow = meshgen::FlowDir::PosZ;
+    const auto rpz = cfd::resolveDomain(mn, mx, pz);
+    const double zStd = rs.max[2] - rs.min[2];
+    const double zPz = rpz.max[2] - rpz.min[2];
+    CHECK(zPz > zStd);
+    // NegX puts the 6D downstream on +X and 3D upstream on -X (mirrored).
+    cfd::DomainSettings nx;
+    nx.flow = meshgen::FlowDir::NegX;
+    const auto rnx = cfd::resolveDomain(mn, mx, nx);
+    CHECK(rnx.min[0] < rs.min[0]);
+    CHECK(rnx.max[0] < rs.max[0]);
+}
+
+TEST_CASE("cfd.mesher_service.domain_seed_default_inside_and_outside") {
+    const auto s = meshgen::fixtures::icosphere(1.0, 2);
+    const auto [mn, mx] = cfd::surfaceBounds(s);
+    cfd::DomainSettings ds; // Auto, +X, Standard (3/6/3)
+    const auto r = cfd::resolveDomain(mn, mx, ds);
+    REQUIRE(r.valid);
+    // The derived seed is inside the resolved domain (split per axis: doctest
+        // forbids && inside a CHECK expression).
+        const bool inX = (r.seed[0] >= r.min[0]) && (r.seed[0] <= r.max[0]);
+        const bool inY = (r.seed[1] >= r.min[1]) && (r.seed[1] <= r.max[1]);
+        const bool inZ = (r.seed[2] >= r.min[2]) && (r.seed[2] <= r.max[2]);
+        CHECK(inX);
+        CHECK(inY);
+        CHECK(inZ);
+    // ...and outside the surface bbox (no "may be inside the solid" warning).
+    const bool outsideX = (r.seed[0] < mn[0]) || (r.seed[0] > mx[0]);
+    const bool outsideY = (r.seed[1] < mn[1]) || (r.seed[1] > mx[1]);
+    const bool outsideZ = (r.seed[2] < mn[2]) || (r.seed[2] > mx[2]);
+    CHECK(outsideX);
+    CHECK(outsideY);
+    CHECK(outsideZ);
+}
+
+
+TEST_CASE("cfd.mesher_service.domain_custom_and_invalid") {
+    const auto s = meshgen::fixtures::icosphere(1.0, 2);
+    const auto [mn, mx] = cfd::surfaceBounds(s);
+    cfd::DomainSettings c;
+    c.mode = cfd::DomainMode::Custom;
+    c.hasCustomBounds = true;
+    c.customMin = {-2.0, -2.0, -2.0};
+    c.customMax = {2.0, 2.0, 2.0};
+    const auto rc = cfd::resolveDomain(mn, mx, c);
+    REQUIRE(rc.valid);
+    const bool customMin = sameVec3(rc.min, c.customMin);
+    CHECK(customMin);
+    const bool customMax = sameVec3(rc.max, c.customMax);
+    CHECK(customMax);
+    // Invalid custom (min == max) is refused by the mesher with a domain error.
+    cfd::DomainSettings bad;
+    bad.mode = cfd::DomainMode::Custom;
+    bad.hasCustomBounds = true;
+    bad.customMin = {0.0, 0.0, 0.0};
+    bad.customMax = {0.0, 0.0, 0.0};
+    const auto rb = cfd::resolveDomain(mn, mx, bad);
+    CHECK(!rb.valid);
+    const bool hasErrors = !rb.errors.empty();
+    CHECK(hasErrors);
+    cfd::MesherRequest req;
+    req.preloadedSurface = s;
+    req.hMin = 0.5;
+    req.domain = bad;
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    const bool hasError = !out.result.error.empty();
+    CHECK(hasError);
+    CHECK(out.domain.valid == false);
+    const bool hasDomainRecipe = out.report.find("[Domain]") != std::string::npos;
+    CHECK(hasDomainRecipe);
+}
 
 } // namespace cfd

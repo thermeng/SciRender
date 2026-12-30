@@ -6,7 +6,7 @@
    <rect>
     <x>0</x>
     <y>0</y>
-    <width>220</width>
+    <width>240</width>
     <height>400</height>
    </rect>
   </property>
@@ -52,9 +52,6 @@
         <property name="alignment">
          <set>Qt::AlignLeft|Qt::AlignVCenter</set>
         </property>
-        <property name="wordWrap">
-         <bool>true</bool>
-        </property>
        </widget>
       </item>
       <item row="0" column="1">
@@ -68,17 +65,10 @@
     </widget>
    </item>
    <item>
-    <widget class="QCheckBox" name="showCb">
-     <property name="text">
-      <string>Show Vectors</string>
-     </property>
-    </widget>
-   </item>
-   <item>
     <widget class="QWidget" name="fieldGroup" native="true">
-     <layout class="QVBoxLayout" name="fieldLayout">
+     <layout class="QFormLayout" name="fieldLayout">
       <property name="spacing">
-       <number>4</number>
+       <number>6</number>
       </property>
       <property name="leftMargin">
        <number>0</number>
@@ -92,64 +82,40 @@
       <property name="bottomMargin">
        <number>0</number>
       </property>
-      <item>
-       <widget class="QLabel" name="fieldScaleHeader">
+      <item row="0" column="0">
+       <widget class="QLabel" name="vectorFieldLabel">
         <property name="text">
-         <string>Field &amp; Scale</string>
+         <string>Field</string>
         </property>
-        <property name="wordWrap">
-         <bool>true</bool>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
         </property>
        </widget>
       </item>
-      <item>
+      <item row="0" column="1">
        <widget class="QComboBox" name="vectorCombo" />
       </item>
-      <item>
-       <widget class="QWidget" name="placementRow">
-        <layout class="QFormLayout" name="placementLayout">
-         <property name="spacing">
-          <number>6</number>
-         </property>
-         <property name="leftMargin">
-          <number>0</number>
-         </property>
-         <property name="topMargin">
-          <number>0</number>
-         </property>
-         <property name="rightMargin">
-          <number>0</number>
-         </property>
-         <property name="bottomMargin">
-          <number>0</number>
-         </property>
-         <item row="0" column="0">
-          <widget class="QLabel" name="placementLabel">
-           <property name="text">
-            <string>Placement</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="1">
-          <widget class="QComboBox" name="placementCombo" />
-         </item>
-        </layout>
+      <item row="1" column="0">
+       <widget class="QLabel" name="placementLabel">
+        <property name="text">
+         <string>Placement</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+        </property>
        </widget>
+      </item>
+      <item row="1" column="1">
+       <widget class="QComboBox" name="placementCombo" />
       </item>
      </layout>
     </widget>
    </item>
    <item>
     <widget class="QWidget" name="optionsGroup" native="true">
-     <layout class="QVBoxLayout" name="optionsLayout">
+     <layout class="QFormLayout" name="optionsLayout">
       <property name="spacing">
-       <number>4</number>
+       <number>6</number>
       </property>
       <property name="leftMargin">
        <number>0</number>
@@ -163,200 +129,158 @@
       <property name="bottomMargin">
        <number>0</number>
       </property>
-      <item>
-       <widget class="QWidget" name="scaleRow">
-        <layout class="QFormLayout" name="scaleLayout">
-         <property name="spacing">
-          <number>6</number>
-         </property>
-         <property name="leftMargin">
-          <number>0</number>
-         </property>
-         <property name="topMargin">
-          <number>0</number>
-         </property>
-         <property name="rightMargin">
-          <number>0</number>
-         </property>
-         <property name="bottomMargin">
-          <number>0</number>
-         </property>
-         <item row="0" column="0">
-          <widget class="QLabel" name="scaleLabel">
-           <property name="text">
-            <string>Scale</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="1">
-          <layout class="QHBoxLayout" name="scaleLayoutField">
-           <property name="spacing">
-            <number>6</number>
-           </property>
-           <property name="leftMargin">
-            <number>0</number>
-           </property>
-           <property name="topMargin">
-            <number>0</number>
-           </property>
-           <property name="rightMargin">
-            <number>0</number>
-           </property>
-           <property name="bottomMargin">
-            <number>0</number>
-           </property>
-           <item>
-            <widget class="QSlider" name="scaleSlider">
-             <property name="orientation">
-              <enum>Qt::Horizontal</enum>
-             </property>
-            </widget>
-           </item>
-           <item>
-            <widget class="QLabel" name="scaleValue">
-             <property name="text">
-              <string>1.00</string>
-             </property>
-             <property name="alignment">
-              <set>Qt::AlignRight|Qt::AlignVCenter</set>
-             </property>
-             <property name="wordWrap">
-              <bool>true</bool>
-             </property>
-            </widget>
-           </item>
-          </layout>
-         </item>
-        </layout>
+      <item row="0" column="0">
+       <widget class="QLabel" name="scaleLabel">
+        <property name="text">
+         <string>Scale Multiplier</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+        </property>
        </widget>
       </item>
-      <item>
+      <item row="0" column="1">
+       <layout class="QHBoxLayout" name="scaleLayoutField">
+        <property name="spacing">
+         <number>6</number>
+        </property>
+        <property name="leftMargin">
+         <number>0</number>
+        </property>
+        <property name="topMargin">
+         <number>0</number>
+        </property>
+        <property name="rightMargin">
+         <number>0</number>
+        </property>
+        <property name="bottomMargin">
+         <number>0</number>
+        </property>
+        <item>
+         <widget class="QSlider" name="scaleSlider">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="scaleValue">
+          <property name="text">
+           <string>1.00</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignRight|Qt::AlignVCenter</set>
+          </property>
+          <property name="minimumSize">
+           <size>
+            <width>34</width>
+            <height>0</height>
+           </size>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="1" column="0" colspan="2">
        <widget class="QCheckBox" name="scaleMagCb">
         <property name="text">
          <string>Scale by magnitude</string>
         </property>
        </widget>
       </item>
-      <item>
-       <widget class="QWidget" name="strideRow">
-        <layout class="QFormLayout" name="strideLayout">
-         <property name="spacing">
-          <number>6</number>
-         </property>
-         <property name="leftMargin">
-          <number>0</number>
-         </property>
-         <property name="topMargin">
-          <number>0</number>
-         </property>
-         <property name="rightMargin">
-          <number>0</number>
-         </property>
-         <property name="bottomMargin">
-          <number>0</number>
-         </property>
-         <item row="0" column="0">
-          <widget class="QLabel" name="strideLabel">
-           <property name="text">
-            <string>Stride</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="1">
-          <layout class="QHBoxLayout" name="strideLayoutField">
-           <property name="spacing">
-            <number>6</number>
-           </property>
-           <property name="leftMargin">
-            <number>0</number>
-           </property>
-           <property name="topMargin">
-            <number>0</number>
-           </property>
-           <property name="rightMargin">
-            <number>0</number>
-           </property>
-           <property name="bottomMargin">
-            <number>0</number>
-           </property>
-           <item>
-            <widget class="QSlider" name="strideSlider">
-             <property name="orientation">
-              <enum>Qt::Horizontal</enum>
-             </property>
-            </widget>
-           </item>
-           <item>
-            <widget class="QLabel" name="strideValue">
-             <property name="text">
-              <string>5</string>
-             </property>
-             <property name="alignment">
-              <set>Qt::AlignRight|Qt::AlignVCenter</set>
-             </property>
-             <property name="wordWrap">
-              <bool>true</bool>
-             </property>
-            </widget>
-           </item>
-          </layout>
-         </item>
-        </layout>
+      <item row="2" column="0">
+       <widget class="QLabel" name="strideLabel">
+        <property name="text">
+         <string>Stride</string>
+        </property>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+        </property>
        </widget>
       </item>
-      <item>
-       <widget class="QLabel" name="magnitudeHeader">
+      <item row="2" column="1">
+       <layout class="QHBoxLayout" name="strideLayoutField">
+        <property name="spacing">
+         <number>6</number>
+        </property>
+        <property name="leftMargin">
+         <number>0</number>
+        </property>
+        <property name="topMargin">
+         <number>0</number>
+        </property>
+        <property name="rightMargin">
+         <number>0</number>
+        </property>
+        <property name="bottomMargin">
+         <number>0</number>
+        </property>
+        <item>
+         <widget class="QSlider" name="strideSlider">
+          <property name="orientation">
+           <enum>Qt::Horizontal</enum>
+          </property>
+         </widget>
+        </item>
+        <item>
+         <widget class="QLabel" name="strideValue">
+          <property name="text">
+           <string>5</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignRight|Qt::AlignVCenter</set>
+          </property>
+          <property name="minimumSize">
+           <size>
+            <width>34</width>
+            <height>0</height>
+           </size>
+          </property>
+         </widget>
+        </item>
+       </layout>
+      </item>
+      <item row="3" column="0">
+       <widget class="QLabel" name="magnitudeLabel">
         <property name="text">
          <string>Magnitude</string>
         </property>
-        <property name="wordWrap">
-         <bool>true</bool>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
         </property>
        </widget>
       </item>
-      <item>
+      <item row="3" column="1">
        <widget class="QComboBox" name="magCombo" />
       </item>
-      <item>
-       <widget class="QLabel" name="colorHeader">
+      <item row="4" column="0">
+       <widget class="QLabel" name="colorLabel">
         <property name="text">
          <string>Color</string>
         </property>
-        <property name="wordWrap">
-         <bool>true</bool>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
         </property>
        </widget>
       </item>
-      <item>
+      <item row="4" column="1">
        <widget class="QPushButton" name="vectorColorBtn">
         <property name="text">
          <string>Vector</string>
         </property>
        </widget>
       </item>
-      <item>
+      <item row="5" column="0">
        <widget class="QLabel" name="colorByLabel">
         <property name="text">
          <string>Color By</string>
         </property>
-        <property name="wordWrap">
-         <bool>true</bool>
+        <property name="alignment">
+         <set>Qt::AlignLeft|Qt::AlignVCenter</set>
         </property>
        </widget>
       </item>
-      <item>
+      <item row="5" column="1">
        <widget class="QComboBox" name="vectorColorModeCombo" />
       </item>
      </layout>
@@ -381,137 +305,75 @@
        <number>0</number>
       </property>
       <item>
-       <widget class="QWidget" name="licStepsRow">
-        <layout class="QFormLayout" name="licStepsLayout">
-         <property name="spacing">
-          <number>6</number>
-         </property>
-         <property name="leftMargin">
-          <number>0</number>
-         </property>
-         <property name="topMargin">
-          <number>0</number>
-         </property>
-         <property name="rightMargin">
-          <number>0</number>
-         </property>
-         <property name="bottomMargin">
-          <number>0</number>
-         </property>
-         <item row="0" column="0">
-          <widget class="QLabel" name="licStepsLabel">
-           <property name="text">
-            <string>Steps</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="0" column="1">
-          <widget class="QDoubleSpinBox" name="licStepsSpin">
-           <property name="minimum">
-            <double>4.000000000000000</double>
-           </property>
-           <property name="maximum">
-            <double>128.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>1.000000000000000</double>
-           </property>
-           <property name="value">
-            <double>24.000000000000000</double>
-           </property>
-           <property name="decimals">
-            <number>0</number>
-           </property>
-          </widget>
-         </item>
-         <item row="1" column="0">
-          <widget class="QLabel" name="licStepSizeLabel">
-           <property name="text">
-            <string>Step (px)</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="1" column="1">
-          <widget class="QDoubleSpinBox" name="licStepSizeSpin">
-           <property name="minimum">
-            <double>0.500000000000000</double>
-           </property>
-           <property name="maximum">
-            <double>20.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.500000000000000</double>
-           </property>
-           <property name="value">
-            <double>2.000000000000000</double>
-           </property>
-           <property name="decimals">
-            <number>1</number>
-           </property>
-          </widget>
-         </item>
-         <item row="2" column="0">
-          <widget class="QLabel" name="licFreqLabel">
-           <property name="text">
-            <string>Frequency</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="2" column="1">
-          <widget class="QDoubleSpinBox" name="licFreqSpin">
-           <property name="minimum">
-            <double>0.500000000000000</double>
-           </property>
-           <property name="maximum">
-            <double>64.000000000000000</double>
-           </property>
-           <property name="singleStep">
-            <double>0.100000000000000</double>
-           </property>
-           <property name="value">
-            <double>8.000000000000000</double>
-           </property>
-           <property name="decimals">
-            <number>1</number>
-           </property>
-          </widget>
-         </item>
-         <item row="3" column="0">
-          <widget class="QLabel" name="licGrainLabel">
-           <property name="text">
-            <string>Noise</string>
-           </property>
-           <property name="alignment">
-            <set>Qt::AlignLeft|Qt::AlignVCenter</set>
-           </property>
-           <property name="wordWrap">
-            <bool>true</bool>
-           </property>
-          </widget>
-         </item>
-         <item row="3" column="1">
-          <widget class="QComboBox" name="licGrainCombo" />
-         </item>
-        </layout>
-       </widget>
+       <layout class="QFormLayout" name="licForm">
+        <property name="spacing">
+         <number>6</number>
+        </property>
+        <property name="leftMargin">
+         <number>0</number>
+        </property>
+        <property name="topMargin">
+         <number>0</number>
+        </property>
+        <property name="rightMargin">
+         <number>0</number>
+        </property>
+        <property name="bottomMargin">
+         <number>0</number>
+        </property>
+        <item row="0" column="0">
+         <widget class="QLabel" name="licStepsLabel">
+          <property name="text">
+           <string>Steps</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+          </property>
+         </widget>
+        </item>
+        <item row="0" column="1">
+         <widget class="QLineEdit" name="licStepsSpin" />
+        </item>
+        <item row="1" column="0">
+         <widget class="QLabel" name="licStepSizeLabel">
+          <property name="text">
+           <string>Step (px)</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+          </property>
+         </widget>
+        </item>
+        <item row="1" column="1">
+         <widget class="QLineEdit" name="licStepSizeSpin" />
+        </item>
+        <item row="2" column="0">
+         <widget class="QLabel" name="licFreqLabel">
+          <property name="text">
+           <string>Frequency</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+          </property>
+         </widget>
+        </item>
+        <item row="2" column="1">
+         <widget class="QLineEdit" name="licFreqSpin" />
+        </item>
+        <item row="3" column="0">
+         <widget class="QLabel" name="licGrainLabel">
+          <property name="text">
+           <string>Noise</string>
+          </property>
+          <property name="alignment">
+           <set>Qt::AlignLeft|Qt::AlignVCenter</set>
+          </property>
+         </widget>
+        </item>
+        <item row="3" column="1">
+         <widget class="QComboBox" name="licGrainCombo" />
+        </item>
+       </layout>
       </item>
       <item>
        <widget class="QCheckBox" name="licEnhancedCb">
@@ -538,4 +400,6 @@
    </item>
   </layout>
  </widget>
+ <resources/>
+ <connections/>
 </ui>

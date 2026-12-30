@@ -34,8 +34,8 @@ bool segmentCrossesTriangle(const Pt& a, const Pt& b, const Pt& p0, const Pt& p1
 std::uint32_t apexOf(const std::array<std::uint32_t, 4>& t,
                      const std::array<std::uint32_t, 3>& face) {
     for (const auto v : t)
-        if (std::find(face.begin(), face.end(), v) == face.end()) return v;
-    return t[0];
+        if (v != face[0] && v != face[1] && v != face[2]) return v;
+    return std::numeric_limits<std::uint32_t>::max();
 }
 
 std::array<std::uint32_t, 3> faceOf(const std::array<std::uint32_t, 4>& t, int skip) {
@@ -43,7 +43,10 @@ std::array<std::uint32_t, 3> faceOf(const std::array<std::uint32_t, 4>& t, int s
     int k = 0;
     for (int j = 0; j < 4; ++j)
         if (j != skip) key[static_cast<std::size_t>(k++)] = t[static_cast<std::size_t>(j)];
-    std::sort(key.begin(), key.end());
+    // Sort the three keys with a tiny sorting network.
+    if (key[0] > key[1]) std::swap(key[0], key[1]);
+    if (key[1] > key[2]) std::swap(key[1], key[2]);
+    if (key[0] > key[1]) std::swap(key[0], key[1]);
     return key;
 }
 
@@ -163,6 +166,8 @@ bool tryFlip23(TetAdjacency& adj, std::array<std::uint32_t, 3> face, const std::
     const std::uint32_t t1 = it->second[1];
     const std::uint32_t d = apexOf(adj.tets[t0], face);
     const std::uint32_t e = apexOf(adj.tets[t1], face);
+    if (d == std::numeric_limits<std::uint32_t>::max() ||
+        e == std::numeric_limits<std::uint32_t>::max()) return false;
     if (!segmentCrossesTriangle(points[d], points[e], points[face[0]], points[face[1]],
                                 points[face[2]]))
         return false;
@@ -310,6 +315,8 @@ bool recoverTriangle(
                 if (it == adj.faceToTets.end() || it->second.size() != 2) continue;
                 const std::uint32_t d = apexOf(adj.tets[it->second[0]], face);
                 const std::uint32_t e = apexOf(adj.tets[it->second[1]], face);
+                if (d == std::numeric_limits<std::uint32_t>::max() ||
+                    e == std::numeric_limits<std::uint32_t>::max()) continue;
                 if ((d == y && e == z) || (d == z && e == y)) candidates.push_back(face);
             }
         }

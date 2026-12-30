@@ -5,10 +5,14 @@
 // Qt-free; the UI drives this from its worker thread (see CfdController::generateFromStl).
 
 #include "cfd/cfd_mesh_adapter.h"
+#include "cfd/domain_resolver.h"
 #include "cfd/mesh_quality.h"
 #include "meshgen/flow.h"
 #include "meshgen/surface.h"
+#include "meshgen/surface_remesh.h"
+#include "meshgen/size_field.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <functional>
@@ -56,12 +60,14 @@ struct RemeshSettings {
     // refines everything to the floor. Direction-aware proximity is the
     // remaining piece before it can default on.
     bool proximityRefinement = false;
-    double proximityPointsInGap = 3.0;
+    double proximityPointsInGap = 2.0;
     double proximitySearchFloorPct = 0.0;
     double proximitySearchCeilingPct = 10.0;
     int proximitySearchDirection = 2;  // 0 inside, 1 outside, 2 both
     double maxChordalError = 0.01;    // default (0 = off)
-    double gradationRate = 0.0;       // 0/1 = off; >1 enables
+    // Single grading knob (migrated from the old separate surfaceGrowthRate:
+    // an old value is mapped once, taking the stricter enabled value, then dropped).
+    double gradationRate = 1.3;      // max neighbor size ratio; <=1 off
     // Boundary-layer prisms at the wall (prism-first volume path).
     bool prismLayers = true;       // build prisms at all
     int prismLayerCount = 3;       // layers per wall patch (terraced)
@@ -75,7 +81,6 @@ struct RemeshSettings {
     // Cap on the total prism height as a multiple of the shortest wall edge
     // (0 = no cap).
     double prismMaxLayerEdge = 0.0;
-    double surfaceGrowthRate = 1.3;   // default (1.0 = off; 1.0-2.0)
     double minFaceQuality = 0.05;     // default; 2r/R target (0-0.5, 0-0.2 recommended)
     bool strictMinFaceQuality = false; // final ok=false when sub-quality remains
     double coarsenFactor = 2.0;        // cleanup collapse threshold (>1)
@@ -90,6 +95,12 @@ struct RemeshSettings {
     int cleanupPasses = 8;
     double minSurfaceSizeFraction = 10.0; // Minimum Surface Size % of Base Size (0/100 = no floor)
 };
+
+// Remesh settings -> remesh/size-field limits. The single gradationRate
+// fans out to both; there is no min/max merge.
+meshgen::RemeshLimits remeshLimitsFrom(const RemeshSettings& s);
+void applyRemeshSizeField(const RemeshSettings& s, meshgen::SizeFieldLimits& slim,
+                          double defaultLfs, double baseSize);
 
 enum class VolumeMesher { Octree, PrismFront };
 
@@ -106,6 +117,9 @@ struct MesherRequest {
     // from its watertight check, so Generate does not read and log the STL a
     // second time. Empty = parse stlPath.
     std::optional<meshgen::SurfaceMesh> preloadedSurface;
+    // Flow domain (FD-P0-1). Defaults (Auto, +X, Standard 3/6/3) reproduce
+    // the previous hidden auto box; Custom uses explicit bounds.
+    DomainSettings domain;
 };
 
 using MesherProgress = std::function<void(int percent, const char* stage)>;
@@ -121,6 +135,9 @@ struct MesherOutcome {
     meshgen::SurfaceMesh previewSurface;
     MesherMode requestedMode = MesherMode::RemeshPreview;
     MesherMode mode = MesherMode::RemeshPreview;
+    // Resolved domain (FD-P0-1): echoed for the report/UI. When the request is
+    // refused for an invalid domain, valid=false with the errors populated.
+    DomainResolution domain;
 };
 
 std::pair<std::array<double, 3>, std::array<double, 3>> surfaceBounds(

@@ -3,18 +3,66 @@
 #include <QCheckBox>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDoubleValidator>
+#include <QFormLayout>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 #include "ui_vectors_page.h"
 #include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
+#include "ui/uikit.h"
 
 namespace sidebar {
+
+namespace {
+
+// Numeric controls are validated line edits (not spin boxes) so a stray scroll
+// wheel cannot change a value; editingFinished clamps and reformats.
+void configLine(QLineEdit* le, double lo, double hi, double val, int dec) {
+    auto* v = new QDoubleValidator(lo, hi, dec, le);
+    v->setNotation(QDoubleValidator::ScientificNotation);
+    le->setValidator(v);
+    le->setText(QString::number(val, 'f', dec));
+    uikit::markNumeric(le);
+    le->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    QObject::connect(le, &QLineEdit::editingFinished, le, [le, lo, hi, dec]() {
+        bool ok = false;
+        double d = le->text().toDouble(&ok);
+        if (!ok) d = lo;
+        le->setText(QString::number(std::clamp(d, lo, hi), 'f', dec));
+    });
+}
+
+double lineVal(const QLineEdit* le, double fallback) {
+    if (!le) return fallback;
+    bool ok = false;
+    double d = le->text().toDouble(&ok);
+    if (!ok) return fallback;
+    if (const auto* v = qobject_cast<const QDoubleValidator*>(le->validator()))
+        return std::clamp(d, v->bottom(), v->top());
+    return d;
+}
+
+void replaceFormWidget(QLayout* lay, QWidget* oldW, QWidget* newW) {
+    if (auto* form = qobject_cast<QFormLayout*>(lay)) {
+        int row = -1;
+        QFormLayout::ItemRole role = QFormLayout::FieldRole;
+        form->getWidgetPosition(oldW, &row, &role);
+        form->removeWidget(oldW);
+        if (row >= 0) form->setWidget(row, role, newW);
+    }
+    oldW->deleteLater();
+}
+
+} // namespace
 
 VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     : SidebarPage(settings, parent) {
@@ -25,6 +73,15 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
 
     auto* s = S();
 
+    // Shared label column width so combos align across the separate forms.
+    for (QLabel* lbl : {vectorsUi.visModeLabel, vectorsUi.vectorFieldLabel,
+                        vectorsUi.placementLabel, vectorsUi.scaleLabel,
+                        vectorsUi.strideLabel, vectorsUi.magnitudeLabel,
+                        vectorsUi.colorLabel, vectorsUi.colorByLabel,
+                        vectorsUi.licStepsLabel, vectorsUi.licStepSizeLabel,
+                        vectorsUi.licFreqLabel, vectorsUi.licGrainLabel})
+        lbl->setFixedWidth(100);
+
     // Unified visualization mode: Off / Glyph / Surface LIC (single active field)
     auto* visModeCombo = vectorsUi.visModeCombo;
     m_vectorVisModeCombo = visModeCombo;
@@ -34,11 +91,8 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     connect(visModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, &RenderSettings::setVectorVisMode);
 
-    // Legacy checkboxes kept hidden for backward compat but not used as primary UI
-    auto* showCb = vectorsUi.showCb;
-    m_vecShowCb = showCb;
-    showCb->hide();
-    showCb->setChecked(s->getShowVectors());
+    // Legacy checkbox removed from the UI; the unified Mode combo drives it.
+    m_vecShowCb = nullptr;
 
     m_vectorCombo = vectorsUi.vectorCombo;
     m_vectorCombo->addItems(s->getAvailableVectors());
@@ -93,51 +147,41 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     m_vectorGlyphGroup = optionsGroup;
     m_vectorLicGroup = licGroup;
     // Mode-driven group enable: Glyph=1, LIC=2 — Field is shared (enabled for any non-Off mode)
-    bool hasVectorsAvail = !s->getAvailableVectors().isEmpty();
-    fieldGroup->setEnabled(hasVectorsAvail && s->getVectorVisMode() != 0);
-    licGroup->setEnabled(s->getVectorVisMode() == 2);
-    optionsGroup->setEnabled(s->getVectorVisMode() == 1);
-    connect(visModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
-            [licGroup, optionsGroup, fieldGroup, s](int idx) {
-                bool hasVec = !s->getAvailableVectors().isEmpty();
-                fieldGroup->setEnabled(hasVec && idx != 0);
-                licGroup->setEnabled(idx == 2);
-                optionsGroup->setEnabled(idx == 1);
-            });
+    connect(visModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, &VectorsPage::syncModeSections);
 
     {
-        auto* spin = vectorsUi.licStepsSpin;
-        spin->setRange(4, 128);
-        spin->setValue(s->getLicSteps());
-        spin->setToolTip(
+        auto* edit = vectorsUi.licStepsSpin;
+        configLine(edit, 4.0, 128.0, s->getLicSteps(), 0);
+        edit->setToolTip(
             "Number of LIC steps in each direction (the kernel has 1+2*steps taps).\n"
             "A longer kernel integrates the noise over a longer path and gives\n"
             "smoother, more continuous streaks.");
-        connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this, [s](double v) {
-            s->setLicSteps(static_cast<int>(std::round(v)));
+        connect(edit, &QLineEdit::editingFinished, this, [s, edit]() {
+            s->setLicSteps(static_cast<int>(std::round(lineVal(edit, 24.0))));
         });
     }
     {
-        auto* spin = vectorsUi.licStepSizeSpin;
-        spin->setRange(0.001, 20.0);
-        spin->setSingleStep(0.1);
-        spin->setDecimals(3);
-        spin->setValue(s->getLicStepSize());
-        spin->setToolTip(
+        auto* edit = vectorsUi.licStepSizeSpin;
+        configLine(edit, 0.001, 20.0, s->getLicStepSize(), 3);
+        edit->setToolTip(
             "LIC step length in screen pixels.\n"
             "Adapts with view distance so streak density stays constant when you zoom.\n"
             "Raise for longer, smoother streaks; lower for finer detail.");
-        connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), s, &RenderSettings::setLicStepSize);
+        connect(edit, &QLineEdit::editingFinished, this, [s, edit]() {
+            s->setLicStepSize(lineVal(edit, 2.0));
+        });
     }
     {
-        auto* spin = vectorsUi.licFreqSpin;
-        spin->setRange(0.5, 64.0);
-        spin->setValue(s->getLicNoiseFreq());
-        spin->setToolTip(
+        auto* edit = vectorsUi.licFreqSpin;
+        configLine(edit, 0.5, 64.0, s->getLicNoiseFreq(), 2);
+        edit->setToolTip(
             "Frequency of the input noise texture.\n"
             "Higher = finer noise = finer streaks, but the kernel (2*Steps*StepSize)\n"
             "has to grow with it to keep the same look.");
-        connect(spin, QOverload<double>::of(&QDoubleSpinBox::valueChanged), s, &RenderSettings::setLicNoiseFreq);
+        connect(edit, &QLineEdit::editingFinished, this, [s, edit]() {
+            s->setLicNoiseFreq(lineVal(edit, 8.0));
+        });
     }
 
     auto* licGrainCombo = vectorsUi.licGrainCombo;
@@ -162,18 +206,16 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
     magCombo->setCurrentIndex(s->getVectorMagTransform());
     connect(magCombo, &QComboBox::activated, s, [s](int idx) { s->setVectorMagTransform(idx); });
 
-    vectorsUi.optionsGroup->layout()->replaceWidget(vectorsUi.vectorColorBtn,
+    replaceFormWidget(vectorsUi.optionsGroup->layout(), vectorsUi.vectorColorBtn,
         sb::detail::createColorButton(this, s, "Vector", s->getVectorColorQml(),
                                       &m_vectorColorDialog, &RenderSettings::setVectorColorQml));
-    delete vectorsUi.vectorColorBtn;
 
     auto* colorModeCombo = new QComboBox;
     colorModeCombo->addItems({"Solid Color", "Magnitude", "X Component", "Y Component", "Z Component"});
     colorModeCombo->setCurrentIndex(s->getVectorColorMode());
     connect(colorModeCombo, QOverload<int>::of(&QComboBox::currentIndexChanged),
             s, &RenderSettings::setVectorColorMode);
-    vectorsUi.optionsGroup->layout()->replaceWidget(vectorsUi.vectorColorModeCombo, colorModeCombo);
-    delete vectorsUi.vectorColorModeCombo;
+    replaceFormWidget(vectorsUi.optionsGroup->layout(), vectorsUi.vectorColorModeCombo, colorModeCombo);
 
     // All colorbar properties live in the Colorbar Style dialog.
 
@@ -188,10 +230,7 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
             bool hasAny = hasVectors || hasCellVectors;
             m_vectorVisModeCombo->setEnabled(hasAny);
         }
-        if (m_vectorFieldGroup) {
-            bool hasAny = hasVectors || hasCellVectors;
-            m_vectorFieldGroup->setEnabled(hasAny && s->getVectorVisMode() != 0);
-        }
+        syncModeSections(s->getVectorVisMode());
         if (m_vecShowCb) {
             m_vecShowCb->setEnabled(hasVectors || hasCellVectors);
             if (!(hasVectors || hasCellVectors)) m_vecShowCb->setChecked(false);
@@ -208,16 +247,30 @@ VectorsPage::VectorsPage(RenderSettings* settings, QWidget* parent)
             m_vectorVisModeCombo->setCurrentIndex(s->getVectorVisMode());
             m_vectorVisModeCombo->blockSignals(false);
         }
-        if (m_vectorFieldGroup) {
-            bool hasAny = s->hasMeshVectors() || s->hasMeshCellVectors();
-            m_vectorFieldGroup->setEnabled(hasAny && s->getVectorVisMode() != 0);
-        }
-        if (m_vectorGlyphGroup) m_vectorGlyphGroup->setEnabled(s->getVectorVisMode() == 1);
-        if (m_vectorLicGroup) m_vectorLicGroup->setEnabled(s->getVectorVisMode() == 2);
+        syncModeSections(s->getVectorVisMode());
         if (m_vecShowCb) m_vecShowCb->setChecked(s->getShowVectors());
     });
 
+    syncModeSections(s->getVectorVisMode());
     setContent(page);
+}
+
+void VectorsPage::syncModeSections(int mode) {
+    auto* s = S();
+    const bool hasVec = s && (s->hasMeshVectors() || s->hasMeshCellVectors()
+                              || !s->getAvailableVectors().isEmpty());
+    if (m_vectorFieldGroup) {
+        m_vectorFieldGroup->setVisible(mode != 0);
+        m_vectorFieldGroup->setEnabled(hasVec && mode != 0);
+    }
+    if (m_vectorGlyphGroup) {
+        m_vectorGlyphGroup->setVisible(mode == 1);
+        m_vectorGlyphGroup->setEnabled(mode == 1);
+    }
+    if (m_vectorLicGroup) {
+        m_vectorLicGroup->setVisible(mode == 2);
+        m_vectorLicGroup->setEnabled(mode == 2);
+    }
 }
 
 void VectorsPage::refreshPageFields() {

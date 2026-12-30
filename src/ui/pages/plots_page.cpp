@@ -1,4 +1,4 @@
-#include "plots_page.h"
+﻿#include "plots_page.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -7,6 +7,7 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QGridLayout>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
 #include <QLineEdit>
@@ -25,7 +26,8 @@
 
 #include "ui/render_settings.h"
 #include "ui/panel_helpers.h"
-#include "ui/plane_geometry_fields.h"
+#include "ui/vector_input.h"
+#include "ui/uikit.h"
 #include "ui/widgets/plot_window.h"
 
 namespace sidebar {
@@ -120,8 +122,8 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
     m_lineAutoBoundsCb = new QCheckBox(tr("Auto bounds"));
     m_lineAutoBoundsCb->setChecked(true);
     lb.addWidget(m_lineAutoBoundsCb);
-    auto makeBoundSpin = [&lb](const QString& title) {
-        auto* spin = lb.doubleSpinRow(QString(), title);
+    auto makeBoundSpin = [linePane]() {
+        auto* spin = new QDoubleSpinBox(linePane);
         spin->setRange(-1e12, 1e12);
         spin->setDecimals(6);
         spin->setButtonSymbols(QAbstractSpinBox::NoButtons); // hint fits narrow inspector
@@ -130,10 +132,12 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
         spin->setToolTip(tr("Applies when Auto bounds is off"));
         return spin;
     };
-    m_lineXMinSpin = makeBoundSpin(tr("X min"));
-    m_lineXMaxSpin = makeBoundSpin(tr("X max"));
-    m_lineYMinSpin = makeBoundSpin(tr("Y min"));
-    m_lineYMaxSpin = makeBoundSpin(tr("Y max"));
+    m_lineXMinSpin = makeBoundSpin();
+    m_lineXMaxSpin = makeBoundSpin();
+    m_lineYMinSpin = makeBoundSpin();
+    m_lineYMaxSpin = makeBoundSpin();
+    ll->addWidget(uikit::boundsGrid(linePane, m_lineXMinSpin, m_lineXMaxSpin,
+                                    m_lineYMinSpin, m_lineYMaxSpin));
     auto applyLineBounds = [this]() {
         if (!m_plotWindow) return;
         const bool autoB = m_lineAutoBoundsCb->isChecked();
@@ -193,7 +197,7 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
         m_pinList->setMaximumHeight(180);   // listRow rows ~26px + frame
         m_pinList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         m_pinList->setToolTip(tr("Eye = visible on the plot. Double-click loads the line's P0/P1, "
-                                 "field, placement and samples back into this panel — \"Pin line\" then "
+                                 "field, placement and samples back into this panel â€” \"Pin line\" then "
                                  "overwrites that entry. Trash deletes the pin."));
         pg->addWidget(m_pinList);
         m_pinGroup->setVisible(false);
@@ -208,9 +212,9 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
             connect(m_pinList, &QListWidget::currentRowChanged, this,
                     [this](int) { uikit::refreshListSelection(m_pinList); });
         }
-        // Line endpoints P0 (start) → P1 (end) as "[x, y, z]" vector edits,
+        // Line endpoints P0 (start) â†’ P1 (end) as "[x, y, z]" vector edits,
         // same input style as the plane-section origin/normal fields.
-        auto* lpHeader = new QLabel(tr("Line Points (P0 → P1)"));
+        auto* lpHeader = new QLabel(tr("Line Points (P0 â†’ P1)"));
         lpHeader->setWordWrap(true);
         lpHeader->setObjectName("plotLinePointsHeader");
         lb.addWidget(lpHeader);
@@ -222,7 +226,7 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
                                   tr("Line end point (pink marker in the 3D viewport)"));
         m_p1Edit->setPlaceholderText(QStringLiteral("[x, y, z]"));
         m_showLineCb = new QCheckBox(tr("Show line"));
-        m_showLineCb->setToolTip(tr("Draw the P0→P1 sampling line and its endpoints in the 3D viewport"));
+        m_showLineCb->setToolTip(tr("Draw the P0â†’P1 sampling line and its endpoints in the 3D viewport"));
         lb.addWidget(m_showLineCb);
         ll->addStretch(1);
     }
@@ -258,31 +262,42 @@ PlotsPage::PlotsPage(RenderSettings* settings, PlotWindow* plotWindow,
         C.nSpin->setValue(prefs.historyWindow > 0 ? prefs.historyWindow : 1000);
         C.nSpin->setEnabled(prefs.historyWindow > 0);
 
-        auto makeRangeSpin = [&mb](const QString& title, double value,
+        auto makeRangeSpin = [pane](const QString& title, double value,
                                    double lo, double hi, bool enabled) {
-            auto* spin = mb.doubleSpinRow(QString(), title);
+            auto* spin = new QDoubleSpinBox(pane);
             spin->setRange(lo, hi);
             spin->setDecimals(6);
             spin->setButtonSymbols(QAbstractSpinBox::NoButtons); // hint fits narrow inspector
             spin->setValue(value);
             spin->setEnabled(enabled);
+            spin->setMinimumWidth(0);
+            spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+            spin->setToolTip(title);
             return spin;
         };
         const double yLo = idx == 0 ? 1e-30 : -1e12;   // residuals: log-friendly
         const double yHi = idx == 0 ? 1e6 : 1e12;      // reports: signed values
         C.yminSpin = makeRangeSpin(tr("Y min"), prefs.yMin, yLo, yHi, !prefs.autoY);
         C.ymaxSpin = makeRangeSpin(tr("Y max"), prefs.yMax, yLo, yHi, !prefs.autoY);
-
-        C.autoYCb = new QCheckBox(tr("Auto Y"));
-        C.autoYCb->setChecked(prefs.autoY);
-        mb.addWidget(C.autoYCb);
-
         C.xminSpin = makeRangeSpin(tr("X min"), prefs.xMin, -1e12, 1e12, !prefs.autoX);
         C.xmaxSpin = makeRangeSpin(tr("X max"), prefs.xMax, -1e12, 1e12, !prefs.autoX);
 
+        C.autoYCb = new QCheckBox(tr("Auto Y"));
+        C.autoYCb->setChecked(prefs.autoY);
         C.autoXCb = new QCheckBox(tr("Auto X"));
         C.autoXCb->setChecked(prefs.autoX);
-        mb.addWidget(C.autoXCb);
+        {
+            auto* autoRow = new QWidget(pane);
+            auto* autoLay = new QHBoxLayout(autoRow);
+            autoLay->setContentsMargins(0, 0, 0, 0);
+            autoLay->setSpacing(8);
+            autoLay->addWidget(C.autoYCb);
+            autoLay->addWidget(C.autoXCb);
+            autoLay->addStretch(1);
+            mb.addWidget(autoRow);
+        }
+        ml->addWidget(uikit::boundsGrid(pane, C.xminSpin, C.xmaxSpin,
+                                        C.yminSpin, C.ymaxSpin));
 
         mb.addHeader(idx == 0 ? QStringLiteral("monitorSeriesLabel") : QStringLiteral("reportSeriesLabel"),
                      tr("Series"));
@@ -530,7 +545,7 @@ void PlotsPage::updatePlacementCombo(QComboBox* combo, bool lineMode) {
     } else {
         combo->setItemData(1, QVariant(avail.hasCell), Qt::UserRole - 1);
     }
-    combo->setToolTip(avail.hasCell ? tr("Raw cell data available") : tr("No raw cell data for this field — Vertex only"));
+    combo->setToolTip(avail.hasCell ? tr("Raw cell data available") : tr("No raw cell data for this field â€” Vertex only"));
     combo->setEnabled(avail.hasPoint || avail.hasCell);
     combo->blockSignals(false);
 }
@@ -723,3 +738,4 @@ void PlotsPage::rebuildMonitorSeries(PlotWindow::MonitorId id) {
 }
 
 } // namespace sidebar
+

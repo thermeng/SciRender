@@ -7,108 +7,7 @@
 #include <iostream>
 #include <string>
 
-// Shaders
-
-// Screen-space AA line: quad vertices carry clip-space pos + color + signed distance.
-// Fragment shader uses fwidth/smoothstep on the distance for crisp AA at any DPI.
-static const char* aaLineVS = R"(
-#version 460 core
-layout(location = 0) in vec2 aPos;    // clip-space xy
-layout(location = 1) in vec3 aColor;
-layout(location = 2) in float aDist;  // signed distance from centerline (pixels)
-uniform mat4 uMVP;
-out vec3 vColor;
-out float vDist;
-void main() {
-    vColor = aColor;
-    vDist = aDist;
-    gl_Position = uMVP * vec4(aPos, 0.0, 1.0);
-}
-)";
-static const char* aaLineFS = R"(
-#version 460 core
-in vec3 vColor;
-in float vDist;
-uniform float uHalfWidth;
-out vec4 frag;
-void main() {
-    float d = abs(vDist);
-    float aa = fwidth(d);
-    float alpha = 1.0 - smoothstep(uHalfWidth - aa, uHalfWidth + aa, d);
-    if (alpha < 0.005) discard;
-    frag = vec4(vColor, alpha);
-}
-)";
-
-// Flat BASE_COLOR shader for axis tip cones — always fully opaque, never dark
-// on the back side (matches FreeCAD's SoAxisCrossKit lightModel BASE_COLOR).
-static const char* capVS = R"(
-#version 460 core
-layout(location = 0) in vec3 aPos;
-uniform mat4 uMVP;
-uniform vec3 uColor;
-out vec3 vColor;
-void main() {
-    vColor = uColor;
-    gl_Position = uMVP * vec4(aPos, 1.0);
-}
-)";
-static const char* capFS = R"(
-#version 460 core
-in vec3 vColor;
-out vec4 frag;
-void main() {
-    frag = vec4(vColor, 1.0);
-}
-)";
-
-// Flat BASE_COLOR shader for the center sphere — always fully opaque, never dark
-// on the back side (matches FreeCAD's SoAxisCrossKit lightModel BASE_COLOR).
-static const char* sphereVS = R"(
-#version 460 core
-layout(location = 0) in vec3 aPos;
-uniform mat4 uMVP;
-uniform vec3 uColor;
-out vec3 vColor;
-void main() {
-    vColor = uColor;
-    gl_Position = uMVP * vec4(aPos, 1.0);
-}
-)";
-static const char* sphereFS = R"(
-#version 460 core
-in vec3 vColor;
-out vec4 frag;
-void main() {
-    frag = vec4(vColor, 1.0);
-}
-)";
-
-static const char* textVS = R"(
-#version 460 core
-layout(location = 0) in vec4 aPos;   // xy = local px, zw = uv
-layout(location = 1) in vec3 aColor;
-uniform mat4 uMVP;
-out vec2 vUV;
-out vec3 vColor;
-void main() {
-    vUV = aPos.zw;
-    vColor = aColor;
-    gl_Position = uMVP * vec4(aPos.xy, 0.0, 1.0);
-}
-)";
-static const char* textFS = R"(
-#version 460 core
-in vec2 vUV;
-in vec3 vColor;
-uniform sampler2D uTex;
-out vec4 frag;
-void main() {
-    float a = texture(uTex, vUV).r;   // atlas is white-on-transparent; .r = coverage
-    if (a < 0.02) discard;
-    frag = vec4(vColor, a);
-}
-)";
+#include "embedded_shaders.h"
 
 Gizmo::Gizmo() = default;
 Gizmo::~Gizmo() { shutdown(); }
@@ -157,7 +56,7 @@ bool Gizmo::buildAtlas() {
 }
 
 bool Gizmo::buildAALineProgram() {
-    aaLineProgram.reset(compileProgram(aaLineVS, aaLineFS, "Gizmo/aaLine"));
+    aaLineProgram.reset(compileProgram(gizmoAaLineVS, gizmoAaLineFS, "Gizmo/aaLine"));
     if (!aaLineProgram.has()) return false;
     aaLineMvpLoc       = glGetUniformLocation(aaLineProgram, "uMVP");
     aaLineHalfWidthLoc = glGetUniformLocation(aaLineProgram, "uHalfWidth");
@@ -169,7 +68,7 @@ bool Gizmo::buildAALineProgram() {
 }
 
 bool Gizmo::buildCapProgram() {
-    capProgram.reset(compileProgram(capVS, capFS, "Gizmo/cap"));
+    capProgram.reset(compileProgram(gizmoCapVS, gizmoCapFS, "Gizmo/cap"));
     if (!capProgram.has()) return false;
     capMvpLoc      = glGetUniformLocation(capProgram, "uMVP");
     capColorLoc    = glGetUniformLocation(capProgram, "uColor");
@@ -177,7 +76,7 @@ bool Gizmo::buildCapProgram() {
 }
 
 bool Gizmo::buildSphereProgram() {
-    sphereProgram.reset(compileProgram(sphereVS, sphereFS, "Gizmo/sphere"));
+    sphereProgram.reset(compileProgram(gizmoSphereVS, gizmoSphereFS, "Gizmo/sphere"));
     if (!sphereProgram.has()) return false;
     sphereMvpLoc     = glGetUniformLocation(sphereProgram, "uMVP");
     sphereColorLoc   = glGetUniformLocation(sphereProgram, "uColor");
@@ -185,7 +84,7 @@ bool Gizmo::buildSphereProgram() {
 }
 
 bool Gizmo::buildTextProgram() {
-    textProgram.reset(compileProgram(textVS, textFS, "Gizmo/text"));
+    textProgram.reset(compileProgram(gizmoTextVS, gizmoTextFS, "Gizmo/text"));
     if (!textProgram.has()) return false;
     textMvpLoc   = glGetUniformLocation(textProgram, "uMVP");
     textTexLoc   = glGetUniformLocation(textProgram, "uTex");

@@ -924,6 +924,17 @@ void ViewportWidget::contextMenuEvent(QContextMenuEvent* event) {
     surfAction->setCheckable(true);
     surfAction->setChecked(m_settings->isSurfaceVisible());
 
+    // FD-P0-4: toggle the resolved domain box outline (single source of
+    // truth: RenderSettings, shared with the meshing page checkbox).
+    QAction* domAction = menu.addAction("Show Domain Box");
+    domAction->setCheckable(true);
+    domAction->setChecked(m_settings->getShowDomainBox());
+    connect(domAction, &QAction::triggered, this, [this]() {
+        // Triggered (not toggled) so setting the initial checked state cannot
+        // emit a spurious toggle at menu-open time.
+        m_settings->setShowDomainBox(!m_settings->getShowDomainBox());
+    });
+
     // Colorbars submenu: per-bar show/hide for every currently-gated bar.
     // Hidden bars stay listed (unchecked) so they can always be restored.
     if (scene) {
@@ -970,6 +981,149 @@ void ViewportWidget::contextMenuEvent(QContextMenuEvent* event) {
     menu.exec(event->globalPos());
 }
 
+
+// FD-P0-4: draw the resolved meshing domain as a 2D overlay (projected
+// wireframe, axis labels and flow arrow) using the last frame's projection.
+// Kept out of the GL scene so it stays readable over the mesh and cannot
+// interfere with picking/camera input (it only paints in paintEvent).
+namespace {
+
+QPointF toPoint(const glm::vec2& v) { return QPointF(v.x, v.y); }
+
+void drawLabelPlate(QPainter& painter, const QPoint& anchor, const QString& text,
+                    const QColor& fg) {
+    QFont f = painter.font();
+    f.setPixelSize(10);
+    painter.setFont(f);
+    const QRect tr = painter.boundingRect(QRect(), Qt::AlignLeft | Qt::AlignVCenter, text);
+    const QRect plate(anchor.x() - 4, anchor.y() - 2 - tr.height(), tr.width() + 8,
+                      tr.height() + 4);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(0, 0, 0, 170));
+    painter.drawRect(plate);
+    painter.setPen(fg);
+    painter.drawText(plate, Qt::AlignLeft | Qt::AlignVCenter, text);
+}
+
+void drawDomainOverlay(QPainter& painter, ::Renderer* scene,
+                       const std::array<double, 3>& mn, const std::array<double, 3>& mx,
+                       meshgen::FlowDir flow, float dpr, bool show) {
+    if (!scene || !show) return;
+    if (!(mx[0] > mn[0] && mx[1] > mn[1] && mx[2] > mn[2])) return;
+
+    const double corners[8][3] = {
+        {mn[0], mn[1], mn[2]}, {mx[0], mn[1], mn[2]},
+        {mx[0], mx[1], mn[2]}, {mn[0], mx[1], mn[2]},
+        {mn[0], mn[1], mx[2]}, {mx[0], mn[1], mx[2]},
+        {mx[0], mx[1], mx[2]}, {mn[0], mx[1], mx[2]},
+    };
+    glm::vec2 p[8];
+    bool ok = true;
+    for (int i = 0; i < 8; ++i) {
+        if (!scene->worldToScreen({corners[i][0], corners[i][1], corners[i][2]}, dpr, &p[i])) {
+            ok = false;
+            break;
+        }
+    }
+    if (!ok) return; // camera inside/behind the box; nothing meaningful to draw
+
+    float minX = p[0].x, maxX = p[0].x, minY = p[0].y, maxY = p[0].y;
+    for (int i = 1; i < 8; ++i) {
+        minX = std::min(minX, p[i].x);
+        maxX = std::max(maxX, p[i].x);
+        minY = std::min(minY, p[i].y);
+        maxY = std::max(maxY, p[i].y);
+    }
+    const bool showValues = (maxX - minX) > 220.0f && (maxY - minY) > 120.0f;
+
+    // Wireframe: a dark underlay keeps it readable over bright meshes.
+    const QPen under(QColor(0, 0, 0, 170), 3.4);
+    const QPen over(QColor(255, 196, 64, 235), 1.4);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    auto edge = [&](int a, int b) {
+        painter.setPen(under);
+        painter.drawLine(toPoint(p[a]), toPoint(p[b]));
+        painter.setPen(over);
+        painter.drawLine(toPoint(p[a]), toPoint(p[b]));
+    };
+    edge(0, 1); edge(1, 2); edge(2, 3); edge(3, 0); // z = min
+    edge(4, 5); edge(5, 6); edge(6, 7); edge(7, 4); // z = max
+    edge(0, 4); edge(1, 5); edge(2, 6); edge(3, 7); // verticals
+
+    const glm::vec2 center2D((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
+    auto placeLabel = [&](const glm::dvec3& world, const QString& text, const QColor& fg) {
+        glm::vec2 s;
+        if (!scene->worldToScreen(world, dpr, &s)) return;
+        glm::vec2 dir = s - center2D;
+        if (glm::length(dir) < 1.0f) dir = glm::vec2(0.0f, 1.0f);
+        dir = glm::normalize(dir);
+        drawLabelPlate(painter,
+                       QPoint(static_cast<int>(std::lround(s.x + dir.x * 14.0f)),
+                              static_cast<int>(std::lround(s.y + dir.y * 14.0f))),
+                       text, fg);
+    };
+
+    const double cx = (mn[0] + mx[0]) * 0.5;
+    const double cy = (mn[1] + mx[1]) * 0.5;
+    const double cz = (mn[2] + mx[2]) * 0.5;
+    const QColor amber(255, 196, 64, 240);
+    const QColor green(120, 235, 150, 240);
+
+    // Six axis-aligned face labels: "<axis> min/max" (values when the box is
+    // large enough on screen; axis letters only when it is tiny).
+    struct Face {
+        double x, y, z;
+        int axis;
+        bool isMax;
+    };
+    const Face faces[6] = {
+        {mn[0], cy, cz, 0, false}, {mx[0], cy, cz, 0, true},
+        {cx, mn[1], cz, 1, false}, {cx, mx[1], cz, 1, true},
+        {cx, cy, mn[2], 2, false}, {cx, cy, mx[2], 2, true},
+    };
+    for (const Face& f : faces) {
+        const QString axis = QString(QChar("XYZ"[f.axis]));
+        const QString text = showValues
+            ? QStringLiteral("%1 %2 %3").arg(axis).arg(f.isMax ? "max" : "min")
+                                       .arg(QString::number(f.isMax ? mx[f.axis] : mn[f.axis], 'g', 6))
+            : QStringLiteral("%1 %2").arg(axis).arg(f.isMax ? "max" : "min");
+        placeLabel({f.x, f.y, f.z}, text, amber);
+    }
+
+    // Flow arrow: upstream face center -> downstream face center.
+    const int fa = meshgen::detail::flowAxisOf(flow);
+    const bool pos = meshgen::detail::flowPositive(flow);
+    glm::dvec3 up(cx, cy, cz), dn(cx, cy, cz);
+    up[fa] = pos ? mn[fa] : mx[fa];
+    dn[fa] = pos ? mx[fa] : mn[fa];
+    glm::vec2 su, sd;
+    if (scene->worldToScreen(up, dpr, &su) && scene->worldToScreen(dn, dpr, &sd)) {
+        const glm::vec2 d = sd - su;
+        const float len = glm::length(d);
+        if (len > 24.0f) {
+            const glm::vec2 dir = d / len;
+            const glm::vec2 perp(-dir.y, dir.x);
+            const float hl = 6.0f, ha = 0.45f;
+            painter.setPen(QPen(green, 2.0));
+            painter.setBrush(green);
+            painter.drawLine(toPoint(su),
+                             toPoint(glm::vec2(sd.x - dir.x * 8.0f, sd.y - dir.y * 8.0f)));
+            painter.drawLine(toPoint(sd),
+                             toPoint(glm::vec2(sd.x - dir.x * hl + perp.x * hl * ha,
+                                               sd.y - dir.y * hl + perp.y * hl * ha)));
+            painter.drawLine(toPoint(sd),
+                             toPoint(glm::vec2(sd.x - dir.x * hl - perp.x * hl * ha,
+                                               sd.y - dir.y * hl - perp.y * hl * ha)));
+            drawLabelPlate(painter,
+                           QPoint(static_cast<int>((su.x + sd.x) * 0.5f),
+                                  static_cast<int>((su.y + sd.y) * 0.5f) - 12),
+                           QStringLiteral("flow"), green);
+        }
+    }
+}
+
+} // namespace
+
 void ViewportWidget::paintEvent(QPaintEvent* event) {
     m_dirty = true;
     QOpenGLWidget::paintEvent(event);
@@ -977,6 +1131,10 @@ void ViewportWidget::paintEvent(QPaintEvent* event) {
     if (!m_settings) return;
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing, true);
+    drawDomainOverlay(painter, m_settings->backend(), m_settings->getDomainMin(),
+                        m_settings->getDomainMax(), m_settings->getDomainFlow(),
+                        static_cast<float>(devicePixelRatioF()),
+                        m_settings->getShowDomainBox());
     if (m_settings->isLoading()) {
         drawSpinner(painter);
     } else if (!m_settings->getHasMeshLoaded()) {

@@ -78,16 +78,19 @@ void fixLayoutOverflow(QWidget* root) {
     // label above the field instead of overflowing the viewport.
     for (QLineEdit* le : root->findChildren<QLineEdit*>()) {
         le->setMinimumWidth(0);
+        le->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         if (le->validator())
             le->setMaximumWidth(QWIDGETSIZE_MAX);
     }
     for (QSpinBox* sbx : root->findChildren<QSpinBox*>()) {
-        sbx->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        // Ignored horizontal policy so a value's size hint cannot impose a
+        // minimum width on the panel; it still fills its layout column.
+        sbx->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         sbx->setMinimumWidth(0);
         sbx->setMaximumWidth(QWIDGETSIZE_MAX);
     }
     for (QDoubleSpinBox* dsb : root->findChildren<QDoubleSpinBox*>()) {
-        dsb->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        dsb->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
         dsb->setMinimumWidth(0);
         dsb->setMaximumWidth(QWIDGETSIZE_MAX);
     }
@@ -158,8 +161,9 @@ void fixLayoutOverflow(QWidget* root) {
 void applyPanelStyling(QWidget* root) {
     if (!root) return;
 
-    // Typography is role-based and applied centrally by uikit::applyTypography.
-    // This pass only owns the section divider layout.
+    // Section headers draw their own rule (HeaderRule), so no separate divider
+    // lines are inserted between sections any more.
+    return;
 
     // Collect all child labels once
     const auto allLabels = root->findChildren<QLabel*>();

@@ -28,6 +28,7 @@ Arg splitArg(const std::string& arg) {
 bool isKnownOption(std::string_view name) {
     return name == "--scfd" || name == "--iter" || name == "--verbosity" ||
            name == "--smoothed-aggregation" ||
+           name == "--mesh-stl" || name == "--base-size" || name == "--prism-layers" ||
            name == "--help" || name == "-h";
 }
 
@@ -133,12 +134,58 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             continue;
         }
 
+        if (parsed.name == "--mesh-stl") {
+            const auto value = takeValue(parsed, i, argc, argv);
+            if (!value || value->empty()) {
+                error = "--mesh-stl requires a path.";
+                return std::nullopt;
+            }
+            options.meshStl = std::filesystem::path(*value);
+            continue;
+        }
+
+        if (parsed.name == "--base-size") {
+            const auto value = takeValue(parsed, i, argc, argv);
+            if (!value) {
+                error = "--base-size requires a number.";
+                return std::nullopt;
+            }
+            double v = 0.0;
+            const char* b = value->data();
+            const char* e = b + value->size();
+            const auto r = std::from_chars(b, e, v);
+            if (r.ec != std::errc() || r.ptr != e) {
+                error = "--base-size must be a number.";
+                return std::nullopt;
+            }
+            options.baseSize = v;
+            continue;
+        }
+
+        if (parsed.name == "--prism-layers") {
+            const auto value = takeValue(parsed, i, argc, argv);
+            if (!value) {
+                error = "--prism-layers requires an integer.";
+                return std::nullopt;
+            }
+            int n = 0;
+            const char* b = value->data();
+            const char* e = b + value->size();
+            const auto r = std::from_chars(b, e, n);
+            if (r.ec != std::errc() || r.ptr != e) {
+                error = "--prism-layers must be an integer.";
+                return std::nullopt;
+            }
+            options.prismLayers = n;
+            continue;
+        }
+
         error = "Unexpected argument: " + arg;
         return std::nullopt;
     }
 
-    if (!options.help && !sawCase) {
-        error = "--scfd is required in command-line mode.";
+    if (!options.help && !sawCase && !options.meshStl) {
+        error = "--scfd or --mesh-stl is required in command-line mode.";
         return std::nullopt;
     }
     return options;
@@ -148,6 +195,7 @@ std::string usage() {
     return
         "Usage:\n"
         "  SciRender.exe --scfd <case.scfd> [--iter <n>] [--verbosity <level>]\n"
+        "  SciRender.exe --mesh-stl <mesh.stl> [--base-size <h>] [--prism-layers <n>]\n"
         "  SciRender.exe --help\n"
         "\n"
         "Options:\n"
@@ -157,9 +205,12 @@ std::string usage() {
         "  --verbosity <level>  AMG verbosity: low, high or diagnosis.\n"
         "  --smoothed-aggregation  Enable smoothed prolongation (Smoothed\n"
         "                        Aggregation AMG).\n"
+        "  --mesh-stl <path>    Mesh this STL (volume mesh with prisms) headlessly.\n"
+        "  --base-size <h>      Base size hMin (0 = auto).\n"
+        "  --prism-layers <n>   Prism layer count (0 disables prisms).\n"
         "  --help, -h           Show this help.\n"
         "\n"
-        "Without --scfd the GUI starts. CLI runs write no result files.\n";
+        "Without --scfd/--mesh-stl the GUI starts. CLI runs write no result files.\n";
 }
 
 } // namespace cli

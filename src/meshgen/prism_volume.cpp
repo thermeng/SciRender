@@ -96,7 +96,8 @@ struct VertexTable {
 // uses prismContains (solid-angle winding) instead, which is robust where
 // the boundary ray-parity hits flat cap/rim degeneracies.
 SurfaceMesh prismOuterBoundary(const fvm::Mesh<3>& prisms, const SurfaceMesh& wall,
-                                  bool includeBottom) {
+                                  bool includeBottom,
+                                  std::vector<std::uint32_t>* vertexMapOut = nullptr) {
     double extent = 0.0;
     for (const auto& v : wall.verts)
         for (int d = 0; d < 3; ++d)
@@ -161,6 +162,12 @@ SurfaceMesh prismOuterBoundary(const fvm::Mesh<3>& prisms, const SurfaceMesh& wa
                 emit(loop[0], loop[j], loop[j + 1]);
         }
     }
+    if (vertexMapOut) {
+        vertexMapOut->assign(out.verts.size(), 0);
+        for (const auto& [prismVid, frontId] : compact)
+            if (frontId < vertexMapOut->size())
+                (*vertexMapOut)[frontId] = prismVid;
+    }
     return out;
 }
 
@@ -173,9 +180,9 @@ double triSolidAngle(const Pt& p, const Pt& a, const Pt& b, const Pt& c) {
     const double lb = std::sqrt(bp[0] * bp[0] + bp[1] * bp[1] + bp[2] * bp[2]);
     const double lc = std::sqrt(cp[0] * cp[0] + cp[1] * cp[1] + cp[2] * cp[2]);
     if (la < 1e-300 || lb < 1e-300 || lc < 1e-300) return 0.0;
-    const double cx = ap[1] * bp[2] - ap[2] * bp[1];
-    const double cy = ap[2] * bp[0] - ap[0] * bp[2];
-    const double cz = ap[0] * bp[1] - ap[1] * bp[0];
+    const double cx = bp[1] * cp[2] - bp[2] * cp[1];
+    const double cy = bp[2] * cp[0] - bp[0] * cp[2];
+    const double cz = bp[0] * cp[1] - bp[1] * cp[0];
     const double num = ap[0] * cx + ap[1] * cy + ap[2] * cz;
     const double den = la * lb * lc +
                        (ap[0] * bp[0] + ap[1] * bp[1] + ap[2] * bp[2]) * lc +
@@ -499,12 +506,14 @@ fvm::Mesh<3> generatePrismVolumeMesh(const SurfaceMesh& surf,
                p[1] >= bmin1 - bboxTol && p[1] <= bmax1 + bboxTol &&
                p[2] >= bmin2 - bboxTol && p[2] <= bmax2 + bboxTol;
     };
+    std::vector<std::uint32_t> frontVertexMap;
     for (;;) {
         if (scheduled > 0) {
             layerSettings.nLayers = scheduled;
             BoundaryLayerMesh block = buildBoundaryLayers(surf, layerSettings, brep);
             prisms = std::move(block.prisms);
-            frontSurf = prismOuterBoundary(prisms, surf, false); // recovery: outer interface (no bottom)
+            frontVertexMap.clear();
+            frontSurf = prismOuterBoundary(prisms, surf, false, &frontVertexMap); // recovery: outer interface (no bottom)
             bmin0 = std::numeric_limits<double>::infinity();
             bmin1 = bmin0, bmin2 = bmin0;
             bmax0 = -bmin0, bmax1 = bmax0, bmax2 = bmax0;
@@ -571,7 +580,11 @@ if (!brep.error.empty()) {
         report.frontTriangles = frontSurf.tris.size();
     vt.ids.clear();
     vt.verts.clear();
-    vt.ids.reserve(prisms.nCells() * 8 + 200000 + 1024);
+    // Sized to what this mesh can actually add (front + prism vertices);
+      // the 200k point cap is enforced by the budget check, not by the
+      // bucket count, and a fixed 200k reserve cost a ~1.6M-bucket array
+      // on every fill attempt even for tiny meshes.
+    vt.ids.reserve(frontSurf.verts.size() + prisms.nCells() * 8 + 1024);
 
     // 2. Fill points: the front first (its ids stay the point ids), then a
     //    lattice over the box, boundary and interior. Points inside the solid
@@ -657,7 +670,7 @@ if (!brep.error.empty()) {
     // them under its tie-breaking jitter and create zero-area tets. The grid is
     // the weld's own, so anything the weld would merge is deduplicated here.
     std::unordered_set<Key, KeyHash> seen;
-    seen.reserve(200000 + prisms.nCells() * 8);
+    seen.reserve(frontSurf.verts.size() + prisms.nCells() * 8 + 1024);
     auto keyOf = [&](const Pt& p) { return vt.key(p); };
     for (const auto& p : frontSurf.verts) seen.insert(keyOf(p));
     constexpr std::size_t kMaxFillPoints = 200000;
@@ -682,9 +695,11 @@ if (!brep.error.empty()) {
         // covers edges). Keep lattice points a fraction of the closest
         // front triangle's size away from the front surface.
         if (!isBoxCorner(p)) {
-            const std::uint32_t ct = frontIndex.closestTriangle(p);
+            // One BVH walk for both the distance and the closest triangle
+            // (closestTriangle + distance was two traversals per point).
+            const auto [dFront, ct] = frontIndex.distanceAndTriangle(p);
             if (ct < frontTriMaxEdge.size() &&
-                frontIndex.distance(p) < 0.35 * frontTriMaxEdge[ct]) return;
+                dFront < 0.35 * frontTriMaxEdge[ct]) return;
         }
         if (frontClassifier.inside(p)) return;
         if (solid.inside(p) || (inPrismBBox(p) && prismAccel.contains(p)))
@@ -717,8 +732,8 @@ if (!brep.error.empty()) {
                 const double fieldSize = settings.sizeField->gradedSizeAt(index.distance(p));
                 if (std::isfinite(fieldSize) && fieldSize > 0.0) base = std::min(base, fieldSize);
             }
-            const double dist = frontIndex.distance(p);
-            const std::uint32_t triId = frontIndex.closestTriangle(p);
+            // One BVH walk for the distance and the closest triangle.
+            const auto [dist, triId] = frontIndex.distanceAndTriangle(p);
             double lf = base;
             if (triId < frontSurf.tris.size()) {
                 const auto& t = frontSurf.tris[triId];
@@ -802,10 +817,12 @@ const auto dela = delaunay3d(pts);
     report.points = pts.size() - dela.skippedPoints;
     if (dela.points.size() != pts.size()) return fail("prism volume: fill point table mismatch");
     const auto& fillPts = dela.points;
-    std::unordered_map<Pt, Pt, PtHash> frontJitter;
-    frontJitter.reserve(frontSurf.verts.size());
-    for (std::size_t i = 0; i < frontSurf.verts.size(); ++i)
-        frontJitter.emplace(frontSurf.verts[i], fillPts[i]);
+    // Explicit map: prism vertex id -> front-surface vertex index. This avoids
+    // all position-based (bit/quantized) lookup misses.
+    std::unordered_map<std::uint32_t, std::uint32_t> frontJitterById;
+    frontJitterById.reserve(frontVertexMap.size());
+    for (std::size_t i = 0; i < frontVertexMap.size(); ++i)
+        frontJitterById.emplace(frontVertexMap[i], static_cast<std::uint32_t>(i));
 
     // 4. Assemble prisms and all fill tets on one welded vertex table.
     std::vector<std::vector<std::size_t>> cells;
@@ -817,8 +834,8 @@ const auto dela = delaunay3d(pts);
             std::vector<std::size_t> loop;
             for (const std::size_t vid : prisms.faceVertices(f)) {
                 const Pt& p = prisms.vertices()[vid];
-                const auto it = frontJitter.find(p);
-                loop.push_back(vt.at(it != frontJitter.end() ? it->second : p));
+                const auto it = frontJitterById.find(static_cast<std::uint32_t>(vid));
+                loop.push_back(vt.at(it != frontJitterById.end() ? fillPts[it->second] : p));
             }
             vs.insert(vs.end(), loop.begin(), loop.end());
             faces.push_back(std::move(loop));
@@ -1050,7 +1067,10 @@ const auto dela = delaunay3d(pts);
                     c[static_cast<std::size_t>(d)] += vt.verts[v][static_cast<std::size_t>(d)] / 4.0;
             centroids[ti] = c;
             outside[ti] = !frontClassifier.inside(c) &&
-                          !(solid.inside(c) || (inPrismBBox(c) && prismAccel.contains(c)));
+                          !(solid.inside(c) || (inPrismBBox(c) && prismAccel.contains(c))) &&
+                          c[0] >= boxMn[0] && c[0] <= boxMx[0] &&
+                          c[1] >= boxMn[1] && c[1] <= boxMx[1] &&
+                          c[2] >= boxMn[2] && c[2] <= boxMx[2];
         }
         auto pointInTet = [&](const std::array<std::uint32_t, 4>& t, const Pt& p) {
             const Pt& a = vt.verts[t[0]];
@@ -1138,9 +1158,9 @@ const auto dela = delaunay3d(pts);
                 std::array<std::uint32_t, 3> key{};
                 for (int k = 0; k < 3; ++k) {
                     const Pt& p = prisms.vertices()[loop[static_cast<std::size_t>(k)]];
-                    const auto it = frontJitter.find(p);
+                    const auto it = frontJitterById.find(static_cast<std::uint32_t>(loop[static_cast<std::size_t>(k)]));
                     key[static_cast<std::size_t>(k)] =
-                        static_cast<std::uint32_t>(vt.at(it != frontJitter.end() ? it->second : p));
+                        static_cast<std::uint32_t>(vt.at(it != frontJitterById.end() ? fillPts[it->second] : p));
                 }
                 std::sort(key.begin(), key.end());
                 if (!front.count(key)) continue;
@@ -1187,10 +1207,10 @@ const auto dela = delaunay3d(pts);
             std::vector<std::size_t> vs;
             for (const auto& loop : prisms.cellFaceLoops(c)) {
                 std::vector<std::size_t> welded;
-                for (const std::size_t vid : loop) {
+                for (const auto vid : loop) {
                     const Pt& p = prisms.vertices()[vid];
-                    const auto it = frontJitter.find(p);
-                    welded.push_back(vt.at(it != frontJitter.end() ? it->second : p));
+                    const auto it = frontJitterById.find(static_cast<std::uint32_t>(vid));
+                    welded.push_back(vt.at(it != frontJitterById.end() ? fillPts[it->second] : p));
                 }
                 vs.insert(vs.end(), welded.begin(), welded.end());
                 faces.push_back(std::move(welded));
@@ -1351,10 +1371,35 @@ const auto dela = delaunay3d(pts);
     // scaled to the point-cloud extent (not the largest coordinate), so a
     // model far from the origin is not distorted and its box faces are not
     // grouped as wall by an over-large tolerance.
+    // Welded-id keys of the input wall triangles, so a boundary face is only
+    // labelled "wall" when it is exactly one of them. The ids must be taken
+    // the way the faces themselves were welded: prism bottoms weld the raw
+    // wall positions, while without prisms the wall is the recovered front,
+    // whose vertices weld at their (jittered) Delaunay positions. Matching
+    // by absolute position instead mislabels every no-prism wall face
+    // "stray", because the jitter moves it off the input coordinates.
+    std::set<std::vector<std::size_t>> wallKeys;
+    for (const auto& tri : surf.tris) {
+        std::vector<std::size_t> key;
+        bool complete = true;
+        for (int k = 0; k < 3; ++k) {
+            const std::size_t vi = tri[static_cast<std::size_t>(k)];
+            const Pt& p = scheduled > 0 ? surf.verts[vi] : fillPts[vi];
+            const auto it = vt.ids.find(vt.key(p));
+            if (it == vt.ids.end()) { complete = false; break; }
+            key.push_back(it->second);
+        }
+        if (!complete) continue;
+        std::sort(key.begin(), key.end());
+        wallKeys.insert(std::move(key));
+    }
     std::map<std::string, std::vector<std::size_t>> groups;
     const double maxAbs = std::max({std::abs(boxMn[0]), std::abs(boxMn[1]), std::abs(boxMn[2]),
                                    std::abs(boxMx[0]), std::abs(boxMx[1]), std::abs(boxMx[2])});
     const double tol = 1e-6 * maxExtent + 1e-9 * maxAbs;
+    double wallTol = 1e-6 * maxExtent;
+    if (scheduled > 0 && brep.totalThickness > 0.0)
+        wallTol = std::min(wallTol, 0.25 * brep.totalThickness);
     for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
         if (mesh.neighbor(f) != std::size_t(-1)) continue;
         const auto& c = mesh.faceCenter(f);
@@ -1370,7 +1415,21 @@ const auto dela = delaunay3d(pts);
                     best = d * 2 + sd;
                 }
             }
-        groups[best >= 0 ? "surface_" + std::to_string(best + 1) : "wall"].push_back(f);
+        std::string name;
+        if (best >= 0) {
+            name = "surface_" + std::to_string(best + 1);
+        } else {
+            std::vector<std::size_t> key = mesh.faceVertices(f);
+            std::sort(key.begin(), key.end());
+            // Exact wall triangle, or a face lying in the wall surface:
+            // recovery flips on planar wall quads can leave a sliver tet
+            // whose side faces (the quad cut by the other diagonal) are
+            // the boundary instead of the wall triangles themselves. Those
+            // faces are still wall patch. The tolerance stays far below
+            // any prism thickness, so prism tops never qualify.
+            name = (wallKeys.count(key) || index.distance(c) <= wallTol) ? "wall" : "stray";
+        }
+        groups[name].push_back(f);
     }
     for (const auto& [name, fs] : groups) report.patches.emplace_back(name, fs.size());
     mesh.setBoundaryGroups(std::move(groups));

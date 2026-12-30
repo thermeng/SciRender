@@ -91,11 +91,11 @@ RemeshStagedReport remeshSurfaceStaged(SurfaceMesh& surf, const SizeField& sizes
         noteStage(st);
     }
 
-    if (opts.useFixEdgeFolds) {
+    if (lim.useFixEdgeFolds) {
         // stage 1/7: Fix Edge Folds — detect overlapping faces and repair
         // them via the existing split/collapse/flip/smooth engine. Single-pass
         // stage, like grading/cleanup.
-        const auto foldResult = fixEdgeFoldsStage(pipeline, origIndex, sizes, lim);
+        const auto foldResult = runFixEdgeFoldsStage({pipeline, origIndex, sizes, lim});
         RemeshReport foldCounts;
         RemeshStageReport st =
             makeStageReport("fix_edge_folds", pipeline, foldResult.mesh, foldCounts,
@@ -109,7 +109,7 @@ RemeshStagedReport remeshSurfaceStaged(SurfaceMesh& surf, const SizeField& sizes
 
     if (opts.useGrading) {
         // Real growth-rate grading pass (Task 4): splits edges longer than
-        // surfaceGrowthRate x their adjacent quad's longest perimeter edge.
+        // gradationRate x their adjacent quad's longest perimeter edge.
         // Feature edges are skipped; growth <=1 yields an explicit no-op stage.
         const auto graded = gradingPass(pipeline, origIndex, sizes, lim, opts.gradingPasses);
         RemeshReport gradingCounts;
@@ -157,20 +157,16 @@ RemeshStagedReport remeshSurfaceStaged(SurfaceMesh& surf, const SizeField& sizes
                 loopMesh = regraded.mesh;
             }
             if ((pass & 1) == 1 && pass > 8) {
-                if (opts.useCurveRemesh && !curveDone) {
-                    loopMesh = curveRemeshStage(loopMesh, origIndex, sizes, lim).mesh;
+                if (lim.useCurveRemesh && !curveDone) {
+                    loopMesh = runCurveRemeshStage({loopMesh, origIndex, sizes, lim}).mesh;
                     curveDone = true;
                 }
-                if (opts.useThinSurface && !thinDone) {
-                    loopMesh = thinSurfaceStage(loopMesh, sizes, lim.featureAngleDeg,
-                                                lim.collapseFactor)
-                                   .mesh;
+                if (lim.useThinSurface && !thinDone) {
+                    loopMesh = runThinSurfaceStage({loopMesh, origIndex, sizes, lim}).mesh;
                     thinDone = true;
                 }
-                if (opts.useThinSurface) {
-                    loopMesh = thinSurfaceStage(loopMesh, sizes, lim.featureAngleDeg,
-                                                lim.collapseFactor)
-                                   .mesh;
+                if (lim.useThinSurface) {
+                    loopMesh = runThinSurfaceStage({loopMesh, origIndex, sizes, lim}).mesh;
                 }
             }
 

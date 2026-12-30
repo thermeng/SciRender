@@ -4,13 +4,10 @@
 // nearly-coincident triangles sharing an edge) and repairs them by removing
 // one face from each overlapping pair. Rolls back if watertightness breaks.
 //
-// Header-only, Qt-free. `fixEdgeFoldsStage` is opt-in via the staged driver;
-// `remeshSurface` is unaffected.
+// Internal stage: Fix Edge Folds. Implements the single remesh_engine
+// stage contract; the staged driver is the only caller.
 
-#include "meshgen/classify3d.h"
-#include "meshgen/surface.h"
-#include "meshgen/surface_halfedge.h"
-#include "meshgen/surface_remesh.h"
+#include "meshgen/remesh_engine.h"
 
 #include <cmath>
 #include <cstddef>
@@ -22,15 +19,7 @@
 
 namespace meshgen {
 
-// Result of the Fix Edge Folds stage.
-struct FixEdgeFoldsResult {
-    SurfaceMesh mesh;          // full surface; equals input when skipped
-    bool ok = false;           // stage succeeded (watertight, area drift ok)
-    std::string error;         // non-empty when ok == false
-    std::size_t foldFacesFixed = 0; // overlapping face pairs repaired
-    double areaDrift = 0.0;
-    bool watertight = false;
-};
+
 
 namespace fix_edge_folds_detail {
 
@@ -98,9 +87,8 @@ SurfaceMesh repairFolds(const SurfaceMesh& s,
 
 } // namespace fix_edge_folds_detail
 
-// Top-level Fix Edge Folds stage.
-FixEdgeFoldsResult fixEdgeFoldsStage(
-    const SurfaceMesh& s, const TriIndex& origIndex, const SizeField& sizes,
-    const RemeshLimits& lim);
+// Stage entry point (single internal contract); the staged driver is
+// the only caller.
+RemeshStageResult runFixEdgeFoldsStage(const RemeshStageInput& in);
 
 } // namespace meshgen

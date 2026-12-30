@@ -248,7 +248,7 @@ private:
 
     void printHeader_(bool isTransient) const;
     void printIterationRow_(bool isTransient, int iter, double time, double dt);
-    void printFinalStats_(bool isTransient) const;
+    void printFinalStats_(bool isTransient, int step = 0, double time = 0.0, double dt = 0.0) const;
     void printPressureSolverStats_() const;
     mutable int headerCounter_ = 0; // for repeating header every N lines
 

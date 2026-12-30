@@ -23,6 +23,11 @@ struct Options {
     // error modes.
     bool smoothedAggregation = false;
     bool help = false;
+
+    // Headless meshing of an STL (volume mesh with prisms).
+    std::optional<std::filesystem::path> meshStl;
+    std::optional<double> baseSize;     // hMin / Base Size (0 = auto)
+    std::optional<int> prismLayers;     // 0 disables prisms
 };
 
 // True when argv contains a known CLI option, i.e. the process must run the

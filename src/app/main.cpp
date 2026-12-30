@@ -4,6 +4,9 @@
 #include <QFont>
 #include <QIcon>
 #include <QFile>
+#include <QSettings>
+#include <QStyleFactory>
+#include <QStyleHints>
 #include <QSurfaceFormat>
 #include <cstdlib>
 #include <iostream>
@@ -40,6 +43,8 @@ int main(int argc, char *argv[]) {
         QCoreApplication app(argc, argv);
         QCoreApplication::setOrganizationName("SciRender");
         QCoreApplication::setApplicationName("SciRender");
+        if (options->meshStl)
+            return cli::runHeadlessMesh(*options);
         return cli::runHeadlessCase(*options);
     }
 
@@ -59,17 +64,27 @@ int main(int argc, char *argv[]) {
     if (std::getenv("SCIRENDER_DEBUG")) qDebug() << "[LAUNCH DIAGNOSTIC 2/4] Graphics API bound to desktop OpenGL 4.6 Core.";
 
     QApplication app(argc, argv);
-    // Override with SCIRENDER_STYLE to try other Qt styles (windows, windowsvista, fusion).
+    // Style: env override > saved preference (Preferences > Style) > Fusion.
     const char* styleOverride = std::getenv("SCIRENDER_STYLE");
-    app.setStyle(styleOverride && *styleOverride ? QString::fromLatin1(styleOverride)
-                                                 : QStringLiteral("Fusion"));
-    // Keep the system font and its size (forcing a size shrank captions that
-    // are derived from it), but request full hinting for crisper glyphs.
+    QString styleName = styleOverride && *styleOverride
+        ? QString::fromLatin1(styleOverride)
+        : QSettings().value("appearance/style", QStringLiteral("fusion")).toString();
+    if (auto* style = QStyleFactory::create(styleName))
+        app.setStyle(style);
+    else
+        app.setStyle(QStringLiteral("Fusion"));
+
+    // Theme: Follow System (default) / Light / Dark, persisted from Preferences.
     {
-        QFont uiFont = QApplication::font();
-        uiFont.setHintingPreference(QFont::PreferFullHinting);
-        app.setFont(uiFont);
+        const QString theme = QSettings().value("appearance/theme", QStringLiteral("system")).toString();
+        const Qt::ColorScheme scheme = theme == "dark" ? Qt::ColorScheme::Dark
+            : theme == "light" ? Qt::ColorScheme::Light
+                               : Qt::ColorScheme::Unknown;
+        app.styleHints()->setColorScheme(scheme);
     }
+    // Keep the system font, its size and its default hinting preference so
+    // glyph spacing matches native Qt widgets (forcing full hinting tightened
+    // some letters more than others).
 
     // Window icon
     {

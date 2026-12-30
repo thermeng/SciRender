@@ -949,6 +949,7 @@ void RenderSettings::onMeshParsed() {
     m_state.showLic = false;
     m_state.vectorVisMode = 0;
     m_state.showVolume = false;
+    m_state.showPlaneSections = false;
     m_state.slicePlaneEnabled[0] = m_state.slicePlaneEnabled[1] = m_state.slicePlaneEnabled[2] = false;
     m_state.vectorColorMode = 1;
     m_state.glyphMagRangeOverrideEnabled = false;
@@ -1421,6 +1422,7 @@ void RenderSettings::clearMeshes(bool skipGpu) {
     m_state.showVolume = false;
     m_state.meshUseScalarColor = false;
     m_state.showScalarColorbar = false;
+    m_state.showPlaneSections = false;
     m_state.slicePlaneEnabled[0] = m_state.slicePlaneEnabled[1] = m_state.slicePlaneEnabled[2] = false;
     m_state.slicePlaneShowColorbar[0] = m_state.slicePlaneShowColorbar[1] = m_state.slicePlaneShowColorbar[2] = false;
     m_state.sliceScalarName[0].clear();
@@ -2714,6 +2716,7 @@ void RenderSettings::onPostFieldsReady() {
         err.replace(" method=", "\n  Method: ");
         m_postStatus = QString("✗ Post-processing failed\n  %1").arg(err).toStdString();
         setStatus(QString::fromStdString(m_postStatus));
+        std::cout << m_postStatus << "\n" << std::flush;
         markStateDirty();
         emit meshDataUpdated();
         emit statusMessageChanged();
@@ -2727,6 +2730,7 @@ void RenderSettings::onPostFieldsReady() {
     if (!snap->vectors.empty()) m_state.meshHasVectors = true;
     m_postStatus = res.status;
     setStatus(QString::fromStdString(m_postStatus));
+    std::cout << m_postStatus << "\n" << std::flush;
     markStateDirty();
     emit meshDataUpdated();
     emit statusMessageChanged();

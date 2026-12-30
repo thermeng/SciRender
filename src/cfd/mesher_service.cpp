@@ -2,14 +2,8 @@
 #include "cfd/mesh_quality.h"
 
 #include "io/mesh_loader.h"
-#include "meshgen/classify3d.h"
+#include "meshgen/mesh_pipeline.h"
 #include "meshgen/size_field.h"
-#include "meshgen/prism_volume.h"
-#include "meshgen/surface_remesh.h"
-#include "meshgen/surface_remesh_staged.h"
-#include "meshgen/volume_mesh.h"
-#include "meshgen/surface_repair.h"
-#include "meshgen/solid_normalization.h"
 
 #include <chrono>
 #include <cmath>
@@ -44,22 +38,14 @@ std::pair<std::array<double, 3>, std::array<double, 3>> surfaceBounds(
 
 std::pair<std::array<double, 3>, std::array<double, 3>> autoDomain(
     const meshgen::SurfaceMesh& s, meshgen::FlowDir flow) {
-    const auto [mn, mx] = surfaceBounds(s);
-    double extent = 0.0;
-    for (int d = 0; d < 3; ++d) extent = std::max(extent, mx[d] - mn[d]);
-    const double D = extent > 0.0 ? extent : 1.0;
-    std::array<double, 3> domMn = mn, domMx = mx;
-    for (int d = 0; d < 3; ++d) {
-        domMn[d] -= 3.0 * D;
-        domMx[d] += 3.0 * D;
-    }
-    const int fa = meshgen::detail::flowAxisOf(flow);
-    const bool positive = meshgen::detail::flowPositive(flow);
-    // Upstream extends 3*D beyond the inlet side; downstream 6*D.
-    // Sides already padded 3*D above, so adjust the downstream end.
-    if (positive) domMx[fa] += 3.0 * D;
-    else domMn[fa] -= 3.0 * D;
-    return {domMn, domMx};
+    // Same 3/6/3 Standard Auto box as before, via the shared resolver so the
+    // default path and the new contract cannot drift.
+    DomainSettings ds;
+    ds.mode = DomainMode::Auto;
+    ds.flow = flow;
+    ds.preset = DomainPreset::Standard;
+    const DomainResolution r = resolveDomain(s, ds);
+    return {r.min, r.max};
 }
 
 meshgen::SurfaceMesh surfaceFromStl(const std::string& path, std::string& error) {
@@ -113,15 +99,15 @@ std::string gateError(const meshgen::WatertightReport& rep) {
     return ss.str();
 }
 
+} // namespace
+
 meshgen::RemeshLimits remeshLimitsFrom(const RemeshSettings& s) {
     meshgen::RemeshLimits lim;
     lim.splitFactor = s.splitFactor;
     lim.collapseFactor = s.collapseFactor;
     // The size-field gradation and the post-size-field grading pass share one
-    // effective limit; when both are enabled the stricter (smaller) wins.
-    const double gr = (s.gradationRate > 1.0) ? s.gradationRate : 0.0;
-    const double sr = (s.surfaceGrowthRate > 1.0) ? s.surfaceGrowthRate : 0.0;
-    lim.surfaceGrowthRate = (gr > 0.0 && sr > 0.0) ? std::min(gr, sr) : std::max(gr, sr);
+    // limit: the single configured value fans out to both.
+    lim.gradationRate = s.gradationRate;
     lim.minFaceQuality = s.minFaceQuality;
     lim.strictMinFaceQuality = s.strictMinFaceQuality;
     lim.coarsenFactor = s.coarsenFactor;
@@ -156,20 +142,17 @@ void applyRemeshSizeField(const RemeshSettings& s, meshgen::SizeFieldLimits& sli
         s.proximitySearchCeilingPct > 0.0 ? baseSize * s.proximitySearchCeilingPct / 100.0 : 0.0;
     slim.proximitySearchDirection = s.proximitySearchDirection;
     slim.maxChordalError = s.maxChordalError;
-    slim.gradationRate = [&] {
-        const double gr = (s.gradationRate > 1.0) ? s.gradationRate : 0.0;
-        const double sr = (s.surfaceGrowthRate > 1.0) ? s.surfaceGrowthRate : 0.0;
-        // Stricter (smaller) limit wins when both are enabled: the size-field
-        // gradation pass and the post-size-field grading pass share the tighter
-        // ratio. One enabled source passes through; both off means 0 (off).
-        return (gr > 0.0 && sr > 0.0) ? std::min(gr, sr) : std::max(gr, sr);
-    }();
+    // One configured value fans out to the size-field smoothing and the
+    // remesh grading pass; <=1 is off in both.
+    slim.gradationRate = s.gradationRate;
     const double target = slim.hMin > 0.0 ? slim.hMin : 0.05;
     const double frac = (s.minSurfaceSizeFraction > 0.0 && s.minSurfaceSizeFraction < 100.0)
                             ? s.minSurfaceSizeFraction
                             : 100.0;
     slim.hFloor = frac >= 100.0 ? 0.0 : std::min(target, baseSize * frac / 100.0);
 }
+
+namespace {
 
 std::string validateRemeshSettings(const RemeshSettings& s) {
     if (!std::isfinite(s.splitFactor) || s.splitFactor <= 0.0)
@@ -206,7 +189,7 @@ std::string validateRemeshSettings(const RemeshSettings& s) {
     if (!std::isfinite(s.maxChordalError) || s.maxChordalError < 0.0)
         return "maxChordalError must be finite and >= 0";
     if (!std::isfinite(s.gradationRate) || s.gradationRate < 0.0)
-        return "gradationRate must be finite and >= 0";
+        return "gradationRate must be finite and >= 0 (1.0 or less = off)";
     if (s.prismLayers && (s.prismLayerCount < 1 || s.prismLayerCount > 255))
         return "prismLayerCount must be in [1, 255]";
     if (!std::isfinite(s.prismExpansion) || s.prismExpansion < 1.0 || s.prismExpansion > 2.0)
@@ -222,9 +205,6 @@ std::string validateRemeshSettings(const RemeshSettings& s) {
         return "prismGapFillPct must be in (0, 100]";
     if (!std::isfinite(s.prismMaxLayerEdge) || s.prismMaxLayerEdge < 0.0)
         return "prismMaxLayerEdge must be finite and >= 0 (0 = no cap)";
-    if (!std::isfinite(s.surfaceGrowthRate) || s.surfaceGrowthRate < 1.0 ||
-        s.surfaceGrowthRate > 2.0)
-        return "surfaceGrowthRate must be in [1.0, 2.0] (1.0 = off)";
     if (!std::isfinite(s.minFaceQuality) || s.minFaceQuality < 0.0 || s.minFaceQuality > 0.5)
         return "minFaceQuality must be in [0, 0.5] (0 = off)";
     if (!std::isfinite(s.coarsenFactor) || s.coarsenFactor <= 1.0)
@@ -254,8 +234,8 @@ std::string remeshSettingsSummary(const RemeshSettings& s) {
        << " lfs=" << (s.lfsScale ? std::to_string(*s.lfsScale) : std::string("auto"))
        << " curv=" << s.curvatureAngleDeg
        << " chord=" << s.maxChordalError
-       << " grad=" << s.gradationRate
-       << " sGrow=" << s.surfaceGrowthRate
+       << " gradation=" << s.gradationRate
+       << " (applied to size field + remesh grading)"
        << " minQ=" << s.minFaceQuality
        << " strict=" << (s.strictMinFaceQuality ? 1 : 0)
        << " coarsen=" << s.coarsenFactor
@@ -346,33 +326,6 @@ static void logRemeshSummary(const char* stage, const meshgen::RemeshReport& rem
     if (!rem.ok) std::cout << " | FAILED: " << rem.error;
     std::cout << std::endl;
 }
-// Run the selected remesh path (staged driver or the single-call legacy
-// path) and normalize the result for logging/reporting.
-struct RemeshRun {
-    meshgen::SurfaceMesh mesh;
-    meshgen::RemeshReport report;
-    meshgen::RemeshStagedReport staged; // always staged
-};
-
-static RemeshRun runRemesh(const meshgen::SurfaceMesh& input, const meshgen::SizeField& sizes,
-                          const meshgen::RemeshLimits& lim, const RemeshSettings& s) {
-    RemeshRun out;
-    out.mesh = input;
-    meshgen::RemeshStageOptions opts;
-    opts.useGrading = s.useGrading;
-    opts.useQualityCleanup = s.useQualityCleanup;
-    opts.gradingPasses = s.gradingPasses;
-    opts.cleanupPasses = s.cleanupPasses;
-    opts.useFixEdgeFolds = s.useFixEdgeFolds;
-    opts.useThinSurface = s.useThinSurface;
-    opts.useCurveRemesh = s.useCurveRemesh;
-    meshgen::SurfaceMesh work = input;
-    out.staged = meshgen::remeshSurfaceStaged(work, sizes, lim, opts);
-    out.mesh = std::move(work);
-    out.report = out.staged.final;
-    return out;
-}
-
 static const char* kQualityBinLabels[13] = {"<0.001", "<0.01",  "<0.05", "<0.1",
                                            "<0.2",  "<0.3",  "<0.4",  "<0.5",
                                            "<0.6",  "<0.7",  "<0.8",  "<0.9",
@@ -411,7 +364,7 @@ static void logStagedStages(const char* stage, const meshgen::RemeshStagedReport
     std::cout << " total=" << h.total << std::endl;
 }
 
-static std::string leavesByLevelText(const meshgen::VolumeMeshReport& r) {
+static std::string leavesByLevelText(const meshgen::UnifiedVolumeReport& r) {
     std::ostringstream ss;
     bool first = true;
     for (int level = 0; level < static_cast<int>(r.leavesByLevel.size()); ++level) {
@@ -435,62 +388,61 @@ static std::string patchesText(
     return ss.str();
 }
 
-static void logVolumePrism(const meshgen::PrismVolumeSettings& ps,
-                          const meshgen::PrismVolumeReport& r,
+static void logVolumeMesh(const meshgen::UnifiedVolumeReport& r,
                           const fvm::Mesh<3>& mesh, const cfd::MeshQualityReport& q,
                           const std::string& cellTypes) {
-    std::cout << "[Volume] prism-first\n";
-    std::cout << "[Volume] " << std::left << std::setw(10) << "sizing" << std::right
-              << " : hMax=" << brief(ps.hMax)
-              << " expansion=" << brief(ps.layers.expansionRatio) << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "layers" << std::right
-              << " : req=" << r.layersRequested
-              << " sched=" << r.layersScheduled
-              << " built=" << r.layers
-              << " min=" << r.minLayers
-              << " first=" << brief(r.firstLayer)
-              << " minFirst=" << brief(r.minFirstLayer)
-              << " total=" << brief(r.achievedTotalThickness)
-              << " totalReq=" << brief(r.requestedTotalThickness) << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "guards" << std::right
-              << " : collapsed=" << r.collapsedLayers
-              << " zeroVerts=" << r.zeroLayerVertices
-              << " zeroArea=" << brief(r.zeroLayerAreaFraction)
-              << " minSupported=" << brief(r.minSupportedThickness)
-              << (r.prismsSkipped ? " prismsSkipped=1" : "") << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "prisms" << std::right
-              << " : true=" << r.truePrismCells
-              << " mixed=" << r.mixedPrismCells
-              << " front=" << r.frontTriangles << " tris"
-              << " fillPoints=" << r.points
-              << " tets=" << r.tetCells << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "front" << std::right
-              << " : recovered=" << r.frontRecovered << "/" << r.frontTriangles
-              << (r.warning.empty() ? "" : " warning=" + r.warning) << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "cells" << std::right
-              << " : " << cellTypes
-              << " total=" << mesh.nCells()
-              << " faces=" << r.faces
-              << " verts=" << r.vertices
-              << " nonManifold=" << r.nonManifoldFaces << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "volumes" << std::right
-              << " : fluid=" << brief(r.fluidVolume)
-              << " prism=" << brief(r.prismVolume)
-              << " conservation=" << (r.error.empty() ? "ok" : "failed") << '\n';
-    std::cout << "[Volume] " << std::left << std::setw(10) << "quality" << std::right
-              << " : minVol=" << brief(q.minVolume)
-              << " maxAspect=" << brief(q.maxAspectRatio)
-              << " maxNonOrtho=" << brief(q.maxNonOrthogonality)
-              << " maxSkewness=" << brief(q.maxSkewness) << '\n';
-    if (!r.patches.empty())
-        std::cout << "[Volume] " << std::left << std::setw(10) << "patches" << std::right
-                  << " : " << patchesText(r.patches) << '\n';
-}
+    if (r.prismFront) {
+        const auto& ps = r.prismSettings;
+        std::cout << "[Volume] prism-first\n";
+        std::cout << "[Volume] " << std::left << std::setw(10) << "sizing" << std::right
+                  << " : hMax=" << brief(ps.hMax)
+                  << " expansion=" << brief(ps.layers.expansionRatio) << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "layers" << std::right
+                  << " : req=" << r.layersRequested
+                  << " sched=" << r.layersScheduled
+                  << " built=" << r.layers
+                  << " min=" << r.minLayers
+                  << " first=" << brief(r.firstLayer)
+                  << " minFirst=" << brief(r.minFirstLayer)
+                  << " total=" << brief(r.achievedTotalThickness)
+                  << " totalReq=" << brief(r.requestedTotalThickness) << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "guards" << std::right
+                  << " : collapsed=" << r.collapsedLayers
+                  << " zeroVerts=" << r.zeroLayerVertices
+                  << " zeroArea=" << brief(r.zeroLayerAreaFraction)
+                  << " minSupported=" << brief(r.minSupportedThickness)
+                  << (r.prismsSkipped ? " prismsSkipped=1" : "") << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "prisms" << std::right
+                  << " : true=" << r.truePrismCells
+                  << " mixed=" << r.mixedPrismCells
+                  << " front=" << r.frontTriangles << " tris"
+                  << " fillPoints=" << r.points
+                  << " tets=" << r.tetCells << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "front" << std::right
+                  << " : recovered=" << r.frontRecovered << "/" << r.frontTriangles
+                  << (r.warning.empty() ? "" : " warning=" + r.warning) << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "cells" << std::right
+                  << " : " << cellTypes
+                  << " total=" << mesh.nCells()
+                  << " faces=" << r.faces
+                  << " verts=" << r.vertices
+                  << " nonManifold=" << r.nonManifoldFaces << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "volumes" << std::right
+                  << " : fluid=" << brief(r.fluidVolume)
+                  << " prism=" << brief(r.prismVolume)
+                  << " conservation=" << (r.error.empty() ? "ok" : "failed") << '\n';
+        std::cout << "[Volume] " << std::left << std::setw(10) << "quality" << std::right
+                  << " : minVol=" << brief(q.minVolume)
+                  << " maxAspect=" << brief(q.maxAspectRatio)
+                  << " maxNonOrtho=" << brief(q.maxNonOrthogonality)
+                  << " maxSkewness=" << brief(q.maxSkewness) << '\n';
+        if (!r.patches.empty())
+            std::cout << "[Volume] " << std::left << std::setw(10) << "patches" << std::right
+                      << " : " << patchesText(r.patches) << '\n';
+        return;
+    }
 
-static void logVolumeOctree(const meshgen::VolumeMeshSettings& s,
-                           const meshgen::VolumeMeshReport& r,
-                           const fvm::Mesh<3>& mesh, const cfd::MeshQualityReport& q,
-                           const std::string& cellTypes) {
+    const auto& s = r.octreeSettings;
     std::cout << "[Volume] octree\n";
     std::cout << "[Volume] " << std::left << std::setw(10) << "sizing" << std::right
               << " : hMin=" << brief(s.hMin)
@@ -558,21 +510,23 @@ std::shared_ptr<const RenderMesh> surfaceMeshToRenderMesh(const meshgen::Surface
     return rm;
 }
 
+
 MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress& progress) {
     MesherOutcome out;
     auto stage = [&](int pct, const char* name) {
         if (progress) progress(pct, name);
     };
 
-    // The surface remesher feeds both the preview and the prism/octree volume paths.
     const MesherMode requestedMode =
         req.volumeMesh ? MesherMode::Volume : MesherMode::RemeshPreview;
     out.requestedMode = requestedMode;
 
+    std::string domainReport; // set once the domain is resolved (FD-P0-1)
     auto earlyFail = [&](const std::string& msg) {
         out.mode = MesherMode::Refused;
         out.result.error = msg;
         std::ostringstream ss;
+        if (!domainReport.empty()) ss << domainReport << "; ";
         ss << "requested=" << mesherModeName(requestedMode)
            << "; mode=refused; fallback=0; reason=" << msg;
         out.report = ss.str();
@@ -585,7 +539,6 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
     if (!std::isfinite(req.hMin) || req.hMin < 0.0) {
         return earlyFail("Base size must be zero (auto) or a positive finite number.");
     }
-
     if (const std::string err = validateRemeshSettings(req.remesh); !err.empty())
         return earlyFail("remesh settings: " + err);
 
@@ -596,350 +549,249 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
         return earlyFail(error.empty() ? "Could not load STL" : error);
     }
 
-    // Repair the soup before judging it: a weldable/closed-up surface should
-    // mesh, and only a surface that stays broken is refused.
-    const auto repair = meshgen::repairSurface(surf);
-    out.repairSummary = repair.summary;
-    if (repair.selfIntersectingPairs > 0) {
-        return earlyFail("STL self-intersects: " + std::to_string(repair.selfIntersectingPairs)
-                       + " triangle pairs");
-    }
-
-    const auto rep = meshgen::watertightReport(surf);
-    if (!rep.watertight) {
-        return earlyFail(gateError(rep));
-    }
-    stage(10, "watertight gate");
-
-    // Normalize shell roles/winding before any fill/remesh: local flips,
-    // containment tree (solid/cavity/nested solid), per-shell orientation,
-    // and touching/overlap refusal. Open/non-manifold input refuses.
-    meshgen::NormalizationReport norm;
-    if (!meshgen::normalizeShells(surf, meshgen::RepairLimits{}, norm)) {
-        return earlyFail("solid normalization: " + norm.error);
-    }
-    out.repairSummary += "; normalized shells=" + std::to_string(norm.shells) +
-                         " localFlipped=" + std::to_string(norm.localFlipped) +
-                         " componentsFlipped=" + std::to_string(norm.componentsFlipped) +
-                         " cavities=" + std::to_string(norm.cavities) +
-                         " nestedSolids=" + std::to_string(norm.nestedSolids) +
-                         " materialVolume=" + std::to_string(norm.materialVolume);
-    stage(12, "solid normalization");
-
-    // Domain for the size field: padded automatically from the surface bounds
-    // (the volume mesher and its manual domain controls are gone).
+    // Resolve the domain/base size and translate the app settings into the
+    // pipeline options; the pipeline owns the step order and the volume
+    // dispatch (prism-first vs octree) and returns one structured result.
     const auto [surfMn, surfMx] = surfaceBounds(surf);
-    const auto dom = autoDomain(surf, meshgen::FlowDir::PosX);
-    const std::array<double, 3> domMn = dom.first;
-    const std::array<double, 3> domMx = dom.second;
+    const DomainResolution dom = resolveDomain(surfMn, surfMx, req.domain);
+    out.domain = dom;
+    domainReport = domainRecipe(dom);
+    if (!dom.valid)
+        return earlyFail("Domain: " + joinErrors(dom.errors));
     const double surfaceDiag = std::sqrt(
         (surfMx[0] - surfMn[0]) * (surfMx[0] - surfMn[0]) +
         (surfMx[1] - surfMn[1]) * (surfMx[1] - surfMn[1]) +
         (surfMx[2] - surfMn[2]) * (surfMx[2] - surfMn[2]));
-    // Base Size is the model's characteristic dimension (inlet diameter,
-    // fluid-volume length, or any convenient scaling reference). All
-    // absolute sizes derive from it via the percentage controls
-    // (Target Surface Size %, Minimum Surface Size %, Maximum Tet Size %).
-    // 0 = auto: about 100 cells across the model diagonal
-    // (surfaceDiag/100).
     const double autoBase = surfaceDiag / 100.0;
     const double baseSize = req.hMin > 0.0 ? req.hMin : autoBase;
 
-    // Remesh preview: remesh the surface at body-fit resolution and
-    // return it for display only (no volume mesh, no session).
-    // The volume pipeline tolerates a little area drift from the remesh
-        // (remeshSurface defaults to the stricter 1% standalone gate);
-        // refuse gross drift only.
-        const meshgen::RemeshLimits remLim = remeshLimitsFrom(req.remesh);
-        if (req.remeshPreview || req.volumeMesh) {
-        const double effHMinP = baseSize * req.remesh.targetSurfaceSizePct / 100.0;
-        auto work = surf;
-        meshgen::SizeFieldLimits slimP;
-        slimP.hMin = effHMinP;
-        applyRemeshSizeField(req.remesh, slimP, 0.0, baseSize); // preview default LFS = 0
-        const meshgen::SizeField sizesP(work, domMn, domMx, slimP);
+    meshgen::RemeshLimits lim = remeshLimitsFrom(req.remesh);
+    meshgen::RemeshStageOptions opts;
+    opts.useGrading = req.remesh.useGrading;
+    opts.useQualityCleanup = req.remesh.useQualityCleanup;
+    opts.gradingPasses = req.remesh.gradingPasses;
+    opts.cleanupPasses = req.remesh.cleanupPasses;
+    meshgen::SizeFieldLimits slimP;
+    slimP.hMin = baseSize * req.remesh.targetSurfaceSizePct / 100.0;
+    applyRemeshSizeField(req.remesh, slimP, 0.0, baseSize); // preview default LFS = 0
+
+    meshgen::MeshPipelineOptions po;
+    po.remesh = lim;
+    po.remeshStages = opts;
+    po.sizeField = slimP;
+    po.domainMin = dom.min;
+    po.domainMax = dom.max;
+    // P0: pass the resolver's seed through the pipeline contract. For the
+    // default Auto/+X/Standard case this is the same domainMin + 1e-3*D the
+    // pipeline derived before, so default volume meshes are unchanged.
+    po.seed = dom.seed;
+    po.hasSeed = true;
+    po.baseSize = baseSize;
+    po.volumeMesh = req.volumeMesh;
+    po.prismFront = req.volumeMesher == VolumeMesher::PrismFront;
+    po.prismLayerCount = req.remesh.prismLayers ? req.remesh.prismLayerCount : 0;
+    po.prismExpansion = req.remesh.prismExpansion;
+    po.prismThicknessTotal = req.remesh.prismThicknessPct / 100.0 * baseSize;
+    po.prismMinThicknessPct = req.remesh.prismMinThicknessPct;
+    po.prismGapFillPct = req.remesh.prismGapFillPct;
+    po.prismMaxLayerEdge = req.remesh.prismMaxLayerEdge;
+
+    stage(5, "preparing surface");
+    meshgen::MeshPipelineResult res = meshgen::runMeshPipeline(surf, po);
+    if (!res.ok())
+        return earlyFail(res.error);
+    out.repairSummary = res.repairSummary;
+
+    if (req.volumeMesh) {
         stage(80, "surface remesh");
-        const std::size_t trisBefore = work.tris.size();
-        const RemeshRun run = runRemesh(work, sizesP, remLim, req.remesh);
-        work = std::move(run.mesh);
-        const auto& rem = run.report;
-        if (work.tris.empty()) {
-            return earlyFail("Remesh produced an empty surface");
+        logRemeshSummary("preview", res.remesh, res.trisInput, res.trisRemeshed,
+                         res.vertsRemeshed, res.effHMin,
+                         res.surfaceWatertight);
+        logStagedStages("preview", res.staged);
+        stage(85, res.volume.report.prismFront ? "creating prisms" : "filling volume");
+
+        const auto& cfg = res.volumeConfig;
+        const auto& rep = res.volume.report;
+        fvm::Mesh<3>& vmesh = res.volume.mesh;
+        const std::string vError = rep.error;
+        std::size_t vCells = rep.cells;
+        std::size_t vFaces = rep.faces;
+        std::size_t vVerts = rep.vertices;
+        std::size_t vNonManifold = rep.nonManifoldFaces;
+        double vFluidVolume = rep.fluidVolume;
+        const auto& vPatches = rep.patches;
+        std::string volumeExtra = meshgen::formatVolumeDetail(rep);
+        if (vmesh.nCells() == 0) {
+            const char* failureMode = !rep.prismFront
+                ? "octree"
+                : (cfg.prismLayerCount > 0 && !rep.prismsSkipped ? "prism-first"
+                                                               : "volume fill (no prisms)");
+            logVolumeFailure(failureMode, vError.empty() ? std::string("no cells") : vError);
+            return earlyFail("volume mesh: " + (vError.empty() ? std::string("no cells") : vError));
         }
-        logRemeshSummary("preview", rem, trisBefore, work.tris.size(), work.verts.size(), effHMinP,
-                         meshgen::watertightReport(work).watertight);
-        logStagedStages("preview", run.staged);
-        if (req.volumeMesh) {
-            // Volume mesh of the fluid domain from the remeshed surface. The
-            // finest cells match the surface target; the coarsest follow the
-            // Max Tet Size setting. The seed sits in a box corner, always
-            // outside the surface for the auto domain.
-            meshgen::VolumeMeshSettings vs;
-            const double D = std::max({domMx[0] - domMn[0], domMx[1] - domMn[1],
-                                       domMx[2] - domMn[2]});
-            // One sizing for both stages: the volume mesh samples the same
-            // SizeField as the surface remesh, so Base Size, curvature,
-            // proximity, floor and growth drive both.
-            vs.sizeField = &sizesP;
-            vs.hMin = effHMinP; // fallback only; the field is authoritative
-            // Max Size % caps both stages: the surface remesh gets it through
-            // the SizeField, the fill through hMax (the same number).
-            vs.hMax = req.remesh.maxSizePct > 0.0 ? baseSize * req.remesh.maxSizePct / 100.0
-                                                 : 0.25 * D;
-            // Boundary layers at the wall: the exposed prism settings (count,
-            // expansion, total thickness % of Base Size), or none when the
-            // Prisms switch is off (then the wall itself is the constrained
-            // surface).
-            vs.layerCount = req.remesh.prismLayers ? req.remesh.prismLayerCount : 0;
-            vs.layerExpansion = req.remesh.prismExpansion;
-            vs.layerTotalThickness = req.remesh.prismThicknessPct / 100.0 * baseSize;
-            vs.seed = std::array<double, 3>{domMn[0] + 1e-3 * D, domMn[1] + 1e-3 * D,
-                                           domMn[2] + 1e-3 * D};
-            vs.useOctreeBackground = (req.volumeMesher == VolumeMesher::Octree);
-            fvm::Mesh<3> vmesh;
-            std::string vError;
-            std::vector<std::pair<std::string, std::size_t>> vPatches;
-            std::size_t vCells = 0, vFaces = 0, vVerts = 0, vNonManifold = 0;
-            double vFluidVolume = 0.0;
-            std::string volumeExtra;
-            meshgen::PrismVolumeSettings ps;
-            meshgen::PrismVolumeReport prep;
-            meshgen::VolumeMeshReport vrep;
-            if (!vs.useOctreeBackground) {
-                ps.layers.nLayers = vs.layerCount;
-                ps.layers.expansionRatio = vs.layerExpansion;
-                ps.layers.totalThickness = vs.layerTotalThickness;
-                ps.layers.minThicknessPct = req.remesh.prismMinThicknessPct;
-                ps.layers.gapFillPct = req.remesh.prismGapFillPct;
-                ps.layers.maxFaceThicknessRatio = req.remesh.prismMaxLayerEdge;
-                ps.layers.extrudeInward = false; // into the fluid
-                ps.sizeField = vs.sizeField;
-                ps.hMax = vs.hMax;
-                ps.seed = vs.seed;
-                stage(85, "creating prisms");
-                vmesh = meshgen::generatePrismVolumeMesh(work, domMn, domMx, ps, prep);
-                vError = prep.error;
-                vPatches = prep.patches;
-                vCells = prep.prismCells + prep.tetCells;
-                vFaces = prep.faces;
-                vVerts = prep.vertices;
-                vNonManifold = prep.nonManifoldFaces;
-                vFluidVolume = prep.fluidVolume;
-                {
-                    std::ostringstream es;
-                    es << "; prismCells=" << prep.prismCells << "; tetCells=" << prep.tetCells
-                       << "; layers=" << prep.layers << "/" << prep.layersRequested
-                       << "; scheduled=" << prep.layersScheduled
-                       << "; minLayers=" << prep.minLayers
-                       << "; firstLayer=" << prep.firstLayer
-                       << "; minFirstLayer=" << prep.minFirstLayer
-                       << "; firstLayerRequested=" << prep.firstLayerRequested
-                       << "; truePrisms=" << prep.truePrismCells
-                       << "/mixedPrisms=" << prep.mixedPrismCells
-                       << "; zeroLayerVertices=" << prep.zeroLayerVertices
-                       << "/zeroAreaFrac=" << prep.zeroLayerAreaFraction
-                       << "; requestedTotal=" << prep.requestedTotalThickness
-                       << "; achievedTotal=" << prep.achievedTotalThickness
-                       << (prep.prismsSkipped ? "; prismsSkipped=1" : "")
-                       << "; frontRecovered=" << prep.frontRecovered << "/" << prep.frontTriangles
-                       << "; fillPoints=" << prep.points;
-                    if (!prep.warning.empty()) es << "; warning=" << prep.warning;
-                    volumeExtra = es.str();
-                }
-            } else {
-                stage(85, "filling volume");
-                vmesh = meshgen::generateVolumeMesh(work, domMn, domMx, vs, vrep);
-                vError = vrep.error;
-                vPatches = vrep.patches;
-                vCells = vrep.cells;
-                vFaces = vrep.faces;
-                vVerts = vrep.vertices;
-                vNonManifold = vrep.nonManifoldFaces;
-                vFluidVolume = vrep.fluidVolume;
-                {
-                    std::ostringstream es;
-                    es << "; cutCells=" << vrep.cutLeaves << " (clipped " << vrep.cutCellsClipped
-                       << ", whole " << vrep.cutCellsApproximated << ", dropped "
-                       << vrep.cutCellsDropped << ")";
-                    volumeExtra = es.str();
-                }
-            }
-            if (vmesh.nCells() == 0) {
-                logVolumeFailure(vs.useOctreeBackground ? "octree"
-                                 : (vs.layerCount > 0 && !prep.prismsSkipped
-                                        ? "prism-first"
-                                        : "volume fill (no prisms)"),
-                                 vError.empty() ? std::string("no cells") : vError);
-                return earlyFail("volume mesh: " +
-                                 (vError.empty() ? std::string("no cells") : vError));
-            }
-            const std::string cellTypes = cellTypeSummary(vmesh);
-            auto shared = std::make_shared<const fvm::Mesh<3>>(std::move(vmesh));
-            out.result = adoptMesh(shared);
-            if (!out.result.error.empty()) return earlyFail(out.result.error);
-            out.previewSurface = work; // remeshed surface used for the volume
-            out.mode = MesherMode::Volume;
-            stage(95, "finalizing volume");
-            const auto quality = analyzeMesh(*shared);
-            if (vs.useOctreeBackground)
-                logVolumeOctree(vs, vrep, *shared, quality, cellTypes);
-            else
-                logVolumePrism(ps, prep, *shared, quality, cellTypes);
-            // Same report the CFD page's "Report Mesh Quality" action prints.
-            std::cout << quality.format() << std::endl;
-            std::ostringstream vss;
-            vss << std::setprecision(6);
-            vss << "requested=volume-mesh; mode=volume-mesh; cells=" << vCells
-               << "; cellTypes=" << cellTypes
-               << "; faces=" << vFaces << "; verts=" << vVerts
-               << "; fluidVolume=" << vFluidVolume << volumeExtra
-               << "; nonManifoldFaces=" << vNonManifold
-               << "; maxNonOrtho=" << quality.maxNonOrthogonality
-               << "; maxSkewness=" << quality.maxSkewness
-               << "; minVolume=" << quality.minVolume
-               << "; maxAspectRatio=" << quality.maxAspectRatio
-               << "; hMin=" << vs.hMin << "; hMax=" << vs.hMax;
-            for (const auto& [name, n] : vPatches) vss << "; patch " << name << '=' << n;
-            out.report = vss.str();
-            stage(100, "done");
-            return out;
-        }
-        stage(90, "finalizing surface");
-        auto rm = std::make_shared<RenderMesh>();
-        rm->vertices.reserve(work.verts.size() * 3);
-        for (const auto& pv : work.verts) {
-            rm->vertices.push_back(static_cast<float>(pv[0]));
-            rm->vertices.push_back(static_cast<float>(pv[1]));
-            rm->vertices.push_back(static_cast<float>(pv[2]));
-        }
-        rm->indices.reserve(work.tris.size() * 3);
-        for (const auto& t : work.tris) {
-            rm->indices.push_back(t[0]);
-            rm->indices.push_back(t[1]);
-            rm->indices.push_back(t[2]);
-        }
-        {
-            std::vector<std::array<double, 3>> nrm(work.verts.size(), {0.0, 0.0, 0.0});
-            for (const auto& t : work.tris) {
-                const auto& A = work.verts[t[0]];
-                const auto& B = work.verts[t[1]];
-                const auto& C = work.verts[t[2]];
-                const double ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
-                const double vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
-                const double fn[3] = {uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
-                for (const auto w : t)
-                    for (int k = 0; k < 3; ++k) nrm[w][static_cast<std::size_t>(k)] += fn[k];
-            }
-            rm->normals.reserve(work.verts.size() * 3);
-            for (const auto& nv : nrm) {
-                const double l = std::sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
-                if (l > 0.0) {
-                    rm->normals.push_back(static_cast<float>(nv[0] / l));
-                    rm->normals.push_back(static_cast<float>(nv[1] / l));
-                    rm->normals.push_back(static_cast<float>(nv[2] / l));
-                } else {
-                    rm->normals.push_back(0.0f);
-                    rm->normals.push_back(0.0f);
-                    rm->normals.push_back(1.0f);
-                }
-            }
-        }
-        rm->patchNames = {"wall"};
-        rm->scalars.assign(work.verts.size(), 0.0f);
-        rm->scalarName = "Patch";
-        rm->availableScalarNames = {"Patch"};
-        // Finalize the preview mesh before publishing it: the viewer and the
-        // camera fit read bounds, and a zero-bounds mesh frames the origin at
-        // distance 1 (Reset shows only part of the surface).
-        mesh_utils::finalizeSurfaceMesh(*rm, "MESHER", "MESHER", "Remesh preview: ");
-        out.result.dim = 3;
-        out.result.renderMesh = rm;
-        out.result.patches = {{"wall", work.tris.size()}};
-        out.previewSurface = work;
-        out.mode = MesherMode::RemeshPreview;
-        std::ostringstream ss;
-        ss << std::setprecision(6);
-        ss << "requested=" << mesherModeName(requestedMode)
-           << "; mode=remesh-preview; tris=" << trisBefore << " -> " << work.tris.size()
-           << "; verts=" << work.verts.size()
-           << "; hmin=" << effHMinP;
-        if (req.remesh.targetSurfaceSizePct != 100.0)
-            ss << " (target surface size " << req.remesh.targetSurfaceSizePct << "% of base)";
-        else if (req.hMin <= 0.0) ss << " (auto from model diagonal)";
-        const double floorP = baseSize * req.remesh.minSurfaceSizeFraction / 100.0;
-        ss << "; minSizeFloor="
-           << ((req.remesh.minSurfaceSizeFraction > 0.0 &&
-                req.remesh.minSurfaceSizeFraction < 100.0)
-                   ? floorP
-                   : 0.0);
-        ss << "; splits=" << rem.splits << "; collapses=" << rem.collapses << "; flips=" << rem.flips
-           << "; area=" << rem.areaBefore << " -> " << rem.areaAfter
-           << "; maxDeviation=" << rem.maxDeviation
-           << "; watertight=" << (meshgen::watertightReport(work).watertight ? "yes" : "no")
-           << "; repairs=" << out.repairSummary;
-        if (!rem.ok) ss << "; note=remesh failed (" << rem.error << ")";
-        ss << "; remeshQuality=subFloor:" << rem.subFloorTriangles
-           << ",sub10:" << rem.sub10Triangles
-           << ",worstQ:" << rem.worstFaceQuality
-           << ",subQ:" << rem.subQualityTriangles
-           << ",intersections:" << rem.selfIntersectingPairs;
-        ss << remeshSettingsSummary(req.remesh);
-        ss << "\n[Remesh:staged] keptStage=" << run.staged.keptStage
-               << " keptFromInput=" << (run.staged.keptFromInput ? 1 : 0)
-               << " reason=" << run.staged.keepReason
-               << " growth=" << req.remesh.surfaceGrowthRate
-               << " minQuality=" << req.remesh.minFaceQuality
-               << " strict=" << (req.remesh.strictMinFaceQuality ? 1 : 0)
-               << " worstQ=" << rem.worstFaceQuality
-               << " subQ=" << rem.subQualityTriangles
-               << " intersections=" << rem.selfIntersectingPairs;
-            const auto& kept = run.staged.stages[run.staged.keptStage];
-            if (!kept.stoppedReason.empty())
-                ss << " iterationsUsed=" << kept.iterationsUsed
-                   << " bestIteration=" << kept.bestIteration
-                   << " stop=" << kept.stoppedReason;
-            ss << ";";
-            for (const auto& st : run.staged.stages) {
-                const double drift = st.areaBefore > 0.0
-                                         ? std::abs(st.areaAfter - st.areaBefore) / st.areaBefore
-                                         : 0.0;
-                ss << "\n[Remesh:stage:" << st.name << "] faces=" << st.facesAfter
-                   << " verts=" << st.vertsAfter
-                   << " worstQ=" << st.worstFaceQuality
-                   << " subQ=" << st.subQualityTriangles
-                   << " gradingSplits=" << st.gradingSplits
-                   << " maxNeighborRatio=" << st.maxNeighborEdgeRatio
-                   << " sizeViolations=" << st.sizeViolations
-                   << " maxSizeRatio=" << st.maxSizeRatio
-                   << " splits=" << st.splits
-                   << " collapses=" << st.collapses
-                   << " flips=" << st.flips
-                   << " areaDrift=" << drift
-                   << " intersections=" << st.selfIntersectingPairs
-                   << " watertight=" << (st.watertight ? 1 : 0)
-                   << " ok=" << (st.ok ? 1 : 0);
-                 if (!st.stoppedReason.empty())
-                     ss << " iterationsUsed=" << st.iterationsUsed
-                        << " bestIteration=" << st.bestIteration
-                        << " stop=" << st.stoppedReason;
-                 ss << ";";
-            }
-            const auto& h = run.staged.stages[run.staged.keptStage].qualityHistogram;
-            ss << "\n[Remesh:histogram]";
-            for (int i = 0; i < meshgen::QualityHistogram::kBins; ++i)
-                ss << " " << kQualityBinLabels[i] << "="
-                   << h.counts[static_cast<std::size_t>(i)];
-            ss << " total=" << h.total << ";";
-        out.report = ss.str();
+        const std::string cellTypes = cellTypeSummary(vmesh);
+        auto shared = std::make_shared<const fvm::Mesh<3>>(std::move(vmesh));
+        out.result = adoptMesh(shared);
+        if (!out.result.error.empty()) return earlyFail(out.result.error);
+        out.previewSurface = res.surface; // remeshed surface used for the volume
+        out.mode = MesherMode::Volume;
+        stage(95, "finalizing volume");
+        const auto quality = analyzeMesh(*shared);
+        logVolumeMesh(rep, *shared, quality, cellTypes);
+        // Same report the CFD page's "Report Mesh Quality" action prints.
+        std::cout << quality.format() << std::endl;
+        std::ostringstream vss;
+        vss << std::setprecision(6) << domainRecipe(dom) << "; ";
+        vss << "requested=volume-mesh; mode=volume-mesh; cells=" << vCells
+           << "; cellTypes=" << cellTypes
+           << "; faces=" << vFaces << "; verts=" << vVerts
+           << "; fluidVolume=" << vFluidVolume << volumeExtra
+           << "; nonManifoldFaces=" << vNonManifold
+           << "; maxNonOrtho=" << quality.maxNonOrthogonality
+           << "; maxSkewness=" << quality.maxSkewness
+           << "; minVolume=" << quality.minVolume
+           << "; maxAspectRatio=" << quality.maxAspectRatio
+           << "; hMin=" << cfg.hMin << "; hMax=" << cfg.hMax;
+        for (const auto& [name, n] : vPatches) vss << "; patch " << name << '=' << n;
+        out.report = vss.str();
         stage(100, "done");
         return out;
     }
 
-    // Neither a remesh preview nor a volume mesh was requested.
-    return earlyFail(
-        "No meshing output requested; enable the remesh preview or volume mesh.");
+    // Remesh preview: return the remeshed surface for display only (no volume
+    // mesh, no session).
+    stage(90, "finalizing surface");
+    const auto& work = res.surface;
+    const auto& rem = res.remesh;
+    const auto& staged = res.staged;
+    auto rm = std::make_shared<RenderMesh>();
+    rm->vertices.reserve(work.verts.size() * 3);
+    for (const auto& pv : work.verts) {
+        rm->vertices.push_back(static_cast<float>(pv[0]));
+        rm->vertices.push_back(static_cast<float>(pv[1]));
+        rm->vertices.push_back(static_cast<float>(pv[2]));
+    }
+    rm->indices.reserve(work.tris.size() * 3);
+    for (const auto& t : work.tris) {
+        rm->indices.push_back(t[0]);
+        rm->indices.push_back(t[1]);
+        rm->indices.push_back(t[2]);
+    }
+    {
+        std::vector<std::array<double, 3>> nrm(work.verts.size(), {0.0, 0.0, 0.0});
+        for (const auto& t : work.tris) {
+            const auto& A = work.verts[t[0]];
+            const auto& B = work.verts[t[1]];
+            const auto& C = work.verts[t[2]];
+            const double ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2];
+            const double vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+            const double fn[3] = {uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx};
+            for (const auto w : t)
+                for (int k = 0; k < 3; ++k)
+                    nrm[w][static_cast<std::size_t>(k)] += fn[k];
+        }
+        rm->normals.reserve(work.verts.size() * 3);
+        for (const auto& nv : nrm) {
+            const double l = std::sqrt(nv[0] * nv[0] + nv[1] * nv[1] + nv[2] * nv[2]);
+            if (l > 0.0) {
+                rm->normals.push_back(static_cast<float>(nv[0] / l));
+                rm->normals.push_back(static_cast<float>(nv[1] / l));
+                rm->normals.push_back(static_cast<float>(nv[2] / l));
+            } else {
+                rm->normals.push_back(0.0f);
+                rm->normals.push_back(0.0f);
+                rm->normals.push_back(1.0f);
+            }
+        }
+    }
+    rm->patchNames = {"wall"};
+    rm->scalars.assign(work.verts.size(), 0.0f);
+    rm->scalarName = "Patch";
+    rm->availableScalarNames = {"Patch"};
+    // Finalize the preview mesh before publishing it: the viewer and the
+    // camera fit read bounds, and a zero-bounds mesh frames the origin at
+    // distance 1 (Reset shows only part of the surface).
+    mesh_utils::finalizeSurfaceMesh(*rm, "MESHER", "MESHER", "Remesh preview: ");
+    out.result.dim = 3;
+    out.result.renderMesh = rm;
+    out.result.patches = {{"wall", work.tris.size()}};
+    out.previewSurface = work;
+    out.mode = MesherMode::RemeshPreview;
+    std::ostringstream ss;
+    ss << std::setprecision(6) << domainRecipe(dom) << "; ";
+    ss << "requested=" << mesherModeName(requestedMode)
+       << "; mode=remesh-preview; tris=" << res.trisInput << " -> " << res.trisRemeshed
+       << "; verts=" << res.vertsRemeshed
+       << "; hmin=" << res.effHMin;
+    if (req.remesh.targetSurfaceSizePct != 100.0)
+        ss << " (target surface size " << req.remesh.targetSurfaceSizePct << "% of base)";
+    else if (req.hMin <= 0.0) ss << " (auto from model diagonal)";
+    const double floorP = baseSize * req.remesh.minSurfaceSizeFraction / 100.0;
+    ss << "; minSizeFloor="
+       << ((req.remesh.minSurfaceSizeFraction > 0.0 &&
+            req.remesh.minSurfaceSizeFraction < 100.0) ? floorP : 0.0);
+    ss << "; splits=" << rem.splits << "; collapses=" << rem.collapses << "; flips=" << rem.flips
+       << "; area=" << rem.areaBefore << " -> " << rem.areaAfter
+       << "; maxDeviation=" << rem.maxDeviation
+       << "; watertight=" << (res.surfaceWatertight ? "yes" : "no")
+       << "; repairs=" << out.repairSummary;
+    if (!rem.ok) ss << "; note=remesh failed (" << rem.error << ")";
+    ss << "; remeshQuality=subFloor:" << rem.subFloorTriangles
+       << ",sub10:" << rem.sub10Triangles
+       << ",worstQ:" << rem.worstFaceQuality
+       << ",subQ:" << rem.subQualityTriangles
+       << ",intersections:" << rem.selfIntersectingPairs;
+    ss << remeshSettingsSummary(req.remesh);
+    ss << "\n[Remesh:staged] keptStage=" << staged.keptStage
+       << " keptFromInput=" << (staged.keptFromInput ? 1 : 0)
+       << " reason=" << staged.keepReason
+       << " gradation=" << req.remesh.gradationRate
+       << " minQuality=" << req.remesh.minFaceQuality
+       << " strict=" << (req.remesh.strictMinFaceQuality ? 1 : 0)
+       << " worstQ=" << rem.worstFaceQuality
+       << " subQ=" << rem.subQualityTriangles
+       << " intersections=" << rem.selfIntersectingPairs;
+    const auto& kept = staged.stages[staged.keptStage];
+    if (!kept.stoppedReason.empty())
+        ss << " iterationsUsed=" << kept.iterationsUsed
+           << " bestIteration=" << kept.bestIteration
+           << " stop=" << kept.stoppedReason;
+    ss << ";";
+    for (const auto& st : staged.stages) {
+        const double drift = st.areaBefore > 0.0
+                                 ? std::abs(st.areaAfter - st.areaBefore) / st.areaBefore
+                                 : 0.0;
+        ss << "\n[Remesh:stage:" << st.name << "] faces=" << st.facesAfter
+           << " verts=" << st.vertsAfter
+           << " worstQ=" << st.worstFaceQuality
+           << " subQ=" << st.subQualityTriangles
+           << " gradingSplits=" << st.gradingSplits
+           << " maxNeighborRatio=" << st.maxNeighborEdgeRatio
+           << " sizeViolations=" << st.sizeViolations
+           << " maxSizeRatio=" << st.maxSizeRatio
+           << " splits=" << st.splits
+           << " collapses=" << st.collapses
+           << " flips=" << st.flips
+           << " areaDrift=" << drift
+           << " intersections=" << st.selfIntersectingPairs
+           << " watertight=" << (st.watertight ? 1 : 0)
+           << " ok=" << (st.ok ? 1 : 0);
+        if (!st.stoppedReason.empty())
+            ss << " iterationsUsed=" << st.iterationsUsed
+               << " bestIteration=" << st.bestIteration
+               << " stop=" << st.stoppedReason;
+        ss << ";";
+    }
+    const auto& h = staged.stages[staged.keptStage].qualityHistogram;
+    ss << "\n[Remesh:histogram]";
+    for (int i = 0; i < meshgen::QualityHistogram::kBins; ++i)
+        ss << " " << kQualityBinLabels[i] << "="
+           << h.counts[static_cast<std::size_t>(i)];
+    ss << " total=" << h.total << ";";
+    out.report = ss.str();
+    stage(100, "done");
+    return out;
 }
-
 } // namespace cfd
 
 

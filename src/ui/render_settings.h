@@ -345,6 +345,7 @@ class RenderSettings : public QObject {
     Q_PROPERTY(int maxPeelLayers READ getMaxPeelLayers WRITE setMaxPeelLayers NOTIFY viewChanged) // depth peel iterations (1-64), ~2 layers each
     Q_PROPERTY(int cullMode READ getCullMode WRITE setCullMode NOTIFY viewChanged) // 0=off 1=back 2=front
     Q_PROPERTY(bool showBounds READ getShowBounds WRITE setShowBounds NOTIFY viewChanged)
+    Q_PROPERTY(bool showDomainBox READ getShowDomainBox WRITE setShowDomainBox NOTIFY domainBoxVisibleChanged)
     Q_PROPERTY(bool showQualityOverlay READ getShowQualityOverlay WRITE setShowQualityOverlay NOTIFY viewChanged)
     Q_PROPERTY(bool orthographic READ getOrthographic WRITE setOrthographic NOTIFY viewChanged)
     Q_PROPERTY(bool autoRotate READ getAutoRotate WRITE setAutoRotate NOTIFY viewChanged)
@@ -538,6 +539,9 @@ public slots:
 
     signals:
     void viewChanged(ChangeFlags flags = ChangeFlag::All);
+    // FD-P0-4: domain box visibility changed (viewport context menu or the
+    // meshing page's "Show in viewport" checkbox). Carries the new value.
+    void domainBoxVisibleChanged(bool show);
     void animationStateChanged();
     void meshLoadStateChanged();
     void meshDataUpdated();
@@ -904,6 +908,39 @@ public:
       }
       bool getShowLineProbe() const { return m_state.showLineProbe; }
       void setShowLineProbe(bool v) { if (m_state.showLineProbe != v) { m_state.showLineProbe = v; markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
+      bool getShowDomainBox() const { return m_state.domainBox.show; }
+      void setShowDomainBox(bool v) {
+          if (m_state.domainBox.show == v) return;
+          m_state.domainBox.show = v;
+          markStateDirty();
+          emit domainBoxVisibleChanged(v);
+          emit viewChanged(ChangeFlag::Display);
+      }
+      // FD-P0-4: publish the resolved domain (meshing preview or last
+      // generation) for the viewport overlay. `active` is true only for a
+      // finite box with min < max on every axis; `show` mirrors the toggle.
+      void setDomainPreview(const std::array<double, 3>& min, const std::array<double, 3>& max,
+                            meshgen::FlowDir flow, bool show) {
+          const bool valid = std::all_of(min.begin(), min.end(), [](double v) { return std::isfinite(v); })
+                          && std::all_of(max.begin(), max.end(), [](double v) { return std::isfinite(v); })
+                          && (max[0] > min[0]) && (max[1] > min[1]) && (max[2] > min[2]);
+          m_state.domainBox.min = min;
+          m_state.domainBox.max = max;
+          m_state.domainBox.flow = flow;
+          m_state.domainBox.active = valid;
+          m_state.domainBox.show = show;
+          markStateDirty();
+          emit viewChanged(ChangeFlag::Display);
+      }
+      void clearDomainPreview() {
+          m_state.domainBox.active = false;
+          markStateDirty();
+          emit viewChanged(ChangeFlag::Display);
+      }
+      const std::array<double, 3>& getDomainMin() const { return m_state.domainBox.min; }
+      const std::array<double, 3>& getDomainMax() const { return m_state.domainBox.max; }
+      meshgen::FlowDir getDomainFlow() const { return m_state.domainBox.flow; }
+      bool getDomainActive() const { return m_state.domainBox.active; }
       double getLineP0x() const { return m_state.lineP0.x; }
       void setLineP0x(double v) { if (m_state.lineP0.x != v) { m_state.lineP0.x = static_cast<float>(v); markStateDirty(); emit viewChanged(ChangeFlag::Display); } }
       double getLineP0y() const { return m_state.lineP0.y; }

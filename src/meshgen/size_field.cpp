@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 #include <utility>
 
 namespace meshgen {
@@ -99,7 +100,19 @@ SizeField::SizeField(const SurfaceMesh& s, const std::array<double, 3>& domMn,
         // cylinder as flat. True rims (>60 deg, e.g. 90) are still excluded.
         const double featureTol = 89.0 * kPi / 180.0;
         // Edge -> incident triangles (O(E)); malformed tris skipped.
-        std::map<std::pair<std::uint32_t, std::uint32_t>, std::vector<std::uint32_t>> e2t;
+        // Hash map for the build (key -> index into a flat edge array), then
+        // accumulate by iterating the flat array sequentially: the build stays
+        // O(E) with one entry per edge, and the curvature pass is cache-friendly
+        // (no unordered_map iteration order / per-edge vector nodes).
+        struct EdgeRec {
+            std::uint64_t key = 0;
+            std::uint32_t t[2] = {0, 0};
+            std::uint32_t count = 0;
+        };
+        std::unordered_map<std::uint64_t, std::size_t> e2tIndex;
+        std::vector<EdgeRec> edges;
+        e2tIndex.reserve(surf_.tris.size() * 2);
+        edges.reserve(surf_.tris.size() * 2);
         for (std::uint32_t ti = 0; ti < surf_.tris.size(); ++ti) {
             const auto& t = surf_.tris[ti];
             if (t[0] >= surf_.verts.size() || t[1] >= surf_.verts.size() ||
@@ -108,7 +121,20 @@ SizeField::SizeField(const SurfaceMesh& s, const std::array<double, 3>& domMn,
             for (int e = 0; e < 3; ++e) {
                 std::uint32_t a = t[e], b = t[(e + 1) % 3];
                 if (a > b) std::swap(a, b);
-                e2t[{a, b}].push_back(ti);
+                const std::uint64_t key = (static_cast<std::uint64_t>(a) << 32) | b;
+                auto it = e2tIndex.find(key);
+                if (it == e2tIndex.end()) {
+                    e2tIndex.emplace(key, edges.size());
+                    EdgeRec e{};
+                    e.key = key;
+                    e.t[0] = ti;
+                    e.count = 1;
+                    edges.push_back(e);
+                } else {
+                    EdgeRec& e = edges[it->second];
+                    if (e.count < 2) e.t[e.count] = ti;
+                    ++e.count;
+                }
             }
         }
         const double thetaRad = curvatureAngle_ * kPi / 180.0;
@@ -138,10 +164,9 @@ SizeField::SizeField(const SurfaceMesh& s, const std::array<double, 3>& domMn,
         // skipped by the per-edge check below, and the size floor bounds
         // crease-driven refinement.
         std::vector<std::vector<double>> kEdge(surf_.verts.size());
-        for (const auto& ke : e2t) {
-            const auto& tris = ke.second;
-            if (tris.size() != 2) continue; // boundary/non-manifold
-            const auto& t0 = surf_.tris[tris[0]], t1 = surf_.tris[tris[1]];
+        for (const auto& e : edges) {
+            if (e.count != 2) continue; // boundary/non-manifold
+            const auto& t0 = surf_.tris[e.t[0]], t1 = surf_.tris[e.t[1]];
             const auto a0 = surf_.verts[t0[0]], b0 = surf_.verts[t0[1]], c0 = surf_.verts[t0[2]];
             const auto a1 = surf_.verts[t1[0]], b1 = surf_.verts[t1[1]], c1 = surf_.verts[t1[2]];
             const P3 n1 = vcross(vsub(b0, a0), vsub(c0, a0));
@@ -150,18 +175,20 @@ SizeField::SizeField(const SurfaceMesh& s, const std::array<double, 3>& domMn,
             if (l1 <= 0.0 || l2 <= 0.0) continue; // degenerate tri
             const double dih = std::acos(std::clamp(vdot(n1, n2) / (l1 * l2), -1.0, 1.0));
             if (!(dih < featureTol)) continue; // sharp feature edge (e.g. 90 rim)
-            const auto& va = surf_.verts[ke.first.first];
-            const auto& vb = surf_.verts[ke.first.second];
+            const std::uint32_t ia = static_cast<std::uint32_t>(e.key >> 32);
+            const std::uint32_t ib = static_cast<std::uint32_t>(e.key & 0xffffffffu);
+            const auto& va = surf_.verts[ia];
+            const auto& vb = surf_.verts[ib];
             const double dx = vb[0]-va[0], dy = vb[1]-va[1], dz = vb[2]-va[2];
             const double L = std::sqrt(dx*dx+dy*dy+dz*dz);
             if (!(L > 0.0) || !std::isfinite(L)) continue; // zero-length edge
             const double turn = std::acos(std::clamp(
-                vdot(nrm[ke.first.first], nrm[ke.first.second]), -1.0, 1.0));
+                vdot(nrm[ia], nrm[ib]), -1.0, 1.0));
             if (!(turn > 0.0)) continue;
             const double k = turn / L;
             if (!std::isfinite(k)) continue;
-            kEdge[ke.first.first].push_back(k);
-            kEdge[ke.first.second].push_back(k);
+            kEdge[ia].push_back(k);
+            kEdge[ib].push_back(k);
         }
         for (std::size_t v = 0; v < surf_.verts.size(); ++v) {
             auto& ks = kEdge[v];

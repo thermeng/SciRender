@@ -5,13 +5,10 @@
 // circles (e.g. cylinder top/bottom rims). Matches reference's
 // "doExactCurveSizing" operation but actually remeshes.
 //
-// Header-only, Qt-free. `curveRemeshStage` is opt-in via the staged driver;
-// `remeshSurface` is unaffected.
+// Internal stage: Curve Remeshing. Implements the single remesh_engine
+// stage contract; the staged driver is the only caller.
 
-#include "meshgen/classify3d.h"
-#include "meshgen/surface.h"
-#include "meshgen/surface_halfedge.h"
-#include "meshgen/surface_remesh.h"
+#include "meshgen/remesh_engine.h"
 
 #include <cmath>
 #include <cstddef>
@@ -27,16 +24,7 @@ using remesh_detail::Pt;
 using remesh_detail::dot3;
 using remesh_detail::len3;
 
-// Result of the Curve Remeshing stage.
-struct CurveRemeshResult {
-    SurfaceMesh mesh;          // full surface; equals input when skipped
-    bool ok = false;           // stage succeeded
-    std::string error;         // non-empty when ok == false
-    std::size_t curveChainsProcessed = 0; // boundary/feature chains processed
-    std::size_t vertsAdded = 0; // vertices inserted along curves
-    double areaDrift = 0.0;
-    bool watertight = false;
-};
+
 
 // Detect curved feature chains: feature edges (dihedral > featureAngleDeg)
 // that form closed loops — these are rim circles on cylinders etc.
@@ -139,9 +127,8 @@ SurfaceMesh subdivideCurveChains(
     const SurfaceMesh& s, const SizeField& sizes, const TriIndex& orig,
     const std::vector<std::vector<std::pair<std::uint32_t, std::uint32_t>>>& chains);
 
-// Top-level Curve Remeshing stage.
-CurveRemeshResult curveRemeshStage(
-    const SurfaceMesh& s, const TriIndex& origIndex, const SizeField& sizes,
-    const RemeshLimits& lim);
+// Stage entry point (single internal contract); the staged driver is
+// the only caller.
+RemeshStageResult runCurveRemeshStage(const RemeshStageInput& in);
 
 } // namespace meshgen
