@@ -101,7 +101,10 @@ GmshReader<Dim>::read(const std::string& filename) {
 
     std::map<int, std::pair<int, std::string>> physicalNames;
     std::vector<std::array<double, Dim>> vertices;
-    std::vector<std::vector<std::size_t>> cells;
+    // Volume cells as a flat node CSR (no nested per-cell vectors): offsets
+    // are nCells+1 start rows into cellVertices.
+    std::vector<std::uint32_t> cellOffsets{0};
+    std::vector<std::uint32_t> cellVertices;
     std::vector<int> elemPhysTags;
     std::vector<std::pair<FaceKey, int>> boundaryFaces;
 
@@ -114,18 +117,23 @@ GmshReader<Dim>::read(const std::string& filename) {
         } else if (line == "$Nodes") {
             parseNodes_(in, vertices, nodeTagMap);
         } else if (line == "$Elements") {
-            parseElements_(in, cells, elemPhysTags, boundaryFaces, nodeTagMap);
+            parseElements_(in, cellOffsets, cellVertices, elemPhysTags,
+                           boundaryFaces, nodeTagMap);
         }
     }
 
     if (vertices.empty()) {
         throw std::runtime_error("GmshReader: no nodes found in '" + filename + "'");
     }
-    if (cells.empty()) {
+    if (cellOffsets.size() <= 1) {
         throw std::runtime_error("GmshReader: no volume elements found in '" + filename + "'");
     }
 
-    Mesh<Dim> mesh(std::move(vertices), std::move(cells));
+    // Gmsh volume elements here are linear tets/hexes (2D: tris/quads), so the
+    // Mesh infers their face loops; an empty FlatCellFaces selects that path.
+    Mesh<Dim> mesh = Mesh<Dim>::fromFlat(
+        std::move(vertices), std::move(cellOffsets),
+        std::move(cellVertices), FlatCellFaces{});
 
     std::map<std::string, std::vector<std::size_t>> boundaryGroups;
     if (!physicalNames.empty()) {
@@ -323,7 +331,8 @@ std::vector<std::size_t> GmshReader<Dim>::resolveNodeTags_(const std::string& li
 
 template<std::size_t Dim>
 void GmshReader<Dim>::parseElements_(std::ifstream& in,
-                                     std::vector<std::vector<std::size_t>>& cells,
+                                     std::vector<std::uint32_t>& cellOffsets,
+                                     std::vector<std::uint32_t>& cellVertices,
                                      std::vector<int>& elemPhysTags,
                                      std::vector<std::pair<FaceKey, int>>& boundaryFaces,
                                      const std::map<int, std::size_t>& nodeTagMap) {
@@ -360,7 +369,6 @@ void GmshReader<Dim>::parseElements_(std::ifstream& in,
                 vertsPerCell = (Dim == 2) ? 4 : 8;
             }
 
-            std::vector<std::size_t> cell(vertsPerCell);
             for (int v = 0; v < vertsPerCell; ++v) {
                 int nodeTag = parseInt_(line, pos);
                 auto it = nodeTagMap.find(nodeTag);
@@ -368,9 +376,10 @@ void GmshReader<Dim>::parseElements_(std::ifstream& in,
                     throw std::runtime_error(
                         "GmshReader: node tag " + std::to_string(nodeTag) + " not found");
                 }
-                cell[v] = it->second;
+                cellVertices.push_back(static_cast<std::uint32_t>(it->second));
             }
-            cells.push_back(std::move(cell));
+            cellOffsets.push_back(
+                static_cast<std::uint32_t>(cellVertices.size()));
             elemPhysTags.push_back(effectiveTag);
         } else if (elemType == boundaryType || (Dim == 3 && elemType == 3)) {
             // A 3D mesh may bound its volume cells with triangles (type 2) or

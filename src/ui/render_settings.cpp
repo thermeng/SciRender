@@ -882,25 +882,26 @@ void RenderSettings::onMeshParsed() {
     // active scalar array) so field switches work without the heavy vertex/
     // normal/index/vector payloads. The heavy geometry stays ONLY in m_meshData.loadedMesh
     // (immutable, shared with the renderer); attributes (all scalar/vector field
-    // arrays) also stay ONLY in m_meshData.loadedMesh and are read from there on switch.
-    m_meshData.guiMeta = *loaded;
-    {
-        const MeshQuality& mq = res.quality;
-        m_meshData.degenerateFaces  = mq.degenerateFaces;
-        m_meshData.openEdges        = mq.openEdges;
-        m_meshData.nonManifoldEdges = mq.nonManifoldEdges;
-        m_meshData.nonManifoldVerts = mq.nonManifoldVerts;
-        m_meshData.watertight       = mq.watertight;
-        m_state.qualityDegenerateTris  = std::make_shared<const std::vector<float>>(std::move(mq.degenerateTriVerts));
-        m_state.qualityOpenEdges        = std::make_shared<const std::vector<float>>(std::move(mq.openEdgeVerts));
-        m_state.qualityNonManifoldEdges = std::make_shared<const std::vector<float>>(std::move(mq.nonManifoldEdgeVerts));
-    }
-
-    m_meshData.guiMeta.vertices.clear();   m_meshData.guiMeta.vertices.shrink_to_fit();
-    m_meshData.guiMeta.normals.clear();    m_meshData.guiMeta.normals.shrink_to_fit();
-    m_meshData.guiMeta.indices.clear();    m_meshData.guiMeta.indices.shrink_to_fit();
-    m_meshData.guiMeta.pointVectorsData.clear(); m_meshData.guiMeta.pointVectorsData.shrink_to_fit();
-    m_meshData.guiMeta.attributes.reset();
+    // arrays) also stay ONLY in m_meshData.loadedMesh and are read from there on switch.    // Keep only the light metadata copy; geometry and all field payloads stay
+    // in m_meshData.loadedMesh (shared with the renderer).
+    m_meshData.guiMeta = RenderMesh{};
+    m_meshData.guiMeta.scalars = loaded->scalars;
+    m_meshData.guiMeta.scalarName = loaded->scalarName;
+    m_meshData.guiMeta.availableScalarNames = loaded->availableScalarNames;
+    m_meshData.guiMeta.availableVectorNames = loaded->availableVectorNames;
+    m_meshData.guiMeta.availableCellVectorNames = loaded->availableCellVectorNames;
+    m_meshData.guiMeta.vectorName = loaded->vectorName;
+    m_meshData.guiMeta.cellVectorName = loaded->cellVectorName;
+    m_meshData.guiMeta.patchNames = loaded->patchNames;
+    m_meshData.guiMeta.datasetType = loaded->datasetType;
+    m_meshData.guiMeta.fileFormat = loaded->fileFormat;
+    m_meshData.guiMeta.sourcePointCount = loaded->sourcePointCount;
+    m_meshData.guiMeta.bounds = loaded->bounds;
+    m_meshData.guiMeta.hasBounds = loaded->hasBounds;
+    m_meshData.guiMeta.gridDimX = loaded->gridDimX;
+    m_meshData.guiMeta.gridDimY = loaded->gridDimY;
+    m_meshData.guiMeta.gridDimZ = loaded->gridDimZ;
+    m_meshData.guiMeta.renderAsPoints = loaded->renderAsPoints;
 
     m_state.worldMinX = loaded->bounds.minX; m_state.worldMaxX = loaded->bounds.maxX;
     m_state.worldMinY = loaded->bounds.minY; m_state.worldMaxY = loaded->bounds.maxY;

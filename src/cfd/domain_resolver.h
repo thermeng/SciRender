@@ -34,6 +34,9 @@ struct DomainSettings {
     std::array<double, 3> customMax{0.0, 0.0, 0.0};
     // Optional explicit seed (P1-3); empty = derived (domainMin + 1e-3*D).
     std::optional<std::array<double, 3>> seed;
+    // Optional names for the six domain-box faces: xmin, xmax, ymin, ymax,
+    // zmin, zmax. Empty entries fall back to surface_1..surface_6.
+    std::array<std::string, 6> patchNames{};
 };
 
 struct DomainResolution {
@@ -67,6 +70,34 @@ inline DomainPresetValues presetMultipliers(DomainPreset p) {
         default:
             return {3.0, 6.0, 3.0}; // 3D / 6D / 3D (current default)
     }
+}
+
+// Useful default boundary patch names for external aerodynamics, ordered as
+// [xmin, xmax, ymin, ymax, zmin, zmax]. Upstream is Inlet, downstream is
+// Outlet; the other faces are Top/Bottom/Left/Right walls relative to flow.
+inline std::array<std::string, 6> defaultBoxPatchNames(meshgen::FlowDir f) {
+    std::array<std::string, 6> n;
+    const int axis = meshgen::detail::flowAxisOf(f);
+    const bool positive = meshgen::detail::flowPositive(f);
+    if (positive) {
+        n[static_cast<std::size_t>(axis * 2)] = "Inlet";
+        n[static_cast<std::size_t>(axis * 2 + 1)] = "Outlet";
+    } else {
+        n[static_cast<std::size_t>(axis * 2 + 1)] = "Inlet";
+        n[static_cast<std::size_t>(axis * 2)] = "Outlet";
+    }
+    const int upAxis = axis == 1 ? 2 : 1;
+    int sideAxis = 3 - axis - upAxis; // remaining axis
+    n[static_cast<std::size_t>(upAxis * 2 + 1)] = "Top-Wall";
+    n[static_cast<std::size_t>(upAxis * 2)] = "Bottom-Wall";
+    if (positive) {
+        n[static_cast<std::size_t>(sideAxis * 2)] = "Left-Wall";
+        n[static_cast<std::size_t>(sideAxis * 2 + 1)] = "Right-Wall";
+    } else {
+        n[static_cast<std::size_t>(sideAxis * 2 + 1)] = "Left-Wall";
+        n[static_cast<std::size_t>(sideAxis * 2)] = "Right-Wall";
+    }
+    return n;
 }
 
 inline const char* flowName(meshgen::FlowDir f) {

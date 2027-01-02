@@ -331,7 +331,7 @@ TEST_CASE("cfd.slope.cubic_never_exceeds_one") {
     SlopeLimiter<2> limiter(mesh);
     SlopeLimiterConfig cfg;
     cfg.kind = LimiterKind::Cubic;
-    cfg.cubicTransition = 1.5; // OpenFOAM default
+    cfg.cubicTransition = 1.5; // common transition default
     limiter.configure(cfg);
 
     // Reaches 1 at the transition point and stays there.

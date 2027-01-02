@@ -47,6 +47,9 @@ TEST_CASE("cfd.mesher_service.volume_mesh_defaults_to_prism_front") {
     req.volumeMesh = true;
     req.hMin = 0.25;
     req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+    // Coarse far field: these mechanics tests are not about sizing, and
+    // the 200% Max Size default would refine this whole domain finely.
+    req.remesh.maxSizePct = 1000.0;
 
     const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
     INFO("error: " << out.result.error);
@@ -67,6 +70,81 @@ TEST_CASE("cfd.mesher_service.volume_mesh_defaults_to_prism_front") {
     CHECK(out.report.find("cellTypes=") != std::string::npos);
     CHECK(out.report.find("tets=") != std::string::npos);
     CHECK(out.report.find("prisms=") != std::string::npos);
+    // Human-readable summary mirrors the backend + prism outcome in prose.
+    CHECK(out.summary.find("box pts") != std::string::npos);
+    CHECK(out.summary.find("Prism-front volume") != std::string::npos);
+    CHECK(out.summary.find("Prisms ") != std::string::npos);
+    CHECK(out.summary.find("Quality:") != std::string::npos);
+}
+
+TEST_CASE("cfd.mesher_service.preview_surface_matches_volume_wall") {
+    // The remeshed surface shown by Remesh Preview must be exactly the
+    // wall patch of the generated volume mesh (workflow: preview
+    // surface becomes the boundary). Regression: preview used the
+    // wall-only remesh while volume used the union-remesh wall part,
+    // whose per-vertex Base Size cap sized flat regions differently -
+    // same settings gave 2668 preview triangles vs a 2424-triangle
+    // wall patch on Cylinder.stl at Base Size 1.
+    test_support::requireSample("Cylinder.stl");
+    std::string err;
+    const auto surf =
+        cfd::surfaceFromStl(test_support::samplePath("Cylinder.stl").string(), err);
+    REQUIRE(surf.tris.size() > 0);
+
+    cfd::MesherRequest previewReq;
+    previewReq.remeshPreview = true;
+    previewReq.hMin = 1.0;
+    previewReq.remesh.maxSizePct = 1000.0; // keep the volume run light
+    previewReq.preloadedSurface = surf;
+    const cfd::MesherOutcome previewOut = cfd::generateMeshFromStl(previewReq);
+    INFO("preview error: " << previewOut.result.error);
+    REQUIRE(previewOut.result.error.empty());
+    REQUIRE(!previewOut.previewSurface.tris.empty());
+
+    cfd::MesherRequest volumeReq;
+    volumeReq.volumeMesh = true;
+    volumeReq.hMin = 1.0;
+    volumeReq.remesh.maxSizePct = 1000.0;
+    volumeReq.preloadedSurface = surf;
+    const cfd::MesherOutcome volumeOut = cfd::generateMeshFromStl(volumeReq);
+    INFO("volume error: " << volumeOut.result.error);
+    REQUIRE(volumeOut.result.error.empty());
+    REQUIRE(volumeOut.result.mesh3 != nullptr);
+    const auto& groups = volumeOut.result.mesh3->boundaryGroups();
+    REQUIRE(groups.count("wall") == 1);
+    INFO("preview tris=" << previewOut.previewSurface.tris.size()
+                         << " wall patch=" << groups.at("wall").size());
+    CHECK(groups.at("wall").size() == previewOut.previewSurface.tris.size());
+}
+
+TEST_CASE("cfd.mesher_service.no_prism_fill_has_no_stray_faces") {
+    // Regression (user report: 36 stray faces on the basic cylinder
+    // case, prisms off): fill tets beside the lateral wall near the cap
+    // rims were dropped by the closest-front-triangle side test - their
+    // closest front triangle is a cap face, whose half-space excludes
+    // them - exposing stray boundary faces. The side test is now
+    // edge-aware (ambiguous at rim edges, where solid/prism containment
+    // decides). Measured pre-fix: patch stray=32 at this configuration.
+    test_support::requireSample("Cylinder.stl");
+    std::string err;
+    const auto surf =
+        cfd::surfaceFromStl(test_support::samplePath("Cylinder.stl").string(), err);
+    REQUIRE(surf.tris.size() > 0);
+    cfd::MesherRequest req;
+    req.volumeMesh = true;
+    req.hMin = 1.0;
+    req.remesh.maxSizePct = 200.0;
+    req.remesh.maxChordalErrorPct = 0.0;
+    req.remesh.prismLayers = false;
+    req.preloadedSurface = surf;
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    INFO("error: " << out.result.error);
+    REQUIRE(out.result.error.empty());
+    REQUIRE(out.result.mesh3 != nullptr);
+    const auto& groups = out.result.mesh3->boundaryGroups();
+    CHECK(groups.count("stray") == 0);
+    REQUIRE(groups.count("wall") == 1);
+    CHECK(groups.at("wall").size() == out.previewSurface.tris.size());
 }
 
 TEST_CASE("cfd.mesher_service.prisms_can_be_turned_off") {
@@ -74,6 +152,7 @@ TEST_CASE("cfd.mesher_service.prisms_can_be_turned_off") {
     req.volumeMesh = true;
     req.hMin = 0.25;
     req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+    req.remesh.maxSizePct = 1000.0; // coarse far field (see above)
     req.remesh.prismLayers = false;
     const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
     INFO("error: " << out.result.error);
@@ -85,6 +164,74 @@ TEST_CASE("cfd.mesher_service.prisms_can_be_turned_off") {
     CHECK(out.report.find("tets=") != std::string::npos);
 }
 
+TEST_CASE("cfd.mesher_service.octree_volume_mesher_reachable") {
+    // The Octree backend must be selectable through the service request the
+    // UI builds (VolumeMesher::Octree), producing a conforming volume mesh
+    // with the octree report detail instead of the prism-front detail.
+    cfd::MesherRequest req;
+    req.volumeMesh = true;
+    req.hMin = 0.25;
+    req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+    req.volumeMesher = cfd::VolumeMesher::Octree;
+
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    INFO("error: " << out.result.error);
+    INFO("report: " << out.report);
+    INFO("summary:\n" << out.summary);
+    REQUIRE(out.result.error.empty());
+    REQUIRE(out.result.mesh3 != nullptr);
+    CHECK(out.result.mesh3->nCells() > 0);
+    CHECK(out.report.find("cutCells=") != std::string::npos);
+    CHECK(out.report.find("prismCells=") == std::string::npos);
+    // Human-readable summary for the status line (token report stays intact).
+    CHECK(out.summary.find("Octree volume") != std::string::npos);
+    CHECK(out.summary.find("Cut cells") != std::string::npos);
+    CHECK(out.summary.find("Patches:") != std::string::npos);
+    const auto& groups = out.result.mesh3->boundaryGroups();
+    CHECK(groups.count("wall") == 1);
+    CHECK(groups.count("stray") == 0);
+}
+
+TEST_CASE("cfd.mesher_service.prism_first_layer_height_reaches_mesher") {
+    // First Height (% of Base Size) overrides the total-derived first
+    // layer thickness: base 0.25 x 10% = 0.025 first layer.
+    cfd::MesherRequest req;
+    req.volumeMesh = true;
+    req.hMin = 0.25;
+    req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+    req.remesh.maxSizePct = 1000.0; // coarse far field (see above)
+    req.remesh.prismFirstLayerPct = 10.0;
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    INFO("error: " << out.result.error);
+    INFO("report: " << out.report);
+    REQUIRE(out.result.error.empty());
+    const auto pos = out.report.find("firstLayer=");
+    REQUIRE(pos != std::string::npos);
+    CHECK(std::stod(out.report.substr(pos + 11)) == doctest::Approx(0.025).epsilon(0.02));
+}
+
+TEST_CASE("cfd.mesher_service.prism_front_polyhedra_fill") {
+    // Fill Mode = Polyhedra on the prism-front backend: core tets
+    // agglomerate, so the report/summary name polyhedra cells.
+    cfd::MesherRequest req;
+    req.volumeMesh = true;
+    req.hMin = 0.25;
+    req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+    req.remesh.maxSizePct = 1000.0; // coarse far field (see above)
+    req.volumeMesher = cfd::VolumeMesher::PrismFront;
+    req.coreFill = meshgen::CoreFillMode::Polyhedra;
+
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    INFO("error: " << out.result.error);
+    INFO("report: " << out.report);
+    INFO("summary:\n" << out.summary);
+    REQUIRE(out.result.error.empty());
+    REQUIRE(out.result.mesh3 != nullptr);
+    CHECK(out.report.find("polyhedra=") != std::string::npos);
+    CHECK(out.summary.find("polyhedra") != std::string::npos);
+    CHECK(out.result.mesh3->boundaryGroups().count("stray") == 0);
+}
+
 TEST_CASE("cfd.mesher_service.prism_settings_reach_the_mesher") {
     // Each prism control must reach the volume mesher, not just the on/off
     // switch. The thickness is also clamped by the wall's medial/shortest-edge
@@ -94,6 +241,7 @@ TEST_CASE("cfd.mesher_service.prism_settings_reach_the_mesher") {
         req.volumeMesh = true;
         req.hMin = 0.25;
         req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+        req.remesh.maxSizePct = 1000.0; // coarse far field (see above)
         req.remesh.prismLayers = true;
         req.remesh.prismLayerCount = layers;
         req.remesh.prismExpansion = expansion;
@@ -321,6 +469,84 @@ TEST_CASE("cfd.mesher_service.domain_custom_and_invalid") {
     CHECK(out.domain.valid == false);
     const bool hasDomainRecipe = out.report.find("[Domain]") != std::string::npos;
     CHECK(hasDomainRecipe);
+}
+
+TEST_CASE("cfd.mesher_service.chordal_default_scales_with_base_size") {
+    // MW-P1-1: the chordal default is a percentage of Base Size, resolved to
+    // an absolute sagitta at meshing time; 0 disables; an explicitly set
+    // absolute value is preserved verbatim (never silently reinterpreted).
+    cfd::RemeshSettings s;
+    CHECK(s.maxChordalErrorPct == doctest::Approx(1.0));
+    CHECK(s.maxChordalError == doctest::Approx(0.0)); // unset: pct path
+    CHECK(cfd::resolvedMaxChordalError(s, 1000.0) == doctest::Approx(10.0));
+    CHECK(cfd::resolvedMaxChordalError(s, 1.0) == doctest::Approx(0.01));
+    CHECK(cfd::resolvedMaxChordalError(s, 10.0) == doctest::Approx(0.1));
+
+    cfd::RemeshSettings legacy;
+    legacy.maxChordalErrorPct = 5.0;
+    legacy.maxChordalError = 0.01; // explicit absolute override wins as-is
+    CHECK(cfd::resolvedMaxChordalError(legacy, 1000.0) == doctest::Approx(0.01));
+
+    cfd::RemeshSettings off;
+    off.maxChordalErrorPct = 0.0;
+    CHECK(cfd::resolvedMaxChordalError(off, 1000.0) == doctest::Approx(0.0));
+
+    // Invalid pct is refused up front with a named error.
+    {
+        cfd::RemeshSettings bad;
+        bad.maxChordalErrorPct = -1.0;
+        cfd::MesherRequest req;
+        req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 1);
+        req.hMin = 0.5;
+        req.remesh = bad;
+        const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+        CHECK(out.result.error.find("maxChordalErrorPct") != std::string::npos);
+    }
+
+    // On a 1000-unit sphere the scaled default must not drive the surface
+    // target far below Base Size the way the old absolute 0.01 did.
+    const auto surf = meshgen::fixtures::icosphere(500.0, 2);
+    const auto [mn, mx] = cfd::surfaceBounds(surf);
+    const double diag = std::sqrt((mx[0] - mn[0]) * (mx[0] - mn[0]) +
+                                  (mx[1] - mn[1]) * (mx[1] - mn[1]) +
+                                  (mx[2] - mn[2]) * (mx[2] - mn[2]));
+    const double base = diag / 100.0; // auto Base Size
+    auto makeField = [&](const cfd::RemeshSettings& rs) {
+        meshgen::SizeFieldLimits slim{};
+        slim.hMin = base;
+        cfd::applyRemeshSizeField(rs, slim, 0.0, base);
+        return meshgen::SizeField(surf, mn, mx, slim);
+    };
+    meshgen::SizeFieldLimits slim{};
+    slim.hMin = base;
+    cfd::applyRemeshSizeField(s, slim, 0.0, base);
+    CHECK(slim.maxChordalError == doctest::Approx(base * 0.01));
+    const auto fNew = makeField(s);
+    const auto fOld = makeField(legacy);
+    const double hNew = fNew.sizeAt(surf.verts[0]);
+    const double hOld = fOld.sizeAt(surf.verts[0]);
+    CHECK(hNew == doctest::Approx(base).epsilon(1e-9));
+    CHECK(hOld < hNew * 0.5);
+}
+
+TEST_CASE("cfd.mesher_service.report_logs_resolved_chordal_and_expected") {
+    // MW-P1-1 observability: the remesh report carries the resolved chordal
+    // limit and the expected-vs-actual triangle diagnostic.
+    cfd::MesherRequest req;
+    req.preloadedSurface = meshgen::fixtures::icosphere(1.0, 2);
+    req.hMin = 0.25;
+    const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
+    INFO("error: " << out.result.error);
+    INFO("report: " << out.report);
+    REQUIRE(out.result.error.empty());
+    CHECK(out.report.find("chordalResolved=") != std::string::npos);
+    CHECK(out.report.find("chordalPctOfBase=") != std::string::npos);
+    CHECK(out.report.find("expected~") != std::string::npos);
+    CHECK(out.report.find("actualTris=") != std::string::npos);
+    CHECK(out.report.find("ratio=") != std::string::npos);
+    const auto pos = out.report.find("expected~");
+    REQUIRE(pos != std::string::npos);
+    CHECK(std::stod(out.report.substr(pos + 9)) > 0.0);
 }
 
 } // namespace cfd

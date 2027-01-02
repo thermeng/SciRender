@@ -59,6 +59,9 @@ struct VolumeMeshSettings {
     // Base Size, curvature, proximity, floor and growth exactly. hMin/hMax
     // are then only fallbacks for the bounds it cannot express.
     const SizeField* sizeField = nullptr;
+    // Optional names for the six domain-box faces (xmin, xmax, ymin, ymax,
+    // zmin, zmax). Empty entries fall back to surface_1..surface_6.
+    std::array<std::string, 6> boxPatchNames{};
     // Background fill strategy: true keeps the octree background mesh; false
     // uses the prism-first path (wall prisms + Delaunay core fill).
     bool useOctreeBackground = true;
@@ -80,6 +83,11 @@ struct VolumeMeshReport {
     double fluidVolume = 0.0;
     std::string error;
 };
+
+// Sanitize the six user-supplied box-face names: empty entries become
+// surface_1..surface_6, duplicates get a numeric suffix, and "wall" is avoided.
+std::array<std::string, 6> resolveBoxPatchNames(
+    const std::array<std::string, 6>& requested);
 
 // Meshes the fluid side of `surf` inside [boxMn, boxMx]. `surf` may be empty
 // (a plain box, useful for tests). Returns an empty mesh and fills

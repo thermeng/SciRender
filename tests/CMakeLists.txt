@@ -106,6 +106,7 @@ scirender_add_test_suite(scirender_fvm_tests
         fvm/energy_solve_test.cpp
         fvm/skewed_tet_solve_test.cpp
         fvm/mesh_cell_geometry_test.cpp
+        fvm/flat_cell_faces_test.cpp
         fvm/buoyancy_test.cpp
         fvm/thermal_cavity_test.cpp
     LIBRARIES

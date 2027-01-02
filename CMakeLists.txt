@@ -608,6 +608,7 @@ if(SCIRENDER_BUILD_APP)
         src/shaders/mesh.frag
         src/shaders/pbr_common.glsl
         src/shaders/mesh_clip.geo
+        src/shaders/clip_cull.comp
         src/shaders/wire.vert
         src/shaders/wire.geo
         src/shaders/wire.frag

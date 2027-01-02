@@ -6,13 +6,26 @@ void RenderSettings::applyLoadedMesh(const std::shared_ptr<const RenderMesh>& lo
     // emission (and any intermediate refreshFields() in the UI pages) sees the
     // correct loadedMesh instead of the previous/stale one.
     m_meshData.loadedMesh = loaded;
-    clearPostFields();
-    m_meshData.guiMeta = *loaded;
-    m_meshData.guiMeta.vertices.clear(); m_meshData.guiMeta.vertices.shrink_to_fit();
-    m_meshData.guiMeta.normals.clear(); m_meshData.guiMeta.normals.shrink_to_fit();
-    m_meshData.guiMeta.indices.clear(); m_meshData.guiMeta.indices.shrink_to_fit();
-    m_meshData.guiMeta.pointVectorsData.clear(); m_meshData.guiMeta.pointVectorsData.shrink_to_fit();
-    m_meshData.guiMeta.attributes.reset();
+    clearPostFields();    // Keep only the light metadata copy; geometry and all field payloads stay
+    // in m_meshData.loadedMesh (shared with the renderer).
+    m_meshData.guiMeta = RenderMesh{};
+    m_meshData.guiMeta.scalars = loaded->scalars;
+    m_meshData.guiMeta.scalarName = loaded->scalarName;
+    m_meshData.guiMeta.availableScalarNames = loaded->availableScalarNames;
+    m_meshData.guiMeta.availableVectorNames = loaded->availableVectorNames;
+    m_meshData.guiMeta.availableCellVectorNames = loaded->availableCellVectorNames;
+    m_meshData.guiMeta.vectorName = loaded->vectorName;
+    m_meshData.guiMeta.cellVectorName = loaded->cellVectorName;
+    m_meshData.guiMeta.patchNames = loaded->patchNames;
+    m_meshData.guiMeta.datasetType = loaded->datasetType;
+    m_meshData.guiMeta.fileFormat = loaded->fileFormat;
+    m_meshData.guiMeta.sourcePointCount = loaded->sourcePointCount;
+    m_meshData.guiMeta.bounds = loaded->bounds;
+    m_meshData.guiMeta.hasBounds = loaded->hasBounds;
+    m_meshData.guiMeta.gridDimX = loaded->gridDimX;
+    m_meshData.guiMeta.gridDimY = loaded->gridDimY;
+    m_meshData.guiMeta.gridDimZ = loaded->gridDimZ;
+    m_meshData.guiMeta.renderAsPoints = loaded->renderAsPoints;
 
     m_state.worldMinX = loaded->bounds.minX; m_state.worldMaxX = loaded->bounds.maxX;
     m_state.worldMinY = loaded->bounds.minY; m_state.worldMaxY = loaded->bounds.maxY;

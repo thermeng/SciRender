@@ -12,6 +12,41 @@
 #include <unordered_map>
 
 namespace meshgen {
+
+std::array<std::string, 6> resolveBoxPatchNames(
+    const std::array<std::string, 6>& requested) {
+    std::array<std::string, 6> out;
+    for (std::size_t i = 0; i < 6; ++i) {
+        std::string name = requested[i];
+        const auto b = name.find_first_not_of(" \t\r\n");
+        const auto e = name.find_last_not_of(" \t\r\n");
+        if (b == std::string::npos) name.clear();
+        else name = name.substr(b, e - b + 1);
+        if (name.empty()) name = "surface_" + std::to_string(i + 1);
+        out[i] = name;
+    }
+    for (std::size_t i = 0; i < 6; ++i) {
+        if (out[i] == "wall" || out[i] == "stray") out[i] += "_box";
+        for (std::size_t j = 0; j < i; ++j) {
+            if (out[j] != out[i]) continue;
+            const std::string base = out[i];
+            int suffix = 2;
+            std::string candidate;
+            do {
+                candidate = base + "_" + std::to_string(suffix++);
+            } while (candidate == "wall" || candidate == "stray" ||
+                     [&] {
+                         for (std::size_t k = 0; k < i; ++k)
+                             if (out[k] == candidate) return true;
+                         return false;
+                     }());
+            out[i] = candidate;
+            break;
+        }
+    }
+    return out;
+}
+
 namespace {
 
 using Pt = std::array<double, 3>;
@@ -710,6 +745,7 @@ fvm::Mesh<3> generateVolumeMesh(const SurfaceMesh& surf, const std::array<double
     // Boundary patches by geometry: a face on a box side is surface_N, every
     // other boundary face is the wall.
     std::map<std::string, std::vector<std::size_t>> groups;
+    const auto boxPatchNames = resolveBoxPatchNames(settings.boxPatchNames);
     const double tol = 1e-9 * maxExtent;
     for (std::size_t fidx = 0; fidx < mesh.nFaces(); ++fidx) {
         if (mesh.neighbor(fidx) != std::size_t(-1)) continue;
@@ -726,7 +762,7 @@ fvm::Mesh<3> generateVolumeMesh(const SurfaceMesh& surf, const std::array<double
                     best = d * 2 + sd;
                 }
             }
-        groups[best >= 0 ? "surface_" + std::to_string(best + 1) : "wall"].push_back(fidx);
+        groups[best >= 0 ? boxPatchNames[static_cast<std::size_t>(best)] : "wall"].push_back(fidx);
     }
     for (const auto& [name, fs] : groups) report.patches.emplace_back(name, fs.size());
     mesh.setBoundaryGroups(std::move(groups));

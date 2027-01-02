@@ -57,6 +57,13 @@ struct SizeFieldLimits {
     double proximitySearchFloor = 0.0;
     double proximitySearchCeiling = 0.0;
     int proximitySearchDirection = 2;
+    // Optional per-vertex base sizes (union surfaces: wall + farfield box
+    // in one field). Empty = off. When sized like the surface vertices,
+    // vertex i grows from this base instead of the global hMin: sizeAt
+    // uses the closest triangle's minimum base, graded by distance, and
+    // the per-vertex target caps at that base. Invalid entries fall back
+    // to hMin.
+    std::vector<double> vertexBaseSizes;
 };
 
 class SizeField {
@@ -75,6 +82,14 @@ class SizeField {
     double hMin() const { return hMin_; }
     double hFloor() const { return hFloor_; }
     double hMax() const { return hMax_; }
+    // Resolved absolute chordal-deviation cap (0 = off). The caller resolves
+    // any Base-Size-relative control into this absolute sagitta before
+    // building the field; the field itself only ever sees absolute units.
+    double maxChordalError() const { return maxChordal_; }
+    double volumeGrowthRate() const { return volumeGrowthRate_; }
+    // Effective geometric growth ratio for distance-graded sizing: the
+    // exponential Volume Growth Rate when set, else 1 + legacy linear growth.
+    double growthRate() const { return volumeGrowthRate_ >= 1.0 ? volumeGrowthRate_ : 1.0 + growth_; }
 
   private:
     // Deterministic neighbor-gradation: limit adjacent size ratio to g in both
@@ -105,9 +120,17 @@ class SizeField {
     int proxDir_ = 2;               // 0 inside, 1 outside, 2 both
     double maxChordal_ = 0.0;       // delta_max
     double gradationRate_ = 0.0;    // g, 0 = disabled
+    std::vector<double> vbase_;     // per-vertex base sizes (empty = global hMin)
     std::vector<double> kappa_;     // per-vertex curvature (1/length), 0 = flat
     std::vector<double> curvLimit_; // per-vertex min(h_angle,h_chord), inf = flat
     std::vector<double> vsize_;     // per-vertex floored size + gradation
 };
+
+// Diagnostic estimate of the triangle count this size field wants on `s`:
+// E = sum(area(tri) / A(h)) with A(h) = sqrt(3)/4 * h^2 (equilateral area)
+// and h sampled at each triangle centroid. Feature locks, the size floor,
+// guards and grading can legitimately move the actual count away from this
+// estimate; it exists to explain "why so many triangles?", not as a contract.
+double expectedTriangleCount(const SurfaceMesh& s, const SizeField& sizes);
 
 } // namespace meshgen

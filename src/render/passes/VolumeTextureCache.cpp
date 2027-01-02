@@ -109,7 +109,7 @@ VolumeTexture VolumeTextureCache::textureFor(const std::string& name,
     // array cannot be freed and its address reused while the entry exists —
     // (mesh identity, data pointer, size) is a sound content token even if a
     // caller forgets to invalidate.
-    const std::size_t nCells = mesh->cellOffsets.size();
+    const std::size_t nCells = mesh->topology ? mesh->topology->cellCount() : 0;
     const std::vector<float>* values = nullptr;
     bool cellPlacement = false;
     if (placement == 1 && nCells > 0) {

@@ -357,7 +357,9 @@ RenderMesh extractUnstructured(const RenderMesh& volumeMesh,
     RenderMesh result;
     if (isovalues.empty()) return result;
 
-    const std::size_t nCells = volumeMesh.cellOffsets.size();
+    if (!volumeMesh.topology || !volumeMesh.topology->hasCells()) return result;
+    const UnstructuredTopology& topo = *volumeMesh.topology;
+    const std::size_t nCells = topo.cellCount();
     const std::size_t nVerts = volumeMesh.vertices.size() / 3;
     if (nCells == 0 || nVerts == 0) return result;
     const std::size_t virtualBase = volumeMesh.sourcePointCount > 0
@@ -426,12 +428,12 @@ RenderMesh extractUnstructured(const RenderMesh& volumeMesh,
         vertexCache.clear();
 
         for (std::size_t c = 0; c < nCells; ++c) {
-            const std::uint8_t type = volumeMesh.cellTypes[c];
+            const std::uint8_t type = topo.cellTypes[c];
             const bool isPoly = (type == cell_topology::kPolyhedron);
             if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
 
-            const std::uint32_t begin = (c == 0) ? 0u : volumeMesh.cellOffsets[c - 1];
-            const std::uint32_t end = volumeMesh.cellOffsets[c];
+            const std::uint32_t begin = topo.cellOffsets[c];
+            const std::uint32_t end = topo.cellOffsets[c + 1];
             std::vector<std::vector<std::uint32_t>> localLoops;
             int corners;
             if (isPoly) {
@@ -451,7 +453,7 @@ RenderMesh extractUnstructured(const RenderMesh& volumeMesh,
             bool ok = true;
             for (int k = 0; k < corners; ++k) {
                 const std::uint32_t id =
-                    volumeMesh.cellConnectivity[begin + static_cast<std::size_t>(k)];
+                    topo.cellConnectivity[begin + static_cast<std::size_t>(k)];
                 if (id >= virtualBase || id >= nVerts) { ok = false; break; }
                 gid[static_cast<std::size_t>(k)] = id;
                 cval[static_cast<std::size_t>(k)] = (*values)[id];
@@ -469,13 +471,13 @@ RenderMesh extractUnstructured(const RenderMesh& volumeMesh,
             if (isPoly) {
                 cell_topology::tetrahedralizePolyhedron(
                     std::span<const std::uint32_t>(
-                        volumeMesh.cellConnectivity.data() + begin,
+                        topo.cellConnectivity.data() + begin,
                         static_cast<std::size_t>(corners)),
                     localLoops, static_cast<std::uint32_t>(corners), tets);
             } else {
                 cell_topology::tets(type,
                     std::span<const std::uint32_t>(
-                        volumeMesh.cellConnectivity.data() + begin,
+                        topo.cellConnectivity.data() + begin,
                         static_cast<std::size_t>(corners)),
                     tets);
             }

@@ -59,7 +59,7 @@ void readAmgRow(const cfd::AmgSettings& s, QTableWidget* table, int row) {
     // Only V-Cycle and Flexible exist in the cached backend; a case saved with
     // the old W/F options runs as a V-Cycle.
     cycle->setCurrentIndex(s.cycleType == cfd::AmgSettings::CycleType::Flexible ? 1 : 0);
-    // Fluent's Termination is shared: fixed cycles use it as the linear-solve
+    // Termination is shared: fixed cycles use it as the linear-solve
     // tolerance; flexible cycles use it as alpha. Both fields are 0.1 by default.
     term->setText(QString::number(s.tolerance, 'g', 6));
     restriction->setText(QString::number(s.flexResidualReduction, 'g', 6));

@@ -429,6 +429,31 @@ SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& re
 SurfaceMesh smoothPhase(SurfaceMesh cur, const TriIndex& origIndex,
                                const RemeshLimits& lim);
 
+// Bounded smooth loop for the staged quality stage: repeats the single
+// tangential-Laplacian smoothPhase pass until the quality metrics plateau
+// (worst 2r/R and min-angle deltas below eps for two consecutive iterations),
+// motion stops entirely, or lim.smoothMaxIterations is reached. All
+// smoothPhase guards apply on every iteration.
+struct SmoothConvergence {
+    SurfaceMesh mesh;
+    int iterations = 0;
+    std::string stopReason; // plateau / zero-motion / cap / no-change
+    double deltaWorstQ = 0.0;       // final-iteration worstQ change
+    double deltaMinAngleDeg = 0.0;  // final-iteration min-angle change
+    double maxDisplacement = 0.0;   // largest vertex move in the final iteration
+};
+
+SmoothConvergence smoothPhaseConverged(SurfaceMesh cur, const TriIndex& origIndex,
+                                       const RemeshLimits& lim);
+
+// Targeted surface quality improvement:
+// sweeps moving each non-feature vertex toward its neighbor centroid
+// (tangential, projected to the original surface), accepting a move only
+// when the worst incident-triangle quality (2r/R) strictly improves and
+// normal/angle guards pass. Stops at targetWorstQ, on no moves, or cap.
+void surfaceSmoothImprove(SurfaceMesh& cur, const TriIndex& origIndex,
+                          const RemeshLimits& lim, double targetWorstQ, int maxSweeps);
+
 // Apply a subset of the regularization phases in canonical order
 // (split -> collapse -> flip -> smooth). `mask` is a combination of
 // meshgen::Phase values. Counts accumulate in `rep`; the caller owns

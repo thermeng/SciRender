@@ -116,66 +116,68 @@ struct Section {
     ElementType_t type = CGNS_ENUMV(ElementTypeNull);
     cgsize_t start = 0, end = 0;
     std::vector<cgsize_t> conn;   // flat, 1-based, npe per element (fixed types)
-    // Polyhedral sections: one entry per element (NGON: 1-based node ids,
-    // NFACE: signed NGON face ids).
-    std::vector<std::vector<cgsize_t>> polyElems;
+    // Polyhedral sections, flat CSR: polyConn holds every element's ids
+    // concatenated (NGON: 1-based node ids, NFACE: signed NGON face ids),
+    // polyOff[i] starts element i in polyConn (polyOff has count+1 entries).
+    // Flat storage matters at scale: a per-element vector-of-vectors for a
+    // 358k-face NGON section costs ~5x the flat data in allocation overhead.
+    std::vector<cgsize_t> polyConn;
+    std::vector<cgsize_t> polyOff;
 };
 
-// Read one NGON/NFACE section into per-element id lists. Standard files
-// carry ElementStartOffset, which cg_poly_elements_read returns; some
-// some producers omit it and prefix each element's list with
-// its length instead — detected via untouched sentinel offsets.
-std::vector<std::vector<cgsize_t>> readPolyElements(int fn, int B, int Z, int S,
-                                                    cgsize_t start, cgsize_t end) {
+// Read one NGON/NFACE section into flat CSR (conn + offsets, 0-based
+// offsets normalized). Standard files carry ElementStartOffset, which
+// cg_poly_elements_read returns; some producers omit it and prefix each
+// element's list with its length instead - detected via untouched
+// sentinel offsets and compacted in place into CSR form.
+void readPolySection(int fn, int B, int Z, int S, cgsize_t start, cgsize_t end,
+                     std::vector<cgsize_t>& conn, std::vector<cgsize_t>& off) {
     const cgsize_t count = end - start + 1;
     if (count <= 0) throw std::runtime_error("CGNSReader: empty polyhedral section");
     cgsize_t dsz = 0;
     check(cg_ElementDataSize(fn, B, Z, S, &dsz), "cg_ElementDataSize (poly)");
     if (dsz <= 0) throw std::runtime_error("CGNSReader: empty polyhedral connectivity");
-    std::vector<cgsize_t> conn(static_cast<std::size_t>(dsz));
-    std::vector<cgsize_t> offsets(static_cast<std::size_t>(count) + 2, -1);
-    check(cg_poly_elements_read(fn, B, Z, S, conn.data(), offsets.data(), nullptr),
+    conn.assign(static_cast<std::size_t>(dsz), 0);
+    std::vector<cgsize_t> rawOff(static_cast<std::size_t>(count) + 2, -1);
+    check(cg_poly_elements_read(fn, B, Z, S, conn.data(), rawOff.data(), nullptr),
           "cg_poly_elements_read");
     bool hasOffsets = false;
     for (cgsize_t i = 0; i <= count; ++i)
-        if (offsets[static_cast<std::size_t>(i)] != -1) hasOffsets = true;
+        if (rawOff[static_cast<std::size_t>(i)] != -1) hasOffsets = true;
 
-    std::vector<std::vector<cgsize_t>> elems;
-    elems.reserve(static_cast<std::size_t>(count));
+    off.clear();
+    off.reserve(static_cast<std::size_t>(count) + 1);
     if (hasOffsets) {
-        // Normalize possible 1-based offsets, then validate coverage.
-        const cgsize_t base = offsets[0] == 1 ? 1 : 0;
+        const cgsize_t base = rawOff[0] == 1 ? 1 : 0;
         if (base != 0 && base != 1)
             throw std::runtime_error("CGNSReader: corrupt polyhedral ElementStartOffset");
         cgsize_t prev = -1;
         for (cgsize_t i = 0; i <= count; ++i) {
-            const cgsize_t off = offsets[static_cast<std::size_t>(i)] - base;
-            if (off < prev || off > dsz)
+            const cgsize_t o = rawOff[static_cast<std::size_t>(i)] - base;
+            if (o < prev || o > dsz)
                 throw std::runtime_error("CGNSReader: corrupt polyhedral ElementStartOffset");
-            prev = off;
+            prev = o;
+            off.push_back(o);
         }
-        if (offsets[static_cast<std::size_t>(count)] - base != dsz)
+        if (rawOff[static_cast<std::size_t>(count)] - base != dsz)
             throw std::runtime_error("CGNSReader: polyhedral offsets do not cover connectivity");
-        for (cgsize_t i = 0; i < count; ++i) {
-            const cgsize_t b = offsets[static_cast<std::size_t>(i)] - base;
-            const cgsize_t e = offsets[static_cast<std::size_t>(i) + 1] - base;
-            elems.emplace_back(conn.begin() + b, conn.begin() + e);
-        }
     } else {
-        // Count-prefixed fallback: [n, ids...] per element.
-        std::size_t pos = 0;
+        // Count-prefixed: compact prefixes out in place (write cursor
+        // never passes read cursor) and record element starts.
+        off.push_back(0);
+        std::size_t readPos = 0, writePos = 0;
         for (cgsize_t i = 0; i < count; ++i) {
-            const cgsize_t n = conn[pos++];
-            if (n <= 0 || pos + static_cast<std::size_t>(n) > conn.size())
+            const cgsize_t n = conn[readPos++];
+            if (n <= 0 || readPos + static_cast<std::size_t>(n) > conn.size())
                 throw std::runtime_error("CGNSReader: polyhedral connectivity is not "
                                          "count-prefixed and has no ElementStartOffset");
-            elems.emplace_back(conn.begin() + pos, conn.begin() + pos + n);
-            pos += static_cast<std::size_t>(n);
+            for (cgsize_t k = 0; k < n; ++k) conn[writePos++] = conn[readPos++];
+            off.push_back(static_cast<cgsize_t>(writePos));
         }
-        if (pos != conn.size())
+        if (readPos != conn.size())
             throw std::runtime_error("CGNSReader: polyhedral connectivity size mismatch");
+        conn.resize(writePos);
     }
-    return elems;
 }
 
 std::vector<Section> readSections(int fn, int B, int Z, bool connectivity) {
@@ -191,7 +193,7 @@ std::vector<Section> readSections(int fn, int B, int Z, bool connectivity) {
                               &nbndry, &pflag), "cg_section_read");
         if (connectivity && (sec.type == CGNS_ENUMV(NGON_n) ||
                              sec.type == CGNS_ENUMV(NFACE_n))) {
-            sec.polyElems = readPolyElements(fn, B, Z, s, sec.start, sec.end);
+            readPolySection(fn, B, Z, s, sec.start, sec.end, sec.polyConn, sec.polyOff);
         } else if (connectivity) {
             // Polyhedral sections cannot be read with cg_elements_read;
             // classify() rejects them below, so leave the connectivity empty
@@ -336,9 +338,18 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
     }
 
     // --- elements ---
-    const auto sections = readSections(f.fn, B, Z, /*connectivity=*/true);
-    std::vector<std::vector<std::size_t>> cells;
-    std::vector<std::vector<std::vector<std::size_t>>> cellFaces;
+    auto sections = readSections(f.fn, B, Z, /*connectivity=*/true);
+    // Flat cell-node CSR (cellNodeOff[c]..cellNodeOff[c+1]) and the oriented
+    // face-occurrence CSR the Mesh consumes directly via Mesh::fromFlat. The
+    // old nested cells/cellFaces vectors made hundreds of thousands of small
+    // heap allocations on polyhedral NFACE/NGON files.
+    std::vector<std::uint32_t> cellNodeOff{0};
+    std::vector<std::uint32_t> cellNodeVerts;
+    FlatCellFaces cellFacesFlat;
+    // Reused scratch for the fixed-element face loops (slot-mapped into the
+    // cell node list); one buffer for the whole read instead of per-face
+    // temporaries.
+    std::vector<std::size_t> scratchLoop;
     // Boundary elements by global (1-based) element number, for ElementList BCs.
     std::unordered_map<cgsize_t, std::vector<std::size_t>> boundaryElems;
     // Boundary sections by their full vertex set, for Vertex PointList BCs.
@@ -355,63 +366,101 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
     const bool hasPoly = std::any_of(sections.begin(), sections.end(), [](const Section& sec) {
         return sec.type == CGNS_ENUMV(NGON_n) || sec.type == CGNS_ENUMV(NFACE_n);
     });
+    // The old nested cellFaces vector was populated for every 3D volume cell
+    // and for 2D cells only inside a polyhedral file; plain 2D tri/quad meshes
+    // let the Mesh infer cyclic edge loops. Mirror that: a default (un-started)
+    // FlatCellFaces means "infer topology".
+    const bool emitFaceLoops = (Dim == 3) || hasPoly;
+    if (emitFaceLoops) cellFacesFlat.start();
     auto addCell = [&](const cgsize_t* p, const ElemInfo& info) {
-        std::vector<std::size_t> corners(static_cast<std::size_t>(info.npe));
+        // Append this cell's nodes straight to the cell CSR; nodeBase maps the
+        // cell-local topology slots to global vertex ids below.
+        const auto nodeBase = cellNodeVerts.size();
         for (int k = 0; k < info.npe; ++k) {
             const cgsize_t v = p[k];
             if (v < 1 || v > nvert) {
                 throw std::runtime_error("CGNSReader: element vertex out of range");
             }
-            corners[static_cast<std::size_t>(k)] = static_cast<std::size_t>(v - 1);
+            cellNodeVerts.push_back(static_cast<std::uint32_t>(v - 1));
         }
-        cells.push_back(corners);
+        cellNodeOff.push_back(static_cast<std::uint32_t>(cellNodeVerts.size()));
         if constexpr (Dim == 3) {
             // Explicit canonical face loops: Mesh infers only tet/hex, and
-            // wedge/pyramid need their topology spelled out.
+            // wedge/pyramid need their topology spelled out. Topology slots
+            // index this cell's just-appended node range.
             const auto& localFaces = cell_topology::faces(info.vtkType);
-            std::vector<std::vector<std::size_t>> loops;
-            loops.reserve(localFaces.size());
             for (const auto& lf : localFaces) {
-                std::vector<std::size_t> loop;
-                loop.reserve(lf.size());
-                for (int slot : lf) loop.push_back(corners[static_cast<std::size_t>(slot)]);
-                loops.push_back(std::move(loop));
+                scratchLoop.clear();
+                for (int slot : lf)
+                    scratchLoop.push_back(static_cast<std::size_t>(
+                        cellNodeVerts[nodeBase + static_cast<std::size_t>(slot)]));
+                cellFacesFlat.appendLoop(scratchLoop);
             }
-            cellFaces.push_back(std::move(loops));
+            cellFacesFlat.finishCell();
         } else if (hasPoly) {
-            // 2D mixed fixed+polyhedral: explicit cyclic edge loops.
-            std::vector<std::vector<std::size_t>> loops;
-            loops.reserve(corners.size());
-            for (std::size_t i = 0; i < corners.size(); ++i)
-                loops.push_back({corners[i], corners[(i + 1) % corners.size()]});
-            cellFaces.push_back(std::move(loops));
+            // 2D mixed fixed+polyhedral: explicit cyclic edge loops over the
+            // cell's just-appended node range.
+            const auto npe = static_cast<std::size_t>(info.npe);
+            for (std::size_t i = 0; i < npe; ++i) {
+                scratchLoop.clear();
+                scratchLoop.push_back(static_cast<std::size_t>(
+                    cellNodeVerts[nodeBase + i]));
+                scratchLoop.push_back(static_cast<std::size_t>(
+                    cellNodeVerts[nodeBase + (i + 1) % npe]));
+                cellFacesFlat.appendLoop(scratchLoop);
+            }
+            cellFacesFlat.finishCell();
         }
     };
-    // Polyhedral pre-pass: collect NGON faces by global element id (NFACE
-    // cells reference them); register for element-based BC lookup.
-    std::vector<std::vector<std::size_t>> ngonFaces;
-    std::unordered_map<cgsize_t, std::size_t> ngonIdToIdx;
+    // Polyhedral pre-pass: concatenate all NGON sections into one flat
+    // CSR (ngonConn/ngonOff, 0-based vertex ids) indexed by global
+    // element id via ngonIdToIdx. Element-based BCs resolve through
+    // this CSR at BC time; no per-face sorted-key map is kept (that
+    // alone cost ~60 MB on a 358k-face export).
+    std::vector<cgsize_t> ngonConn;
+    std::vector<cgsize_t> ngonOff{0};
+    // Global element ids are contiguous in CGNS sections; use a direct lookup
+    // array when the id span is reasonable, else fall back to a hash.
+    std::vector<std::size_t> ngonIdDirect;
+    std::unordered_map<cgsize_t, std::size_t> ngonIdHash;
+    bool ngonDirect = false;
     if (hasPoly) {
+        cgsize_t maxGid = 0;
+        for (const auto& sec : sections)
+            if (sec.type == CGNS_ENUMV(NGON_n) && sec.end > maxGid) maxGid = sec.end;
+        ngonDirect = maxGid > 0 && maxGid < 20000000;
+        if (ngonDirect) ngonIdDirect.assign(static_cast<std::size_t>(maxGid) + 1, std::size_t(-1));
         for (const auto& sec : sections) {
             if (sec.type != CGNS_ENUMV(NGON_n)) continue;
-            for (std::size_t ei = 0; ei < sec.polyElems.size(); ++ei) {
-                std::vector<std::size_t> face;
-                face.reserve(sec.polyElems[ei].size());
-                for (cgsize_t v : sec.polyElems[ei]) {
+            const std::size_t count = sec.polyOff.size() - 1;
+            for (std::size_t ei = 0; ei < count; ++ei) {
+                const cgsize_t b0 = sec.polyOff[ei], e0 = sec.polyOff[ei + 1];
+                if (e0 - b0 < (Dim == 3 ? 3 : 2))
+                    throw std::runtime_error("CGNSReader: degenerate polyhedral face");
+                for (cgsize_t k = b0; k < e0; ++k) {
+                    const cgsize_t v = sec.polyConn[static_cast<std::size_t>(k)];
                     if (v < 1 || v > nvert)
                         throw std::runtime_error("CGNSReader: polyhedral face vertex out of range");
-                    face.push_back(static_cast<std::size_t>(v - 1));
+                    ngonConn.push_back(v - 1);
                 }
-                if (face.size() < (Dim == 3 ? 3u : 2u))
-                    throw std::runtime_error("CGNSReader: degenerate polyhedral face");
                 const cgsize_t gid = sec.start + static_cast<cgsize_t>(ei);
-                std::vector<std::size_t> key = face;
-                std::sort(key.begin(), key.end());
-                key.erase(std::unique(key.begin(), key.end()), key.end());
-                boundaryElems.emplace(gid, std::move(key));
-                ngonIdToIdx.emplace(gid, ngonFaces.size());
-                ngonFaces.push_back(std::move(face));
+                const std::size_t idx = ngonOff.size() - 1;
+                if (ngonDirect && gid >= 0 && static_cast<std::size_t>(gid) < ngonIdDirect.size())
+                    ngonIdDirect[static_cast<std::size_t>(gid)] = idx;
+                else
+                    ngonIdHash.emplace(gid, idx);
+                ngonOff.push_back(static_cast<cgsize_t>(ngonConn.size()));
             }
+        }
+    }
+
+    // NGON connectivity is now owned by ngonConn/ngonOff; the raw NGON
+    // sections are no longer needed (2D NGON cells are the exception).
+    if constexpr (Dim == 3) {
+        for (auto& sec : sections) {
+            if (sec.type != CGNS_ENUMV(NGON_n)) continue;
+            std::vector<cgsize_t>().swap(sec.polyConn);
+            std::vector<cgsize_t>().swap(sec.polyOff);
         }
     }
 
@@ -420,22 +469,30 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
             if constexpr (Dim == 2) {
                 // Each NGON element is a polygonal cell; faces are its
                 // cyclic consecutive node pairs.
-                for (const auto& elem : sec.polyElems) {
-                    if (elem.size() < 3)
+                const std::size_t elemCount = sec.polyOff.size() - 1;
+                for (std::size_t ei = 0; ei < elemCount; ++ei) {
+                    const cgsize_t eb = sec.polyOff[ei], ee = sec.polyOff[ei + 1];
+                    if (ee - eb < 3)
                         throw std::runtime_error("CGNSReader: degenerate 2D polyhedral cell");
-                    std::vector<std::size_t> corners;
-                    corners.reserve(elem.size());
-                    for (cgsize_t v : elem) {
+                    const auto nodeBase = cellNodeVerts.size();
+                    const auto ncorn = static_cast<std::size_t>(ee - eb);
+                    for (cgsize_t k = eb; k < ee; ++k) {
+                        const cgsize_t v = sec.polyConn[static_cast<std::size_t>(k)];
                         if (v < 1 || v > nvert)
                             throw std::runtime_error("CGNSReader: polyhedral vertex out of range");
-                        corners.push_back(static_cast<std::size_t>(v - 1));
+                        cellNodeVerts.push_back(static_cast<std::uint32_t>(v - 1));
                     }
-                    std::vector<std::vector<std::size_t>> loops;
-                    loops.reserve(corners.size());
-                    for (std::size_t i = 0; i < corners.size(); ++i)
-                        loops.push_back({corners[i], corners[(i + 1) % corners.size()]});
-                    cells.push_back(std::move(corners));
-                    cellFaces.push_back(std::move(loops));
+                    cellNodeOff.push_back(static_cast<std::uint32_t>(cellNodeVerts.size()));
+                    // Faces are the cyclic consecutive node pairs of the polygon.
+                    for (std::size_t i = 0; i < ncorn; ++i) {
+                        scratchLoop.clear();
+                        scratchLoop.push_back(static_cast<std::size_t>(
+                            cellNodeVerts[nodeBase + i]));
+                        scratchLoop.push_back(static_cast<std::size_t>(
+                            cellNodeVerts[nodeBase + (i + 1) % ncorn]));
+                        cellFacesFlat.appendLoop(scratchLoop);
+                    }
+                    cellFacesFlat.finishCell();
                 }
             }
             // Dim==3: NGON sections define faces only (pre-pass above).
@@ -446,28 +503,71 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
                 throw std::runtime_error("CGNSReader: NFACE_n polyhedral cells "
                                          "require a 3D zone");
             } else {
-                for (const auto& elem : sec.polyElems) {
-                    if (elem.size() < 4)
+                const std::size_t cellCount = sec.polyOff.size() - 1;
+                // Stamped membership set so per-cell vertex union is O(V)
+                // rather than an O(k^2) std::find over the growing list.
+                std::vector<std::uint32_t> vertSeen(
+                    static_cast<std::size_t>(nvert), 0);
+                std::uint32_t vertStamp = 0;
+                for (std::size_t ci = 0; ci < cellCount; ++ci) {
+                    const cgsize_t cb = sec.polyOff[ci], ce = sec.polyOff[ci + 1];
+                    if (ce - cb < 4)
                         throw std::runtime_error("CGNSReader: degenerate polyhedral cell (<4 faces)");
-                    std::vector<std::vector<std::size_t>> loops;
-                    std::vector<std::size_t> verts;
-                    for (cgsize_t ref : elem) {
+                    ++vertStamp;
+                    for (cgsize_t k = cb; k < ce; ++k) {
+                        const cgsize_t ref = sec.polyConn[static_cast<std::size_t>(k)];
                         if (ref == 0)
                             throw std::runtime_error("CGNSReader: zero face reference in NFACE_n");
                         const cgsize_t gid = ref < 0 ? -ref : ref;
-                        const auto it = ngonIdToIdx.find(gid);
-                        if (it == ngonIdToIdx.end())
-                            throw std::runtime_error("CGNSReader: NFACE_n references unknown NGON face");
-                        std::vector<std::size_t> loop = ngonFaces[it->second];
-                        if (ref < 0) std::reverse(loop.begin(), loop.end());
-                        for (std::size_t v : loop) {
-                            if (std::find(verts.begin(), verts.end(), v) == verts.end())
-                                verts.push_back(v);
+                        std::size_t fi2 = std::size_t(-1);
+                        if (ngonDirect && gid >= 0
+                            && static_cast<std::size_t>(gid) < ngonIdDirect.size())
+                            fi2 = ngonIdDirect[static_cast<std::size_t>(gid)];
+                        else {
+                            const auto it = ngonIdHash.find(gid);
+                            if (it != ngonIdHash.end()) fi2 = it->second;
                         }
-                        loops.push_back(std::move(loop));
+                        if (fi2 == std::size_t(-1))
+                            throw std::runtime_error("CGNSReader: NFACE_n references unknown NGON face");
+                        const auto lb = ngonConn.begin()
+                            + static_cast<std::ptrdiff_t>(ngonOff[fi2]);
+                        const auto le = ngonConn.begin()
+                            + static_cast<std::ptrdiff_t>(ngonOff[fi2 + 1]);
+                        // Walk the NGON face in the orientation the cell
+                        // reference implies (a negative ref reverses it) and
+                        // append straight to the occurrence CSR. The same
+                        // oriented walk feeds the stamped cell-node union,
+                        // preserving the old reversed-loop encounter order.
+                        if (ref < 0) {
+                            for (auto it = le; it != lb;) {
+                                --it;
+                                const std::size_t v = static_cast<std::size_t>(*it);
+                                cellFacesFlat.verts.push_back(
+                                    static_cast<std::uint32_t>(v));
+                                if (v < vertSeen.size() && vertSeen[v] != vertStamp) {
+                                    vertSeen[v] = vertStamp;
+                                    cellNodeVerts.push_back(
+                                        static_cast<std::uint32_t>(v));
+                                }
+                            }
+                        } else {
+                            for (auto it = lb; it != le; ++it) {
+                                const std::size_t v = static_cast<std::size_t>(*it);
+                                cellFacesFlat.verts.push_back(
+                                    static_cast<std::uint32_t>(v));
+                                if (v < vertSeen.size() && vertSeen[v] != vertStamp) {
+                                    vertSeen[v] = vertStamp;
+                                    cellNodeVerts.push_back(
+                                        static_cast<std::uint32_t>(v));
+                                }
+                            }
+                        }
+                        cellFacesFlat.loopOff.push_back(
+                            static_cast<std::uint32_t>(cellFacesFlat.verts.size()));
                     }
-                    cells.push_back(std::move(verts));
-                    cellFaces.push_back(std::move(loops));
+                    cellNodeOff.push_back(
+                        static_cast<std::uint32_t>(cellNodeVerts.size()));
+                    cellFacesFlat.finishCell();
                 }
             }
             continue;
@@ -524,11 +624,21 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
         }
         recordBoundarySection(sectionElems, sectionVerts);
     }
-    if (cells.empty()) {
+    // Section connectivity is dead weight from here on (the flat cell/face
+    // CSRs own the topology; BC resolution uses the NGON CSR + boundaryElems):
+    // release it before Mesh construction peaks.
+    sections.clear();
+    sections.shrink_to_fit();
+    if (cellNodeOff.size() <= 1) {
         throw std::runtime_error("CGNSReader: no volume elements found in '" + filename + "'");
     }
 
-    Mesh<Dim> mesh(std::move(vertices), std::move(cells), std::move(cellFaces));
+    Mesh<Dim> mesh = Mesh<Dim>::fromFlat(
+        std::move(vertices), std::move(cellNodeOff),
+        std::move(cellNodeVerts), std::move(cellFacesFlat));
+    // Imported meshes use the canonical face table; the per-cell loop copy
+    // would double the face connectivity for the lifetime of the mesh.
+    mesh.releaseFaceLoopStorage();
 
     // --- boundary conditions: match BC point sets to boundary faces ---
     std::unordered_map<std::vector<std::size_t>, std::size_t, VecHash> faceByKey;
@@ -559,6 +669,30 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
                                            : "BC_" + std::to_string(bc);
         auto& faces = groups[group];
 
+        // Resolve an element id to its sorted vertex key: NGON elements
+        // via the flat CSR (no per-face map kept), fixed/MIXED boundary
+        // sections via boundaryElems.
+        auto elemKey = [&](cgsize_t idx, std::vector<std::size_t>& key) -> bool {
+            std::size_t fi2 = std::size_t(-1);
+            if (ngonDirect && idx >= 0
+                && static_cast<std::size_t>(idx) < ngonIdDirect.size())
+                fi2 = ngonIdDirect[static_cast<std::size_t>(idx)];
+            else {
+                const auto git = ngonIdHash.find(idx);
+                if (git != ngonIdHash.end()) fi2 = git->second;
+            }
+            if (fi2 != std::size_t(-1)) {
+                key.assign(ngonConn.begin() + static_cast<std::ptrdiff_t>(ngonOff[fi2]),
+                           ngonConn.begin() + static_cast<std::ptrdiff_t>(ngonOff[fi2 + 1]));
+                std::sort(key.begin(), key.end());
+                key.erase(std::unique(key.begin(), key.end()), key.end());
+                return true;
+            }
+            const auto it = boundaryElems.find(idx);
+            if (it == boundaryElems.end()) return false;
+            key = it->second;
+            return true;
+        };
         auto matchKey = [&](const std::vector<std::size_t>& key) {
             auto it = faceByKey.find(key);
             if (it == faceByKey.end()) {
@@ -591,13 +725,13 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
             const cgsize_t rstart = pnts[0], rend = pnts[1];
             if (elementBased) {
                 for (cgsize_t idx = rstart; idx <= rend; ++idx) {
-                    auto it = boundaryElems.find(idx);
-                    if (it == boundaryElems.end()) {
+                    std::vector<std::size_t> ekey;
+                    if (!elemKey(idx, ekey)) {
                         throw std::runtime_error("CGNSReader: BC '" + group +
                                                  "' references unknown boundary element " +
                                                  std::to_string(idx));
                     }
-                    matchKey(it->second);
+                    matchKey(ekey);
                 }
             } else {
                 // Vertex range: every boundary face whose vertices all lie
@@ -610,13 +744,13 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
             }
         } else if (elementBased) {
             for (cgsize_t idx : pnts) {
-                auto it = boundaryElems.find(idx);
-                if (it == boundaryElems.end()) {
+                std::vector<std::size_t> ekey;
+                if (!elemKey(idx, ekey)) {
                     throw std::runtime_error("CGNSReader: BC '" + group +
                                              "' references unknown boundary element " +
                                              std::to_string(idx));
                 }
-                matchKey(it->second);
+                matchKey(ekey);
             }
         } else if (pst == CGNS_ENUMV(PointList)) {
             bool handled = false;
@@ -637,13 +771,13 @@ typename CGNSReader<Dim>::Result CGNSReader<Dim>::read(const std::string& filena
                     // shortcut: a vertex list matching a whole boundary section selects
                     // that section; partial sections need element-based BCs.
                     for (cgsize_t idx : sit->second) {
-                        auto it = boundaryElems.find(idx);
-                        if (it == boundaryElems.end()) {
+                        std::vector<std::size_t> ekey;
+                        if (!elemKey(idx, ekey)) {
                             throw std::runtime_error("CGNSReader: BC '" + group +
                                                      "' references unknown boundary element " +
                                                      std::to_string(idx));
                         }
-                        matchKey(it->second);
+                        matchKey(ekey);
                     }
                     handled = true;
                 }

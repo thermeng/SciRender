@@ -983,21 +983,22 @@ private:
             // Retain the raw cell topology (VTK canonical order) so the derived
             // volume / slice / isosurface paths can voxelize unstructured grids
             // loaded from VTU (not just CFD .msh meshes).
-            mesh.cellConnectivity.clear();
-            mesh.cellOffsets.clear();
-            mesh.cellTypes.clear();
+            auto topo = std::make_shared<UnstructuredTopology>();
+            topo->cellOffsets.push_back(0);
             mesh.unstructuredVolumeCellCount = 0;
             for (std::size_t c = 0; c < offsets.size(); ++c) {
                 const std::int64_t start = (c == 0) ? 0 : offsets[c - 1];
                 const std::int64_t end = offsets[c];
                 for (std::int64_t i = start; i < end; ++i) {
-                    mesh.cellConnectivity.push_back(static_cast<std::uint32_t>(connectivity[i]));
+                    topo->cellConnectivity.push_back(static_cast<std::uint32_t>(connectivity[i]));
                 }
-                mesh.cellOffsets.push_back(static_cast<std::uint32_t>(mesh.cellConnectivity.size()));
+                topo->cellOffsets.push_back(
+                    static_cast<std::uint32_t>(topo->cellConnectivity.size()));
                 const std::uint8_t type = static_cast<std::uint8_t>(cellTypes[c]);
-                mesh.cellTypes.push_back(type);
+                topo->cellTypes.push_back(type);
                 if (cell_topology::isVolumeCell(type)) ++mesh.unstructuredVolumeCellCount;
             }
+            mesh.topology = std::move(topo);
         } else if (datasetType == "STRUCTUREDGRID" && !points.empty()) {
             mesh.vertices = points;
             int dX = wholeExtent[1] - wholeExtent[0] + 1;

@@ -89,6 +89,15 @@ FaceKey faceKey(std::uint32_t a, std::uint32_t b, std::uint32_t c) {
     return k;
 }
 
+struct FaceKeyHash {
+    std::size_t operator()(const FaceKey& k) const noexcept {
+        std::uint64_t h = k[0];
+        h = h * 1000003u + k[1];
+        h = h * 1000003u + k[2];
+        return static_cast<std::size_t>(h);
+    }
+};
+
 // Face -> the tetrahedra incident to it. A valid tetrahedralization has
 // at most two, so the ids stay inline and inserting/removing a tet
 // allocates no per-face heap block. The previous
@@ -100,9 +109,8 @@ struct FaceTets {
     std::uint8_t n = 0;
 };
 
-} // namespace
-
-DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
+DelaunayResult delaunay3dImpl(const std::vector<Pt3>& points,
+                              const std::vector<std::array<std::uint32_t, 3>>& constrainedFaces) {
     DelaunayResult res;
     const std::size_t n = points.size();
     if (n < 4) {
@@ -175,14 +183,6 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
     // the whole tetrahedralization. Values hold their ids inline (see
     // FaceTets), so an insert/erase touches one map node and no per-face
     // heap block.
-    struct FaceKeyHash {
-        std::size_t operator()(const FaceKey& k) const noexcept {
-            std::uint64_t h = k[0];
-            h = h * 1000003u + k[1];
-            h = h * 1000003u + k[2];
-            return static_cast<std::size_t>(h);
-        }
-    };
     std::unordered_map<FaceKey, FaceTets, FaceKeyHash> faceTets;
     faceTets.reserve(pts.size() * 4); // rough: faces ~ 2x tets ~ 4x points
     auto faceKeysOf = [](const std::array<std::uint32_t, 4>& v,
@@ -195,7 +195,20 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             keys[static_cast<std::size_t>(f)] = faceKey(face[0], face[1], face[2]);
         }
     };
+    // Edge -> incident live tets and vertex -> incident faces, maintained
+    // only for constrained calls (the unconstrained insertion paths never
+    // query them). The formation flips below look these up constantly;
+    // without the vertex index every fill search would scan all faces.
+    const bool maintainEdges = !constrainedFaces.empty();
+    std::size_t aliveCount = 0; // live tets (tets[] is append-only with dead entries)
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> edgeTets;
+    std::unordered_map<std::uint32_t, std::vector<FaceKey>> facesAtVertex;
+    auto edgeKeyOf = [](std::uint32_t a, std::uint32_t b) {
+        if (a > b) std::swap(a, b);
+        return (static_cast<std::uint64_t>(a) << 32) | b;
+    };
     auto registerTet = [&](std::uint32_t ti) {
+        ++aliveCount;
         std::array<FaceKey, 4> keys;
         faceKeysOf(tets[ti].v, keys);
         for (const auto& key : keys) {
@@ -210,11 +223,32 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             // A face with more than two incident tets is non-manifold;
             // the mesher never produces one and the cavity logic only
             // needs an adjacent live tet, so the first two are kept.
+            if (maintainEdges)
+                for (const auto vert : key) facesAtVertex[vert].push_back(key);
+        }
+        if (maintainEdges) {
+            const auto& v = tets[ti].v;
+            for (int i = 0; i < 4; ++i)
+                for (int j = i + 1; j < 4; ++j)
+                    edgeTets[edgeKeyOf(v[static_cast<std::size_t>(i)],
+                                       v[static_cast<std::size_t>(j)])]
+                        .push_back(ti);
         }
     };
     auto unregisterTet = [&](std::uint32_t ti) {
+        --aliveCount;
         std::array<FaceKey, 4> keys;
         faceKeysOf(tets[ti].v, keys);
+        if (maintainEdges)
+            for (const auto& key : keys)
+                for (const auto vert : key) {
+                    const auto vit = facesAtVertex.find(vert);
+                    if (vit == facesAtVertex.end()) continue;
+                    auto& vec = vit->second;
+                    const auto pos = std::find(vec.begin(), vec.end(), key);
+                    if (pos != vec.end()) vec.erase(pos);
+                    if (vec.empty()) facesAtVertex.erase(vit);
+                }
         for (const auto& key : keys) {
             const auto it = faceTets.find(key);
             if (it == faceTets.end()) continue;
@@ -238,8 +272,64 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             }
             faceTets.erase(it);
         }
+        if (maintainEdges) {
+            const auto& v = tets[ti].v;
+            for (int i = 0; i < 4; ++i)
+                for (int j = i + 1; j < 4; ++j) {
+                    const auto eit = edgeTets.find(edgeKeyOf(
+                        v[static_cast<std::size_t>(i)], v[static_cast<std::size_t>(j)]));
+                    if (eit == edgeTets.end()) continue;
+                    auto& vec = eit->second;
+                    vec.erase(std::remove(vec.begin(), vec.end(), ti), vec.end());
+                    if (vec.empty()) edgeTets.erase(eit);
+                }
+        }
     };
     registerTet(0);
+
+    // Constrained faces (sorted keys), validated against the jittered
+    // working points and deduplicated. A face becomes active once all
+    // three vertices have been inserted (activation index = largest
+    // vertex index): from then on, conflict cavities may not cross it,
+    // so the face stays a face of the tessellation unless a later point
+    // cannot be inserted under it (see the per-point fallback below).
+    std::unordered_map<FaceKey, std::uint32_t, FaceKeyHash> constraintActivate;
+    constraintActivate.reserve(constrainedFaces.size() * 2 + 1);
+    std::uint32_t minActivate = UINT32_MAX;
+    for (const auto& f : constrainedFaces) {
+        if (f[0] >= n || f[1] >= n || f[2] >= n) continue;
+        if (f[0] == f[1] || f[1] == f[2] || f[0] == f[2]) continue;
+        const FaceKey key = faceKey(f[0], f[1], f[2]);
+        if (constraintActivate.count(key)) continue;
+        const Pt3& pa = pts[key[0]];
+        const Pt3& pb = pts[key[1]];
+        const Pt3& pc = pts[key[2]];
+        const long double ux = static_cast<long double>(pb[0]) - pa[0];
+        const long double uy = static_cast<long double>(pb[1]) - pa[1];
+        const long double uz = static_cast<long double>(pb[2]) - pa[2];
+        const long double vx = static_cast<long double>(pc[0]) - pa[0];
+        const long double vy = static_cast<long double>(pc[1]) - pa[1];
+        const long double vz = static_cast<long double>(pc[2]) - pa[2];
+        const long double cx = uy * vz - uz * vy;
+        const long double cy = uz * vx - ux * vz;
+        const long double cz = ux * vy - uy * vx;
+        if (cx * cx + cy * cy + cz * cz == 0.0L) continue; // collinear: never a face
+        const std::uint32_t act = std::max({f[0], f[1], f[2]});
+        constraintActivate.emplace(key, act);
+        minActivate = std::min(minActivate, act);
+    }
+    res.constraintsTotal = constraintActivate.size();
+    auto isActiveConstraint = [&](const FaceKey& key, std::uint32_t pi) {
+        const auto it = constraintActivate.find(key);
+        return it != constraintActivate.end() && it->second < pi;
+    };
+    // Formation flips may never delete a face that has activated (<= pi):
+    // those are the constraints being enforced right now, including ones
+    // completing at this very point. Phase 2 passes pi = n, protecting all.
+    auto isProtectedFace = [&](const FaceKey& key, std::uint32_t pi) {
+        const auto it = constraintActivate.find(key);
+        return it != constraintActivate.end() && it->second <= pi;
+    };
 
     std::uint32_t hint = 0;              // a tet near the last insertion
     std::vector<std::uint32_t> marks;    // per-tet visit stamp (no per-point clear)
@@ -249,18 +339,328 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
     std::vector<std::uint32_t> queue;
     std::vector<std::uint32_t> conflict;
     std::vector<FaceKey> boundary;
+    std::vector<std::uint32_t> boundaryOpp; // cavity-side apex per boundary face
     queue.reserve(64);
     conflict.reserve(64);
     boundary.reserve(64);
+    boundaryOpp.reserve(64);
+
+    // ---- Formation flips (phase 2, after the last insertion) -------------
+    // A constrained face may never form during insertion (a piercing
+    // edge, or the other diagonal of a cocircular quad). These flips
+    // create such faces locally over the finished tessellation. Logic
+    // mirrors front_recovery.cpp (2-3 flips, segment recovery, 3-2 last
+    // resort), adapted to the live RawTet / faceTets / edgeTets
+    // bookkeeping and protected-face rules above. They deliberately do
+    // NOT run at each face's activation moment: circumsphere cavities
+    // grown afterwards over the locally non-Delaunay region are no
+    // longer star-shaped, cascading into skipped points (measured).
+    auto sub3 = [](const Pt3& a, const Pt3& b) {
+        return Pt3{a[0] - b[0], a[1] - b[1], a[2] - b[2]};
+    };
+    auto dot3 = [](const Pt3& a, const Pt3& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    auto cross3 = [](const Pt3& a, const Pt3& b) {
+        return Pt3{a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2],
+                   a[0] * b[1] - a[1] * b[0]};
+    };
+    auto apexOfTet = [](const RawTet& t, const FaceKey& face) {
+        for (const std::uint32_t v : t.v)
+            if (v != face[0] && v != face[1] && v != face[2]) return v;
+        return UINT32_MAX;
+    };
+    auto segmentCrossesFace = [&](const Pt3& a, const Pt3& b, const FaceKey& face) {
+        const Pt3& p0 = pts[face[0]];
+        const Pt3& p1 = pts[face[1]];
+        const Pt3& p2 = pts[face[2]];
+        const Pt3 nrm = cross3(sub3(p1, p0), sub3(p2, p0));
+        const double da = dot3(sub3(a, p0), nrm);
+        const double db = dot3(sub3(b, p0), nrm);
+        if (!(da * db < 0.0)) return false;
+        const double t = da / (da - db);
+        const Pt3 x{a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]),
+                    a[2] + t * (b[2] - a[2])};
+        auto sameSide = [&](const Pt3& u0, const Pt3& u1, const Pt3& q) {
+            const Pt3 u = sub3(u1, u0);
+            return dot3(cross3(u, sub3(x, u0)), cross3(u, sub3(q, u0))) > 0.0;
+        };
+        return sameSide(p0, p1, p2) && sameSide(p1, p2, p0) && sameSide(p2, p0, p1);
+    };
+    auto replaceTetsInternal = [&](const std::vector<std::uint32_t>& removed,
+                                   const std::vector<std::array<std::uint32_t, 4>>& added) {
+        for (const std::uint32_t ti : removed) {
+            tets[ti].alive = false;
+            unregisterTet(ti);
+        }
+        for (const auto& nt : added) {
+            RawTet t{nt, true};
+            fixOrientation(t, pts);
+            const auto idx = static_cast<std::uint32_t>(tets.size());
+            tets.push_back(t);
+            registerTet(idx);
+            hint = idx;
+        }
+    };
+    // 2-3 flip of `face` (two incident tets, apexes d and e): valid when
+    // edge (d,e) crosses the face interior and every new tet is positive.
+    auto tryFlip23 = [&](const FaceKey& face, std::uint32_t pi) {
+        if (isProtectedFace(face, pi)) return false;
+        const auto it = faceTets.find(face);
+        if (it == faceTets.end() || it->second.n != 2) return false;
+        const std::uint32_t t0 = it->second.t[0];
+        const std::uint32_t t1 = it->second.t[1];
+        const std::uint32_t d = apexOfTet(tets[t0], face);
+        const std::uint32_t e = apexOfTet(tets[t1], face);
+        if (d == UINT32_MAX || e == UINT32_MAX) return false;
+        if (!segmentCrossesFace(pts[d], pts[e], face)) return false;
+        const std::uint32_t a = face[0], b = face[1], c = face[2];
+        std::vector<std::array<std::uint32_t, 4>> next;
+        next.reserve(3);
+        for (auto nt : {std::array<std::uint32_t, 4>{a, b, d, e},
+                        std::array<std::uint32_t, 4>{b, c, d, e},
+                        std::array<std::uint32_t, 4>{c, a, d, e}}) {
+            long double vol = orient3d(pts[nt[0]], pts[nt[1]], pts[nt[2]], pts[nt[3]]);
+            if (vol < 0.0L) {
+                std::swap(nt[1], nt[2]);
+                vol = -vol;
+            }
+            if (!(vol > 0.0L)) return false;
+            next.push_back(nt);
+        }
+        replaceTetsInternal({t0, t1}, next);
+        return true;
+    };
+    auto edgeExistsInternal = [&](std::uint32_t a, std::uint32_t b) {
+        return a == b || edgeTets.count(edgeKeyOf(a, b)) != 0;
+    };
+    // Segment recovery by 2-3 flips of the faces the segment pierces.
+    // The pierced faces are found by walking the segment tet-to-tet from
+    // a (visibility walk), not by scanning every face: a global scan per
+    // flip made stubborn faces cost minutes on large meshes.
+    auto recoverEdgeInternal = [&](std::uint32_t a, std::uint32_t b, std::uint32_t pi) {
+        if (edgeExistsInternal(a, b)) return true;
+        const Pt3& pa = pts[a];
+        const Pt3& pb = pts[b];
+        auto tetHasVert = [](const std::array<std::uint32_t, 4>& v, std::uint32_t x) {
+            return v[0] == x || v[1] == x || v[2] == x || v[3] == x;
+        };
+        for (int iter = 0; iter < 128; ++iter) {
+            if (edgeExistsInternal(a, b)) return true;
+            // Walk: first tet incident to a whose opposite face the
+            // segment pierces, then across pierced faces to a tet at b.
+            std::vector<std::uint32_t> startTets;
+            {
+                const auto vit = facesAtVertex.find(a);
+                if (vit == facesAtVertex.end()) return false;
+                for (const auto& face : vit->second) {
+                    const auto fit = faceTets.find(face);
+                    if (fit == faceTets.end()) continue;
+                    for (std::uint8_t k = 0; k < fit->second.n; ++k) {
+                        const std::uint32_t ti = fit->second.t[k];
+                        if (std::find(startTets.begin(), startTets.end(), ti) ==
+                            startTets.end())
+                            startTets.push_back(ti);
+                    }
+                }
+            }
+            FaceKey pierced{};
+            std::uint32_t prevTet = UINT32_MAX;
+            bool havePierced = false;
+            for (const auto ti : startTets) {
+                if (!tets[ti].alive) continue;
+                const auto& v = tets[ti].v;
+                if (tetHasVert(v, b)) return true; // edge (a,b) is a tet edge
+                std::array<std::uint32_t, 3> opp{};
+                int k = 0;
+                for (const auto vert : v)
+                    if (vert != a) opp[static_cast<std::size_t>(k++)] = vert;
+                const FaceKey oppKey = faceKey(opp[0], opp[1], opp[2]);
+                if (segmentCrossesFace(pa, pb, oppKey)) {
+                    pierced = oppKey;
+                    prevTet = ti;
+                    havePierced = true;
+                    break;
+                }
+            }
+            if (!havePierced) return edgeExistsInternal(a, b);
+            std::vector<FaceKey> crossed;
+            for (std::size_t step = 0; step < tets.size() + 16; ++step) {
+                crossed.push_back(pierced);
+                const auto fit = faceTets.find(pierced);
+                if (fit == faceTets.end() || fit->second.n != 2) break;
+                const std::uint32_t t0 = fit->second.t[0];
+                const std::uint32_t t1 = fit->second.t[1];
+                if (t0 != prevTet && t1 != prevTet) break;
+                const std::uint32_t nextTet = (t0 == prevTet) ? t1 : t0;
+                if (tetHasVert(tets[nextTet].v, b)) break; // reached b's star
+                bool advanced = false;
+                std::array<FaceKey, 4> keys;
+                faceKeysOf(tets[nextTet].v, keys);
+                for (const auto& key : keys) {
+                    if (key == pierced) continue;
+                    if (segmentCrossesFace(pa, pb, key)) {
+                        pierced = key;
+                        prevTet = nextTet;
+                        advanced = true;
+                        break;
+                    }
+                }
+                if (!advanced) break;
+            }
+            if (crossed.empty()) return false;
+            bool applied = false;
+            for (const auto& face : crossed)
+                if (tryFlip23(face, pi)) {
+                    applied = true;
+                    break;
+                }
+            if (!applied) break;
+        }
+        return edgeExistsInternal(a, b);
+    };
+    // 3-2 flip around edge (a,b): the three incident tets become the two
+    // tets sharing the outer triangle. Valid only when segment (a,b)
+    // pierces that triangle (otherwise the new tets would leave the
+    // union), every new tet is positive, and no deleted internal face
+    // is protected. With `target` set, only a flip creating exactly
+    // that face is applied (formation last resort).
+    auto flip32General = [&](std::uint32_t a, std::uint32_t b, std::uint32_t pi,
+                             const FaceKey* target) {
+        const auto eit = edgeTets.find(edgeKeyOf(a, b));
+        if (eit == edgeTets.end()) return false;
+        const std::vector<std::uint32_t> incident = eit->second;
+        if (incident.size() != 3) return false;
+        std::vector<std::uint32_t> outer;
+        for (const auto ti : incident)
+            for (const auto v : tets[ti].v)
+                if (v != a && v != b &&
+                    std::find(outer.begin(), outer.end(), v) == outer.end())
+                    outer.push_back(v);
+        if (outer.size() != 3) return false;
+        const FaceKey outerFace = faceKey(outer[0], outer[1], outer[2]);
+        if (target && outerFace != *target) return false;
+        if (!segmentCrossesFace(pts[a], pts[b], outerFace)) return false;
+        for (const auto p : outer)
+            if (isProtectedFace(faceKey(a, b, p), pi)) return false;
+        std::vector<std::array<std::uint32_t, 4>> next;
+        next.reserve(2);
+        for (auto nt : {std::array<std::uint32_t, 4>{a, outer[0], outer[1], outer[2]},
+                        std::array<std::uint32_t, 4>{b, outer[0], outer[1], outer[2]}}) {
+            long double vol = orient3d(pts[nt[0]], pts[nt[1]], pts[nt[2]], pts[nt[3]]);
+            if (vol < 0.0L) {
+                std::swap(nt[1], nt[2]);
+                vol = -vol;
+            }
+            if (!(vol > 0.0L)) return false;
+            next.push_back(nt);
+        }
+        replaceTetsInternal(incident, next);
+        return true;
+    };
+    auto recoverFaceInternal = [&](const FaceKey& target, std::uint32_t pi) {
+        if (faceTets.count(target)) return true;
+        // Direct 2-3 fill: a face holding one target vertex whose two
+        // apexes are the other two target vertices.
+        auto fillSearch = [&]() {
+            std::vector<FaceKey> candidates;
+            for (int xi = 0; xi < 3; ++xi) {
+                const std::uint32_t x = target[static_cast<std::size_t>(xi)];
+                const std::uint32_t y = target[static_cast<std::size_t>((xi + 1) % 3)];
+                const std::uint32_t z = target[static_cast<std::size_t>((xi + 2) % 3)];
+                const auto vit = facesAtVertex.find(x);
+                if (vit == facesAtVertex.end()) continue;
+                for (const auto& face : vit->second) {
+                    const auto fit = faceTets.find(face);
+                    if (fit == faceTets.end() || fit->second.n != 2) continue;
+                    const std::uint32_t d = apexOfTet(tets[fit->second.t[0]], face);
+                    const std::uint32_t e = apexOfTet(tets[fit->second.t[1]], face);
+                    if ((d == y && e == z) || (d == z && e == y))
+                        candidates.push_back(face);
+                }
+            }
+            std::sort(candidates.begin(), candidates.end());
+            candidates.erase(std::unique(candidates.begin(), candidates.end()),
+                             candidates.end());
+            for (const auto& face : candidates)
+                if (tryFlip23(face, pi)) return true;
+            return false;
+        };
+        if (fillSearch()) return true;
+        bool edgesRecovered = true;
+        for (int e = 0; e < 3; ++e)
+            if (!recoverEdgeInternal(target[static_cast<std::size_t>(e)],
+                                     target[static_cast<std::size_t>((e + 1) % 3)], pi))
+                edgesRecovered = false;
+        if (edgesRecovered && fillSearch()) return true;
+        // Last resort: merge the three tets around an edge whose outer
+        // vertices are exactly the target triangle. Candidate edges are
+        // enumerated locally: each incident tet of the flip edge holds
+        // two target vertices, so it appears among the tets incident to
+        // a target edge (no whole-mesh scan).
+        {
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> candEdges;
+            for (int e = 0; e < 3; ++e) {
+                const std::uint32_t x = target[static_cast<std::size_t>(e)];
+                const std::uint32_t y = target[static_cast<std::size_t>((e + 1) % 3)];
+                const auto eit = edgeTets.find(edgeKeyOf(x, y));
+                if (eit == edgeTets.end()) continue;
+                for (const auto ti : eit->second) {
+                    if (!tets[ti].alive) continue;
+                    const auto v = tets[ti].v;
+                    for (int i = 0; i < 4; ++i)
+                        for (int j = i + 1; j < 4; ++j) {
+                            std::uint32_t a = v[static_cast<std::size_t>(i)];
+                            std::uint32_t b = v[static_cast<std::size_t>(j)];
+                            if (std::find(target.begin(), target.end(), a) != target.end() ||
+                                std::find(target.begin(), target.end(), b) != target.end())
+                                continue;
+                            if (a > b) std::swap(a, b);
+                            candEdges.emplace_back(a, b);
+                        }
+                }
+            }
+            std::sort(candEdges.begin(), candEdges.end());
+            candEdges.erase(std::unique(candEdges.begin(), candEdges.end()), candEdges.end());
+            for (const auto& [a, b] : candEdges)
+                if (flip32General(a, b, pi, &target)) return true;
+        }
+        return faceTets.count(target) != 0;
+    };
+    // Point-in-tet test for the location fallback scan below.
+    auto tetContainsPoint = [&](std::uint32_t ti, const Pt3& pt) {
+        const auto& v = tets[ti].v;
+        for (int f = 0; f < 4; ++f) {
+            std::array<std::uint32_t, 3> face{};
+            std::uint32_t opp = 0;
+            int k = 0;
+            for (int j = 0; j < 4; ++j) {
+                if (j != f) face[static_cast<std::size_t>(k++)] = v[static_cast<std::size_t>(j)];
+                else opp = v[static_cast<std::size_t>(j)];
+            }
+            const long double s = orient3d(pts[face[0]], pts[face[1]], pts[face[2]], pt);
+            const long double s0 = orient3d(pts[face[0]], pts[face[1]], pts[face[2]], pts[opp]);
+            if (s * s0 < 0.0L) return false;
+        }
+        return true;
+    };
     for (std::uint32_t pi = 0; pi < n; ++pi) {
         queue.clear();
         conflict.clear();
         boundary.clear();
+        boundaryOpp.clear();
         const Pt3& p = pts[pi];
         // Point location by walking: cross the face p is outside of, using
         // the tet's positive orientation (orient3d(face, p) < 0 means outside).
         std::uint32_t cur = hint < tets.size() && tets[hint].alive ? hint : 0;
-        const std::size_t walkLimit = 4 * tets.size() + 16;
+        // Visibility walks can cycle in locally non-Delaunay regions
+        // (phase-2 flips run only after insertion, but truncated
+        // cavities during insertion can still stall a walk), and
+        // tets.size() includes every dead entry ever appended: bound
+        // by live count and an absolute cap, then fall back to a
+        // containing-tet scan below.
+        const std::size_t walkLimit =
+            std::min<std::size_t>(4 * aliveCount + 16, 4096);
         for (std::size_t step = 0; step < walkLimit; ++step) {
             int worstFace = -1;
             for (int f = 0; f < 4; ++f) {
@@ -289,96 +689,200 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
             if (it == faceTets.end()) break;
             std::uint32_t next = std::uint32_t(-1);
             const FaceTets& ft = it->second;
-            for (std::uint8_t k = 0; k < ft.n; ++k) {
-                const std::uint32_t nb = ft.t[k];
+            for (std::uint8_t k2 = 0; k2 < ft.n; ++k2) {
+                const std::uint32_t nb = ft.t[k2];
                 if (nb != cur && tets[nb].alive) next = nb;
             }
             if (next == std::uint32_t(-1)) break;
             cur = next;
         }
+        // Locate the containing tet robustly: the walk may have stalled
+        // or cycled in a non-Delaunay patch. A containing tet is always
+        // in conflict (its ball contains the tet), so seeding cavities
+        // from it avoids the whole-mesh first-conflict scans below.
+        // Recent tets are scanned first (hint locality: consecutive
+        // points are usually neighbours).
+        if (!tets[cur].alive || !tetContainsPoint(cur, p)) {
+            for (std::size_t idx = tets.size(); idx-- > 0;) {
+                const auto ti = static_cast<std::uint32_t>(idx);
+                if (tets[ti].alive && tetContainsPoint(ti, p)) {
+                    cur = ti;
+                    break;
+                }
+            }
+        }
 
-        // Conflict cavity: grow from the located tet across faces while the
-        // neighbour's circumsphere still contains p.
-        if (marks.size() < tets.size()) marks.resize(tets.size(), 0);
-        ++generation;
         auto inConflict = [&](std::uint32_t ti) {
             return insphere(pts[tets[ti].v[0]], pts[tets[ti].v[1]], pts[tets[ti].v[2]],
                             pts[tets[ti].v[3]], p) > 0.0;
         };
-        if (inConflict(cur)) {
-            marks[cur] = generation;
-            queue.push_back(cur);
-        } else {
-            // Degenerate walk: fall back to the first conflicting tet.
-            for (std::uint32_t ti = 0; ti < tets.size(); ++ti)
-                if (tets[ti].alive && inConflict(ti)) {
-                    marks[ti] = generation;
-                    queue.push_back(ti);
-                    break;
-                }
-        }
-        while (!queue.empty()) {
-            const std::uint32_t ti = queue.back();
-            queue.pop_back();
-            conflict.push_back(ti);
-            std::array<FaceKey, 4> keys;
-            faceKeysOf(tets[ti].v, keys);
-            for (const auto& key : keys) {
-                const auto it = faceTets.find(key);
-                if (it == faceTets.end()) continue;
-                const FaceTets& ft = it->second;
-                for (std::uint8_t k = 0; k < ft.n; ++k) {
-                    const std::uint32_t nb = ft.t[k];
-                    if (nb == ti || !tets[nb].alive || marks[nb] == generation) continue;
-                    if (!inConflict(nb)) continue;
-                    marks[nb] = generation;
-                    queue.push_back(nb);
-                }
+        // Conflict cavity growth from the located tet. With
+        // blockConstraints, growth stops at active constrained faces, so
+        // the cavity boundary includes them and the fan below recreates
+        // them. Fills conflict/boundary/boundaryOpp; false when empty.
+        auto growCavity = [&](bool blockConstraints) {
+            conflict.clear();
+            boundary.clear();
+            boundaryOpp.clear();
+            queue.clear();
+            if (marks.size() < tets.size()) marks.resize(tets.size(), 0);
+            ++generation;
+            if (inConflict(cur)) {
+                marks[cur] = generation;
+                queue.push_back(cur);
+            } else {
+                // Degenerate walk: fall back to the first conflicting tet.
+                for (std::uint32_t ti = 0; ti < tets.size(); ++ti)
+                    if (tets[ti].alive && inConflict(ti)) {
+                        marks[ti] = generation;
+                        queue.push_back(ti);
+                        break;
+                    }
             }
-        }
-        if (conflict.empty()) {
-            ++res.skippedPoints;
-            continue;
-        }
-        // Boundary faces of the cavity: one conflict tet on one side.
-        for (const std::uint32_t ti : conflict) {
-            std::array<FaceKey, 4> keys;
-            faceKeysOf(tets[ti].v, keys);
-            for (const auto& key : keys) {
-                bool internal = false;
-                const auto it = faceTets.find(key);
-                if (it != faceTets.end()) {
+            while (!queue.empty()) {
+                const std::uint32_t ti = queue.back();
+                queue.pop_back();
+                conflict.push_back(ti);
+                std::array<FaceKey, 4> keys;
+                faceKeysOf(tets[ti].v, keys);
+                for (const auto& key : keys) {
+                    if (blockConstraints && isActiveConstraint(key, pi)) continue;
+                    const auto it = faceTets.find(key);
+                    if (it == faceTets.end()) continue;
                     const FaceTets& ft = it->second;
-                    for (std::uint8_t k = 0; k < ft.n; ++k)
-                        if (ft.t[k] != ti && marks[ft.t[k]] == generation) internal = true;
+                    for (std::uint8_t k = 0; k < ft.n; ++k) {
+                        const std::uint32_t nb = ft.t[k];
+                        if (nb == ti || !tets[nb].alive || marks[nb] == generation) continue;
+                        if (!inConflict(nb)) continue;
+                        marks[nb] = generation;
+                        queue.push_back(nb);
+                    }
                 }
-                if (!internal) boundary.push_back(key);
             }
-        }
-        // A boundary face coplanar with the new point gets no tet: creating
-        // the rest would leave the cavity open. Skip the point instead of
-        // punching a hole.
-        bool coplanar = false;
-        for (const auto& key : boundary)
-            if (orient3d(pts[key[0]], pts[key[1]], pts[key[2]], p) == 0.0) {
-                coplanar = true;
-                break;
+            if (conflict.empty()) return false;
+            // Boundary faces of the cavity: one conflict tet on one side.
+            for (const std::uint32_t ti : conflict) {
+                std::array<FaceKey, 4> keys;
+                faceKeysOf(tets[ti].v, keys);
+                for (const auto& key : keys) {
+                    bool internal = false;
+                    const auto it = faceTets.find(key);
+                    if (it != faceTets.end()) {
+                        const FaceTets& ft = it->second;
+                        for (std::uint8_t k = 0; k < ft.n; ++k)
+                            if (ft.t[k] != ti && marks[ft.t[k]] == generation) internal = true;
+                    }
+                    if (internal) continue;
+                    boundary.push_back(key);
+                    std::uint32_t opp = UINT32_MAX;
+                    for (const std::uint32_t v : tets[ti].v)
+                        if (v != key[0] && v != key[1] && v != key[2]) opp = v;
+                    boundaryOpp.push_back(opp);
+                }
             }
-        if (coplanar) {
-            ++res.skippedPoints;
-            continue;
+            return true;
+        };
+        // The fan over the cavity boundary partitions the cavity iff the
+        // cavity is star-shaped w.r.t. p: p must lie on the cavity side of
+        // every boundary face plane (same side as that face's cavity apex)
+        // and the fan volumes must add up to the cavity volume. A cavity
+        // truncated by constrained faces can fail this (the Bowyer-Watson
+        // star-shapedness guarantee only holds for the unconstrained
+        // conflict region); callers then fall back per point below.
+        auto cavityValid = [&]() {
+            long double cavityVol = 0.0L;
+            for (const std::uint32_t ti : conflict) {
+                const auto& v = tets[ti].v;
+                cavityVol += std::abs(orient3d(pts[v[0]], pts[v[1]], pts[v[2]], pts[v[3]]));
+            }
+            if (!(cavityVol > 0.0L)) return false;
+            long double fanVol = 0.0L;
+            for (std::size_t bi = 0; bi < boundary.size(); ++bi) {
+                const FaceKey& key = boundary[bi];
+                const std::uint32_t opp = boundaryOpp[bi];
+                if (opp == UINT32_MAX) return false;
+                const long double sp =
+                    orient3d(pts[key[0]], pts[key[1]], pts[key[2]], p);
+                const long double so =
+                    orient3d(pts[key[0]], pts[key[1]], pts[key[2]], pts[opp]);
+                if (!(sp * so > 0.0L)) return false; // coplanar or wrong side
+                fanVol += std::abs(sp);
+            }
+            return std::abs(fanVol - cavityVol) <= 1e-7L * cavityVol;
+        };
+
+        // Insertion order per point: constrained Bowyer-Watson cavity
+        // (cannot cross active faces), then the unconstrained cavity.
+        // A point whose cavities both fail validation is skipped: in a
+        // Delaunay mesh the unconstrained cavity is always star-shaped,
+        // so failures only occur at constrained truncations, and
+        // inserting anyway (e.g. by tet split) leaves a non-Delaunay
+        // patch that invalidates later cavities in a cascade (measured
+        // on the thick-prism case: thousands of split insertions,
+        // front-face survival collapsing, recovery storming for
+        // minutes). Skipping keeps the mesh Delaunay for the next point.
+        const bool tryConstrained =
+            !constraintActivate.empty() && pi > minActivate;
+        bool inserted = false;
+        auto applyFan = [&]() {
+            for (const std::uint32_t ti : conflict) {
+                tets[ti].alive = false;
+                unregisterTet(ti);
+            }
+            for (const auto& key : boundary) {
+                RawTet t{{key[0], key[1], key[2], pi}, true};
+                fixOrientation(t, pts);
+                const auto idx = static_cast<std::uint32_t>(tets.size());
+                tets.push_back(t);
+                registerTet(idx);
+                hint = idx;
+            }
+            inserted = true;
+        };
+        if (tryConstrained) {
+            if (growCavity(true) && cavityValid()) applyFan();
         }
-        for (const std::uint32_t ti : conflict) {
-            tets[ti].alive = false;
-            unregisterTet(ti);
+        if (!inserted) {
+            if (growCavity(false) && cavityValid()) applyFan();
         }
-        for (const auto& key : boundary) {
-            RawTet t{{key[0], key[1], key[2], pi}, true};
-            fixOrientation(t, pts);
-            const auto idx = static_cast<std::uint32_t>(tets.size());
-            tets.push_back(t);
-            registerTet(idx);
-            hint = idx;
+        if (!inserted) ++res.skippedPoints;
+    }
+
+    // Phase 2 - formation flips for faces that never formed during
+    // insertion. Doing this after the last point is in (rather than at
+    // each face's activation moment) keeps every Bowyer-Watson cavity
+    // valid: formation flips leave the mesh locally non-Delaunay, and
+    // circumsphere cavities grown over such a region are no longer
+    // star-shaped, which cascades into skipped points and fallback
+    // cavities crossing formed faces. No insertions remain to poison
+    // here. Faces are attempted in activation order; every constrained
+    // face is protected (pi = n), so a formation flip never deletes
+    // another constrained face. Faces no flip sequence can form stay
+    // absent for the caller's own recovery.
+    if (maintainEdges) {
+        std::vector<FaceKey> missing;
+        for (const auto& [key, act] : constraintActivate) {
+            (void)act;
+            if (!faceTets.count(key)) missing.push_back(key);
+        }
+        std::sort(missing.begin(), missing.end(), [&](const FaceKey& a, const FaceKey& b) {
+            const std::uint32_t aa = constraintActivate.at(a);
+            const std::uint32_t ab = constraintActivate.at(b);
+            return aa != ab ? aa < ab : a < b;
+        });
+        // Retry rounds: forming one face can make a neighbouring missing
+        // face flippable, mirroring the recovery loop in front_recovery.
+        const std::size_t maxRounds =
+            std::min<std::size_t>(4 * missing.size() + 100, 32);
+        for (std::size_t round = 0; round < maxRounds; ++round) {
+            bool progress = false;
+            const bool reverse = (round % 2) == 1;
+            for (std::size_t mi = 0; mi < missing.size(); ++mi) {
+                const FaceKey& key = missing[reverse ? missing.size() - 1 - mi : mi];
+                if (faceTets.count(key)) continue;
+                if (recoverFaceInternal(key, static_cast<std::uint32_t>(n))) progress = true;
+            }
+            if (!progress) break;
         }
     }
 
@@ -392,8 +896,36 @@ DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
         res.error = "delaunay3d: no tetrahedra (degenerate input)";
         return res;
     }
+    // Constraint survival in the final tessellation (before any caller
+    // recovery flips): count faces present among tet faces.
+    {
+        std::unordered_map<FaceKey, std::uint8_t, FaceKeyHash> present;
+        present.reserve(res.tets.size() * 2 + 1);
+        for (const auto& t : res.tets) {
+            std::array<FaceKey, 4> keys;
+            faceKeysOf(t.v, keys);
+            for (const auto& key : keys) present[key] = 1;
+        }
+        std::size_t kept = 0;
+        for (const auto& [key, act] : constraintActivate) {
+            (void)act;
+            if (present.count(key)) ++kept;
+        }
+        res.constraintsKept = kept;
+    }
     res.ok = true;
     return res;
+}
+
+} // namespace
+
+DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points) {
+    return delaunay3dImpl(points, {});
+}
+
+DelaunayResult delaunay3d(const std::vector<std::array<double, 3>>& points,
+                          const std::vector<std::array<std::uint32_t, 3>>& constrainedFaces) {
+    return delaunay3dImpl(points, constrainedFaces);
 }
 
 } // namespace meshgen

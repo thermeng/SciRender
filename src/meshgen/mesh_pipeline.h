@@ -43,14 +43,19 @@ struct MeshPipelineOptions {
     // Volume fill. When false, only the remeshed surface is produced.
     bool volumeMesh = false;
     bool prismFront = true;
+    CoreFillMode coreFill = CoreFillMode::Tetrahedral; // prism-front core fill
+    bool remeshBoxFaces = true; // prism-front: remesh box faces into the fill
     // Prism knobs; the pipeline builds PrismVolumeSettings with the shared size
     // field. layerCount 0 disables boundary-layer prisms.
     int prismLayerCount = 0;
     double prismExpansion = 1.2;
     double prismThicknessTotal = 0.0;
+    double prismFirstLayerThickness = 0.0; // 0 = derive from total
+    double prismFirstAspectRatio = 0.0;    // >0: aspect-ratio offset mode
     double prismMinThicknessPct = 10.0;
     double prismGapFillPct = 30.0;
     double prismMaxLayerEdge = 0.0;
+    std::array<std::string, 6> boxPatchNames{};
 };
 
 struct MeshPipelineResult {

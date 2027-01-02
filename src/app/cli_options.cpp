@@ -29,6 +29,7 @@ bool isKnownOption(std::string_view name) {
     return name == "--scfd" || name == "--iter" || name == "--verbosity" ||
            name == "--smoothed-aggregation" ||
            name == "--mesh-stl" || name == "--base-size" || name == "--prism-layers" ||
+           name == "--octree" || name == "--polyhedra" ||
            name == "--help" || name == "-h";
 }
 
@@ -119,6 +120,16 @@ std::optional<Options> parse(int argc, char** argv, std::string& error) {
             continue;
         }
 
+        if (parsed.name == "--octree") {
+            options.octree = true;
+            continue;
+        }
+
+        if (parsed.name == "--polyhedra") {
+            options.polyhedra = true;
+            continue;
+        }
+
         if (parsed.name == "--verbosity") {
             const auto value = takeValue(parsed, i, argc, argv);
             if (!value) {
@@ -195,7 +206,7 @@ std::string usage() {
     return
         "Usage:\n"
         "  SciRender.exe --scfd <case.scfd> [--iter <n>] [--verbosity <level>]\n"
-        "  SciRender.exe --mesh-stl <mesh.stl> [--base-size <h>] [--prism-layers <n>]\n"
+        "  SciRender.exe --mesh-stl <mesh.stl> [--base-size <h>] [--prism-layers <n>] [--octree] [--polyhedra]\n"
         "  SciRender.exe --help\n"
         "\n"
         "Options:\n"

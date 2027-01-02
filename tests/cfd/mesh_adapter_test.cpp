@@ -170,7 +170,8 @@ TEST_CASE("cfd.mesh_adapter.obstacle_3d_loads") {
     CHECK(res.mesh3->nCells() > 0);
     REQUIRE(res.renderMesh);
     CHECK_FALSE(res.renderMesh->indices.empty());
-    CHECK(res.renderMesh->cellOffsets.size() == res.mesh3->nCells());
+    REQUIRE(res.renderMesh->topology);
+    CHECK(res.renderMesh->topology->cellCount() == res.mesh3->nCells());
     CHECK_FALSE(res.patches.empty());
 }
 
@@ -226,13 +227,17 @@ TEST_CASE("cfd.mesh_adapter.pipe_3d_loads_with_surface_and_topology") {
     // Patch splitting appends duplicates but must keep every solver node: cell
     // connectivity indexes the full node set for volume/isosurface extraction.
     CHECK(rm.vertices.size() / 3 >= mesh.vertices().size());
-    for (std::size_t k = 0; k < rm.cellConnectivity.size(); ++k) {
-        CHECK(rm.cellConnectivity[k] < rm.vertices.size() / 3);
+    REQUIRE(rm.topology);
+    const auto& topo = *rm.topology;
+    for (std::size_t k = 0; k < topo.cellConnectivity.size(); ++k) {
+        CHECK(topo.cellConnectivity[k] < rm.vertices.size() / 3);
     }
     CHECK_FALSE(rm.indices.empty());
     CHECK_FALSE(rm.cellEdgeIndices.empty());
-    CHECK(rm.cellOffsets.size() == mesh.nCells());
-    CHECK(rm.cellTypes.size() == mesh.nCells());
+    CHECK(topo.cellOffsets.size() == mesh.nCells() + 1);
+    CHECK(topo.cellTypes.size() == mesh.nCells());
+    // The render mesh shares the solver mesh's topology block, no copy.
+    CHECK(rm.topology.get() == mesh.topology().get());
     CHECK(rm.cellCenters.size() == mesh.nCells());
     CHECK(rm.cellVectorCount == mesh.nCells());
     CHECK(rm.unstructuredVolumeCellCount == mesh.nCells());
@@ -240,29 +245,29 @@ TEST_CASE("cfd.mesh_adapter.pipe_3d_loads_with_surface_and_topology") {
     // Every cell's connectivity must reference real vertices and form the
     // cell's faces: the topology handed to post-field extrapolation is usable.
     std::size_t invalidConnectivity = 0;
-    std::size_t offset = 0;
     for (std::size_t c = 0; c < mesh.nCells(); ++c) {
-        const std::size_t end = rm.cellOffsets[c];
-        REQUIRE(end >= offset);
-        const std::size_t count = end - offset;
+        const std::size_t begin = topo.cellOffsets[c];
+        const std::size_t end = topo.cellOffsets[c + 1];
+        REQUIRE(end >= begin);
+        const std::size_t count = end - begin;
         CHECK(count > 0);
-        for (std::size_t k = offset; k < end; ++k) {
-            const std::uint32_t idx = rm.cellConnectivity[k];
+        for (std::size_t k = begin; k < end; ++k) {
+            const std::uint32_t idx = topo.cellConnectivity[k];
             if (idx >= mesh.vertices().size())
                 ++invalidConnectivity;
         }
         // Every edge of the rendered cell must be a real mesh edge.
         std::set<std::pair<std::uint32_t, std::uint32_t>> realEdges;
         for (std::size_t f : mesh.cellFaces(c)) {
-            const auto& loop = mesh.faceVertices(f);
+            const auto loop = mesh.faceVertices(f);
             for (std::size_t i = 0; i < loop.size(); ++i) {
                 realEdges.insert(sortedEdge(static_cast<std::uint32_t>(loop[i]),
                                             static_cast<std::uint32_t>(loop[(i + 1) % loop.size()])));
             }
         }
-        for (std::size_t i = offset; i + 1 < end; ++i) {
-            const std::uint32_t a = rm.cellConnectivity[i];
-            const std::uint32_t b = rm.cellConnectivity[i + 1];
+        for (std::size_t i = begin; i + 1 < end; ++i) {
+            const std::uint32_t a = topo.cellConnectivity[i];
+            const std::uint32_t b = topo.cellConnectivity[i + 1];
             if (realEdges.count(sortedEdge(a, b)) == 0) {
                 // Connectivity order is not necessarily face order, so only
                 // count consecutive pairs that cannot be a mesh edge at all
@@ -270,7 +275,6 @@ TEST_CASE("cfd.mesh_adapter.pipe_3d_loads_with_surface_and_topology") {
                 break;
             }
         }
-        offset = end;
     }
     CHECK(invalidConnectivity == 0);
 

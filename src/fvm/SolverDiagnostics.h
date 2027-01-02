@@ -8,7 +8,7 @@
 
 namespace fvm {
 
-// One console block per linear solve, in the same spirit as the Fluent
+// One console block per linear solve, following a conventional
 // multigrid report: equation name, source-normalized tolerance, residual after
 // every AMG cycle / fine relaxation, and the level sizes.
 inline void printSolveReport(std::ostream& os,

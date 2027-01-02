@@ -7,6 +7,7 @@
 #include "meshgen/size_field.h"
 #include "meshgen/surface_halfedge.h"
 #include "meshgen/surface_remesh.h"
+#include "meshgen/surface_remesh_staged.h"
 #include "meshgen/remesh_engine.h"  // white-box: uniqueEdges
 
 #include "surface_fixtures.h"
@@ -556,6 +557,158 @@ TEST_CASE("meshgen.remesh.cylinder_no_manufactured_feature_edges_or_slivers") {
         CHECK(offRimFeatures == 0);
     }
 
+}
+
+TEST_CASE("meshgen.remesh.staged_surface_quality_loop_drives_worst_up") {
+    // Improve Quality: targeted smoothing sweeps in the staged
+    // quality stage drive the worst surface triangle quality up toward
+    // ~0.55+ (previously the loop only kept the best of generic passes).
+    auto surf = meshgen::fixtures::finiteCylinder(1.0, 0.0, 2.0, 48);
+    const auto sizes = makeSizes(surf, 0.12, {-3, -3, -3}, {3, 3, 5});
+    meshgen::RemeshLimits lim;
+    lim.maxAreaDrift = 2e-2;
+    meshgen::RemeshStageOptions opts;
+    opts.useGrading = true;
+    opts.useQualityCleanup = true;
+    const auto staged = meshgen::remeshSurfaceStaged(surf, sizes, lim, opts);
+    INFO("worstQ=" << staged.final.worstFaceQuality << " subQ=" << staged.final.subQualityTriangles);
+    CHECK(staged.final.ok);
+    CHECK(meshgen::watertightReport(surf).watertight);
+    CHECK(staged.final.worstFaceQuality >= 0.55);
+}
+
+TEST_CASE("meshgen.remesh.flip_batches_until_settled") {
+    // MW-P1-2A: flipPhase sweeps batches until a batch swaps nothing (or the
+    // hard cap), instead of one sweep where each triangle participates once.
+    auto surf = meshgen::fixtures::icosphere(1.0, 2);
+    const double before = minAngleDeg(surf);
+    meshgen::RemeshLimits lim; // defaults: minFaceQuality 0, flipMaxBatches cap
+    meshgen::RemeshReport rep;
+    const auto out = meshgen::remesh_detail::flipPhase(surf, lim, rep);
+    INFO("flips=" << rep.flips << " batches=" << rep.flipBatches
+                  << " finalSwaps=" << rep.flipFinalBatchSwaps);
+    CHECK(out.tris.size() == surf.tris.size());
+    CHECK(meshgen::watertightReport(out).watertight);
+    CHECK(rep.flipBatches >= 1);
+    CHECK(rep.flipBatches <= static_cast<std::size_t>(lim.flipMaxBatches));
+    CHECK(rep.flipFinalBatchSwaps == 0); // settled within the cap
+    CHECK(minAngleDeg(out) >= before - 1e-9);
+
+    // The cap is honored exactly when set to a single batch.
+    meshgen::RemeshLimits one;
+    one.flipMaxBatches = 1;
+    meshgen::RemeshReport repOne;
+    (void)meshgen::remesh_detail::flipPhase(surf, one, repOne);
+    CHECK(repOne.flipBatches == 1);
+
+    // Non-vacuous batching: this quad flips exactly once (quality-aware
+    // acceptance, as in meshgen.quality.*), so batch 1 swaps and batch 2
+    // must run and settle at zero. A single-sweep phase reports batches=1.
+    const std::array<std::array<double, 3>, 4> p{{
+        {0.0006939244339947415, -0.6569557745566892, -0.014988686343456643},
+        {0.590415465305054, -0.3802717818898069, 0.0031208184642591064},
+        {0.6596742848694861, 0.327462324397493, -0.00770391294847313},
+        {-0.8074591017849491, 0.2635942116447676, 0.010909969357341683},
+    }};
+    meshgen::SurfaceMesh quad;
+    for (const auto& v : p) quad.verts.push_back(v);
+    quad.tris = {{0, 1, 2}, {0, 2, 3}};
+    meshgen::RemeshLimits qlim;
+    qlim.minAngleDeg = 20.0;
+    qlim.minAngleFloorDeg = 5.0;
+    qlim.featureAngleDeg = 45.0;
+    qlim.minFaceQuality = 0.51;
+    meshgen::RemeshReport qrep;
+    const auto flipped = meshgen::remesh_detail::flipPhase(quad, qlim, qrep);
+    INFO("quad flips=" << qrep.flips << " batches=" << qrep.flipBatches
+                        << " finalSwaps=" << qrep.flipFinalBatchSwaps);
+    CHECK(qrep.flips == 1);
+    CHECK(qrep.flipBatches == 2);
+    CHECK(qrep.flipFinalBatchSwaps == 0);
+    CHECK(flipped.tris.size() == quad.tris.size());
+}
+
+TEST_CASE("meshgen.remesh.smooth_plateau_loop_bounded_with_stop_reason") {
+    // MW-P1-2B: the bounded smooth loop stops on plateau / zero-motion / cap
+    // and reports iterations + residual deltas; the staged quality stage
+    // carries those metrics through its stage report.
+    auto surf = meshgen::fixtures::icosphere(1.0, 2);
+    const meshgen::TriIndex origIndex(surf);
+    meshgen::RemeshLimits lim;
+    const auto res = meshgen::remesh_detail::smoothPhaseConverged(surf, origIndex, lim);
+    INFO("iters=" << res.iterations << " stop=" << res.stopReason
+                  << " dWorstQ=" << res.deltaWorstQ
+                  << " dMinAngle=" << res.deltaMinAngleDeg);
+    CHECK(res.mesh.tris.size() == surf.tris.size());
+    CHECK(res.mesh.verts.size() == surf.verts.size());
+    CHECK(meshgen::watertightReport(res.mesh).watertight);
+    CHECK(res.iterations >= 1);
+    CHECK(res.iterations <= lim.smoothMaxIterations);
+    const bool knownReason = res.stopReason == "plateau" || res.stopReason == "zero-motion" ||
+                             res.stopReason == "cap" || res.stopReason == "no-change";
+    CHECK(knownReason);
+    if (res.stopReason == "cap") CHECK(res.iterations == lim.smoothMaxIterations);
+
+    meshgen::RemeshLimits one;
+    one.smoothMaxIterations = 1;
+    const auto capped = meshgen::remesh_detail::smoothPhaseConverged(surf, origIndex, one);
+    CHECK(capped.iterations == 1);
+
+    // Non-vacuous smoothing: jitter vertices tangentially (re-projected to
+    // the unit sphere) so Laplacian passes really move them; the bounded
+    // loop must move vertices and keep the mesh watertight.
+    auto jittered = meshgen::fixtures::icosphere(1.0, 2);
+    for (std::size_t i = 0; i < jittered.verts.size(); ++i) {
+        auto& v = jittered.verts[i];
+        const double a = static_cast<double>(i) * 0.37;
+        v[0] += 0.05 * std::sin(a);
+        v[1] += 0.05 * std::cos(a * 1.7);
+        const double len = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+        if (len > 0.0) { v[0] /= len; v[1] /= len; v[2] /= len; }
+    }
+    const meshgen::TriIndex jIndex(jittered);
+    const auto jres = meshgen::remesh_detail::smoothPhaseConverged(jittered, jIndex, lim);
+    double moved = 0.0;
+    for (std::size_t i = 0; i < jittered.verts.size(); ++i) {
+        const auto& a = jittered.verts[i];
+        const auto& b = jres.mesh.verts[i];
+        moved = std::max(moved, std::sqrt((a[0] - b[0]) * (a[0] - b[0]) +
+                                          (a[1] - b[1]) * (a[1] - b[1]) +
+                                          (a[2] - b[2]) * (a[2] - b[2])));
+    }
+    INFO("jittered moved=" << moved << " iters=" << jres.iterations
+                            << " stop=" << jres.stopReason);
+    CHECK(moved > 0.0);
+    CHECK(meshgen::watertightReport(jres.mesh).watertight);
+    CHECK(jres.iterations <= lim.smoothMaxIterations);
+
+    // Staged quality stage: metrics flow into the stage report, and the
+    // resolved-sizing diagnostic is populated on the staged report.
+    auto work = meshgen::fixtures::icosphere(1.0, 1);
+    const auto sizes = makeSizes(work, 0.3, {-2, -2, -2}, {2, 2, 2});
+    meshgen::RemeshLimits slim2;
+    meshgen::RemeshStageOptions opts;
+    opts.useGrading = false;
+    opts.useQualityCleanup = false;
+    const auto staged = meshgen::remeshSurfaceStaged(work, sizes, slim2, opts);
+    INFO("expected=" << staged.expectedTriangles
+                      << " resolvedChordal=" << staged.resolvedChordalError);
+    CHECK(staged.expectedTriangles > 0.0);
+    CHECK(staged.resolvedChordalError == doctest::Approx(0.0));
+    CHECK(meshgen::watertightReport(work).watertight);
+    bool sawQuality = false;
+    for (const auto& st : staged.stages) {
+        if (st.name != "quality") continue;
+        sawQuality = true;
+        INFO("quality smoothIters=" << st.smoothIters << " stop=" << st.smoothStopReason
+                                    << " flipBatches=" << st.flipBatches
+                                    << " finalSwaps=" << st.flipFinalBatchSwaps);
+        CHECK(st.smoothIters >= 1);
+        CHECK_FALSE(st.smoothStopReason.empty());
+        CHECK(st.flipBatches >= 1);
+        CHECK(st.flipFinalBatchSwaps == 0);
+    }
+    CHECK(sawQuality);
 }
 
 } // TEST_SUITE("meshgen")

@@ -14,6 +14,11 @@ RemeshStagedReport remeshSurfaceStaged(SurfaceMesh& surf, const SizeField& sizes
                                               const RemeshStageOptions& opts ) {
     using namespace remesh_staged_detail;
     RemeshStagedReport out;
+    out.expectedTriangles = expectedTriangleCount(surf, sizes);
+    out.resolvedChordalError = sizes.maxChordalError();
+    out.resolvedHMin = sizes.hMin();
+    out.resolvedHFloor = sizes.hFloor();
+    out.resolvedHMax = sizes.hMax();
     const bool valid = triangleIndicesValid(surf) && !surf.tris.empty() && !surf.verts.empty();
     const bool watertight = valid && watertightReport(surf).watertight;
     if (!valid || !watertight) {
@@ -146,11 +151,34 @@ RemeshStagedReport remeshSurfaceStaged(SurfaceMesh& surf, const SizeField& sizes
         for (int pass = 0; pass < 20; ++pass) {
             lastPass = pass;
             RemeshReport iterCounts;
-            loopMesh = applyRemeshPhases(std::move(loopMesh), origIndex, sizes, lim, kAllPhases,
+            loopMesh = applyRemeshPhases(std::move(loopMesh), origIndex, sizes, lim,
+                                         static_cast<unsigned>(Phase::Split) |
+                                             static_cast<unsigned>(Phase::Collapse) |
+                                             static_cast<unsigned>(Phase::Flip),
                                          iterCounts);
             loopCounts.splits += iterCounts.splits;
             loopCounts.collapses += iterCounts.collapses;
             loopCounts.flips += iterCounts.flips;
+            loopCounts.flipBatches += iterCounts.flipBatches;
+            loopCounts.flipFinalBatchSwaps = iterCounts.flipFinalBatchSwaps;
+            // MW-P1-2B: bounded smoothing loop (quality stage only) with an
+            // explicit plateau / zero-motion / cap stop reason.
+            const auto smoothed = remesh_detail::smoothPhaseConverged(loopMesh, origIndex, lim);
+            loopMesh = smoothed.mesh;
+            iterCounts.smoothIters = smoothed.iterations;
+            iterCounts.smoothStopReason = smoothed.stopReason;
+            iterCounts.smoothDeltaWorstQ = smoothed.deltaWorstQ;
+            iterCounts.smoothDeltaMinAngleDeg = smoothed.deltaMinAngleDeg;
+            loopCounts.smoothIters += smoothed.iterations;
+            loopCounts.smoothStopReason = smoothed.stopReason;
+            loopCounts.smoothDeltaWorstQ = smoothed.deltaWorstQ;
+            loopCounts.smoothDeltaMinAngleDeg = smoothed.deltaMinAngleDeg;
+            // Targeted surface quality improvement toward a worst-quality
+            // floor (bounded sweeps,
+            // quality-accepting moves only).
+            remesh_detail::surfaceSmoothImprove(
+                loopMesh, origIndex, lim,
+                std::clamp(std::max(lim.minFaceQuality, 0.55), 0.0, 0.65), 6);
 
             if ((pass & 3) == 0 && pass > 0) {
                 const auto regraded = gradingPass(loopMesh, origIndex, sizes, lim, 1);
@@ -236,6 +264,12 @@ RemeshReport reportFromStage(const RemeshStageReport& st) {
     r.splits = st.splits;
     r.collapses = st.collapses;
     r.flips = st.flips;
+    r.flipBatches = st.flipBatches;
+    r.flipFinalBatchSwaps = st.flipFinalBatchSwaps;
+    r.smoothIters = st.smoothIters;
+    r.smoothStopReason = st.smoothStopReason;
+    r.smoothDeltaWorstQ = st.smoothDeltaWorstQ;
+    r.smoothDeltaMinAngleDeg = st.smoothDeltaMinAngleDeg;
     r.areaBefore = st.areaBefore;
     r.areaAfter = st.areaAfter;
     r.minAngleBeforeDeg = st.minAngleBeforeDeg;
@@ -269,6 +303,12 @@ RemeshStageReport makeStageReport(const char* name, const SurfaceMesh& before,
     st.splits = counts.splits;
     st.collapses = counts.collapses;
     st.flips = counts.flips;
+    st.flipBatches = counts.flipBatches;
+    st.flipFinalBatchSwaps = counts.flipFinalBatchSwaps;
+    st.smoothIters = counts.smoothIters;
+    st.smoothStopReason = counts.smoothStopReason;
+    st.smoothDeltaWorstQ = counts.smoothDeltaWorstQ;
+    st.smoothDeltaMinAngleDeg = counts.smoothDeltaMinAngleDeg;
     const auto q = assessSurfaceQuality(after, lim.minFaceQuality);
     st.worstFaceQuality = q.worst;
     st.subQualityTriangles = q.subQuality;

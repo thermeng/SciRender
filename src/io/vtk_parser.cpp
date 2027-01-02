@@ -1052,9 +1052,8 @@ private:
             globalCellToVertices = vtk_common::triangulateUnstructuredCells(mesh, rawCellData, cellTypes, numCells);
 
             // Retain raw cell topology for derived volume/slice/isosurface paths.
-            mesh.cellConnectivity.clear();
-            mesh.cellOffsets.clear();
-            mesh.cellTypes.clear();
+            auto topo = std::make_shared<UnstructuredTopology>();
+            topo->cellOffsets.push_back(0);
             mesh.unstructuredVolumeCellCount = 0;
             int idx = 0;
             for (int c = 0; c < numCells; ++c) {
@@ -1062,10 +1061,11 @@ private:
                 int n = static_cast<int>(rawCellData[idx++]);
                 if (n < 0 || idx + n > static_cast<int>(rawCellData.size())) break;
                 for (int i = 0; i < n; ++i) {
-                    mesh.cellConnectivity.push_back(static_cast<std::uint32_t>(rawCellData[idx + i]));
+                    topo->cellConnectivity.push_back(static_cast<std::uint32_t>(rawCellData[idx + i]));
                 }
                 idx += n;
-                mesh.cellOffsets.push_back(static_cast<std::uint32_t>(mesh.cellConnectivity.size()));
+                topo->cellOffsets.push_back(
+                    static_cast<std::uint32_t>(topo->cellConnectivity.size()));
                 std::uint8_t type = 0;
                 if (c < static_cast<int>(cellTypes.size())) type = static_cast<std::uint8_t>(cellTypes[c]);
                 if (type == 0) {
@@ -1074,9 +1074,10 @@ private:
                     else if (n == 6) type = cell_topology::kWedge;
                     else if (n == 8) type = cell_topology::kHexahedron;
                 }
-                mesh.cellTypes.push_back(type);
+                topo->cellTypes.push_back(type);
                 if (cell_topology::isVolumeCell(type)) ++mesh.unstructuredVolumeCellCount;
             }
+            mesh.topology = std::move(topo);
         }
         else if (datasetType == "STRUCTURED_GRID") {
             if (!mesh.vertices.empty()) {

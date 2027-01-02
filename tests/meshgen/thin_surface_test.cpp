@@ -1,4 +1,4 @@
-// STAR stage 5/7: Thin Surface Processing ??? flat/step surface detection + coarsening.
+// Stage 5/7: Thin Surface Processing ??? flat/step surface detection + coarsening.
 #include "doctest/doctest.h"
 
 #include "meshgen/thin_surface.h"

@@ -259,7 +259,16 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
                                     bool licTransparent,
                                     bool deferTransparent) {
     MeshPassResult result;
-    activate(state, colormap);
+    const bool useComputeCrinkle = state.clipEnabled && state.crinkleClipMode
+        && state.showSurface && state.surfaceOpacity >= 1.0f && !state.showLic
+        && meshManager.canClipCull();
+    if (useComputeCrinkle) {
+        RenderRenderState basicState = state;
+        basicState.crinkleClipMode = false; // compute already culled the faces
+        activate(basicState, colormap);
+    } else {
+        activate(state, colormap);
+    }
     // Volume meshes: while clipping, draw every cell face (not just the skin)
     // so the cut goes through the interior, and let the clip shader keep whole
     // cells in crinkle mode. Falls back to the skin when there is no volume
@@ -294,7 +303,18 @@ MeshPassResult MeshPass::drawCommon(const RenderRenderState& state,
             dropVolumeFlag();
             drawOverlays(state, ubo, drawList, drawVerts, cellEdges, cellDraw, volumeClip, volumeBounds, meshManager);
         } else if (opaque) {
-            drawOpaque(state, cellDraw);
+            bool drewCrinkle = false;
+            if (volumeClip && useComputeCrinkle) {
+                const glm::vec4 clipY(state.clipHeightX, state.clipHeightY, state.clipHeightZ, 0.0f);
+                const glm::vec4 clipEn(state.clipEnabledX ? 1.0f : 0.0f,
+                                       state.clipEnabledY ? 1.0f : 0.0f,
+                                       state.clipEnabledZ ? 1.0f : 0.0f, 0.0f);
+                const glm::vec4 invert(state.invertX ? 1.0f : 0.0f,
+                                       state.invertY ? 1.0f : 0.0f,
+                                       state.invertZ ? 1.0f : 0.0f, 0.0f);
+                drewCrinkle = meshManager.drawCrinkleVolume(clipY, clipEn, invert);
+            }
+            if (!drewCrinkle) drawOpaque(state, cellDraw);
             dropVolumeFlag();
             drawOverlays(state, ubo, drawList, drawVerts, cellEdges, cellDraw, volumeClip, volumeBounds, meshManager);
         } else if (licTransparent || !deferTransparent || !m_oitAvailable) {

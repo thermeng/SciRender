@@ -30,13 +30,19 @@ VolumeMeshResult generateVolumeMesh(const SurfaceMesh& surface, const SizeField&
         ps.layers.nLayers = cfg.prismLayerCount;
         ps.layers.expansionRatio = cfg.prismExpansion;
         ps.layers.totalThickness = cfg.prismThicknessTotal;
+        ps.layers.firstLayerThickness = cfg.prismFirstLayerThickness;
+        ps.layers.firstAspectRatio = cfg.prismFirstAspectRatio;
         ps.layers.minThicknessPct = cfg.prismMinThicknessPct;
         ps.layers.gapFillPct = cfg.prismGapFillPct;
         ps.layers.maxFaceThicknessRatio = cfg.prismMaxLayerEdge;
         ps.layers.extrudeInward = false; // into the fluid
         ps.sizeField = &sizes;
+        ps.coreFill = cfg.coreFill;
+        ps.remeshBoxFaces = cfg.remeshBoxFaces;
+        ps.boxSurface = cfg.boxSurface;
         ps.hMax = cfg.hMax;
         ps.seed = cfg.seed;
+        ps.boxPatchNames = cfg.boxPatchNames;
 
         PrismVolumeReport r;
         out.mesh = generatePrismVolumeMesh(surface, cfg.domainMin, cfg.domainMax, ps, r);
@@ -46,6 +52,12 @@ VolumeMeshResult generateVolumeMesh(const SurfaceMesh& surface, const SizeField&
         fillCommon(out.report, out.mesh, r);
         out.report.prismCells = r.prismCells;
         out.report.tetCells = r.tetCells;
+        out.report.polyhedraCells = r.polyhedraCells;
+        out.report.boxFillPoints = r.boxFillPoints;
+        out.report.refinedPoints = r.refinedPoints;
+        out.report.smoothedPoints = r.smoothedPoints;
+        out.report.advFrontPoints = r.advFrontPoints;
+        out.report.improvedFlips = r.improvedFlips;
         out.report.layers = r.layers;
         out.report.layersRequested = r.layersRequested;
         out.report.layersScheduled = r.layersScheduled;
@@ -64,6 +76,8 @@ VolumeMeshResult generateVolumeMesh(const SurfaceMesh& surface, const SizeField&
         out.report.collapsedLayers = r.collapsedLayers;
         out.report.frontRecovered = r.frontRecovered;
         out.report.frontTriangles = r.frontTriangles;
+        out.report.frontConstrainedKept = r.frontConstrainedKept;
+        out.report.frontConstrainedTotal = r.frontConstrainedTotal;
         out.report.points = r.points;
         out.report.prismsSkipped = r.prismsSkipped;
         out.report.warning = r.warning;
@@ -75,6 +89,7 @@ VolumeMeshResult generateVolumeMesh(const SurfaceMesh& surface, const SizeField&
     vs.hMin = cfg.hMin; // fallback only; the field is authoritative
     vs.hMax = cfg.hMax;
     vs.seed = cfg.seed;
+    vs.boxPatchNames = cfg.boxPatchNames;
     vs.useOctreeBackground = true;
     vs.layerCount = cfg.prismLayerCount;
     vs.layerExpansion = cfg.prismExpansion;
@@ -112,8 +127,15 @@ std::string formatVolumeDetail(const UnifiedVolumeReport& report) {
            << "; requestedTotal=" << report.requestedTotalThickness
            << "; achievedTotal=" << report.achievedTotalThickness
            << (report.prismsSkipped ? "; prismsSkipped=1" : "")
+           << "; frontConstrained=" << report.frontConstrainedKept << "/"
+           << report.frontConstrainedTotal
            << "; frontRecovered=" << report.frontRecovered << "/" << report.frontTriangles
            << "; fillPoints=" << report.points;
+        if (report.boxFillPoints > 0) es << "; boxPts=" << report.boxFillPoints;
+        if (report.refinedPoints > 0) es << "; refinedPts=" << report.refinedPoints;
+        if (report.smoothedPoints > 0) es << "; smoothedPts=" << report.smoothedPoints;
+        if (report.advFrontPoints > 0) es << "; advPts=" << report.advFrontPoints;
+        if (report.improvedFlips > 0) es << "; improvedFlips=" << report.improvedFlips;
         if (!report.warning.empty()) es << "; warning=" << report.warning;
         return es.str();
     }

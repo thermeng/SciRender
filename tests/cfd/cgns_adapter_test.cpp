@@ -87,8 +87,12 @@ TEST_CASE("cfd.cgns.loadmesh_produces_solver_and_render_mesh") {
     CHECK(rm.fileFormat == "CGNS");
     CHECK(rm.hasUnstructuredVolumeCells());
     CHECK(rm.unstructuredVolumeCellCount == 8);
-    CHECK(rm.cellConnectivity.size() == 8 * 8);
-    for (std::uint8_t t : rm.cellTypes) CHECK(t == cell_topology::kHexahedron);
+    REQUIRE(rm.topology);
+    CHECK(rm.topology->cellConnectivity.size() == 8 * 8);
+    for (std::uint8_t t : rm.topology->cellTypes)
+        CHECK(t == cell_topology::kHexahedron);
+    // The render mesh shares the solver mesh's topology block.
+    CHECK(rm.topology.get() == res.mesh3->topology().get());
     CHECK(volume::eligible(rm));
 }
 
@@ -111,7 +115,7 @@ TEST_CASE("cfd.cgns.polyhedral_3d_cube") {
     CHECK_FALSE(res.renderMesh->cellCenters.empty());
 }
 
-// Real-world 2D polygonal mesh (STAR-CCM+ flavor: NGON cells, count-prefixed
+// Real-world 2D polygonal mesh (NGON cells, count-prefixed
 // connectivity without ElementStartOffset, BAR_2 boundary sections).
 TEST_CASE("cfd.cgns.polyhedral_2d_loads") {
     test_support::requireSample("cfd/PolyCavity.cgns");
@@ -232,6 +236,30 @@ TEST_CASE("cfd.cgns.polyhedral_3d_volume_and_iso") {
     CHECK(isosurface::canExtract(rm));
     auto iso = isosurface::extractIsosurface(rm, {0.0f});
     CHECK_FALSE(iso.vertices.empty());
+}
+
+// The lazy volume-faces builder must outlive the caller's solver-mesh handle:
+// releasing MeshLoadResult's mesh (only the RenderMesh survives) must not
+// silently drop crinkle/volume display geometry.
+TEST_CASE("cfd.cgns.volume_faces_survive_solver_mesh_release") {
+    const std::string dir = SCIRENDER_TEST_TMP_DIR;
+    std::filesystem::create_directories(dir);
+    const std::string path = dir + "/cgns_volume_faces_cube.cgns";
+    cgns_fixtures::writeHexCube(path);
+
+    auto res = cfd::loadMesh(path);
+    REQUIRE_MESSAGE(res.error.empty(), res.error);
+    REQUIRE(res.mesh3);
+    REQUIRE(res.renderMesh);
+    CHECK(res.mesh3->nCells() == 8);
+
+    auto rm = res.renderMesh;
+    res = cfd::MeshLoadResult{}; // release solver mesh + result; keep only rm
+
+    auto vf = rm->getOrBuildVolumeFaces();
+    REQUIRE(vf);
+    CHECK(vf->cellBounds.size() == 8 * 6);
+    CHECK_FALSE(vf->vertices.empty());
 }
 
 #else

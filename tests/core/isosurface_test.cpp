@@ -308,6 +308,8 @@ RenderMesh makeUnstructuredHexGrid(int n, double cx, double cy, double cz) {
                 const double dx = x - cx, dy = y - cy, dz = z - cz;
                 m.scalars[i] = static_cast<float>(dx * dx + dy * dy + dz * dz);
             }
+    auto topo = std::make_shared<UnstructuredTopology>();
+    topo->cellOffsets.push_back(0);
     for (int z = 0; z + 1 < n; ++z)
         for (int y = 0; y + 1 < n; ++y)
             for (int x = 0; x + 1 < n; ++x) {
@@ -317,11 +319,13 @@ RenderMesh makeUnstructuredHexGrid(int n, double cx, double cy, double cz) {
                     node(x, y, z + 1),     node(x + 1, y, z + 1),
                     node(x + 1, y + 1, z + 1), node(x, y + 1, z + 1),
                 };
-                for (uint32_t v : c) m.cellConnectivity.push_back(v);
-                m.cellOffsets.push_back(static_cast<uint32_t>(m.cellConnectivity.size()));
-                m.cellTypes.push_back(12);
+                for (uint32_t v : c) topo->cellConnectivity.push_back(v);
+                topo->cellOffsets.push_back(
+                    static_cast<uint32_t>(topo->cellConnectivity.size()));
+                topo->cellTypes.push_back(12);
                 ++m.unstructuredVolumeCellCount;
             }
+    m.topology = std::move(topo);
     m.scalarName = "d2";
     m.availableScalarNames = {"d2"};
     mesh_utils::computeBounds(m);
@@ -439,9 +443,13 @@ TEST_CASE("core.isosurface.unstructured_single_tet") {
     m.vertices = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
     m.scalars = {0.0f, 0.0f, 0.0f, 1.0f};
     m.scalarName = "s";
-    m.cellConnectivity = {0, 1, 2, 3};
-    m.cellOffsets = {4};
-    m.cellTypes = {10};
+    {
+        auto t = std::make_shared<UnstructuredTopology>();
+        t->cellConnectivity = {0, 1, 2, 3};
+        t->cellOffsets = {0, 4};
+        t->cellTypes = {10};
+        m.topology = std::move(t);
+    }
     m.unstructuredVolumeCellCount = 1;
     mesh_utils::computeBounds(m);
 
@@ -467,9 +475,13 @@ TEST_CASE("core.isosurface.unstructured_rejects_2d") {
     m.vertices = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0};
     m.scalars = {0.0f, 1.0f, 2.0f, 3.0f};
     m.scalarName = "s";
-    m.cellConnectivity = {0, 1, 2, 3};
-    m.cellOffsets = {4};
-    m.cellTypes = {9};
+    {
+        auto t = std::make_shared<UnstructuredTopology>();
+        t->cellConnectivity = {0, 1, 2, 3};
+        t->cellOffsets = {0, 4};
+        t->cellTypes = {9};
+        m.topology = std::move(t);
+    }
     m.unstructuredVolumeCellCount = 0;
     mesh_utils::computeBounds(m);
 

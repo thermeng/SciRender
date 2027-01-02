@@ -1,4 +1,4 @@
-// STAR stage 5/7: Curve Remeshing — curved feature chain detection + subdivision.
+// Stage 5/7: Curve Remeshing — curved feature chain detection + subdivision.
 #include "doctest/doctest.h"
 
 #include "meshgen/curve_remesh.h"

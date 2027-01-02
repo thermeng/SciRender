@@ -172,15 +172,16 @@ bool LeastSquaresEstimator::buildNeighborsStructured(){
 }
 
 bool LeastSquaresEstimator::buildNeighborsFromTopology(){
-    const auto& conn = m_mesh->cellConnectivity;
-    const auto& off  = m_mesh->cellOffsets;
-    if (conn.empty()||off.empty()) return false;
+    if (!m_mesh->topology || !m_mesh->topology->hasCells()) return false;
+    const auto& topo = *m_mesh->topology;
+    const auto& conn = topo.cellConnectivity;
+    const auto& off  = topo.cellOffsets; // nCells+1 start offsets
     m_neighbors.assign(m_pointCount, {});
     // For each cell, connect its points fully (clique)
-    uint32_t start=0;
-    for (size_t c=0;c<off.size();++c){
-        uint32_t end = off[c];
-        if (end>conn.size()) return false;
+    for (size_t c=0;c+1<off.size();++c){
+        uint32_t start = off[c];
+        uint32_t end = off[c+1];
+        if (end>conn.size() || start>end) return false;
         for (uint32_t a=start;a<end;++a){
             uint32_t pa = conn[a];
             if (pa>=m_pointCount) continue;
@@ -190,7 +191,6 @@ bool LeastSquaresEstimator::buildNeighborsFromTopology(){
                 m_neighbors[pa].push_back(pb);
             }
         }
-        start=end;
     }
     // dedup + cap
     for (auto &nb: m_neighbors){

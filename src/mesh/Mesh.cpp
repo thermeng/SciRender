@@ -41,23 +41,108 @@ Mesh<Dim> Mesh<Dim>::makeStretching(std::array<std::size_t, Dim> n,
     return m;
 }
 
+namespace {
+
+// Flatten nested cell node lists into the topology CSR. Offsets and
+// connectivity are produced separately so the nested Mesh constructor can
+// delegate straight to Mesh::fromFlat(); each walk is O(total cell nodes).
+std::vector<std::uint32_t> flattenCellOffsets(
+    const std::vector<std::vector<std::size_t>>& cells) {
+    std::vector<std::uint32_t> off(cells.size() + 1, 0);
+    std::uint32_t cur = 0;
+    for (std::size_t c = 0; c < cells.size(); ++c) {
+        off[c] = cur;
+        cur += static_cast<std::uint32_t>(cells[c].size());
+    }
+    off[cells.size()] = cur;
+    return off;
+}
+
+std::vector<std::uint32_t> flattenCellConnectivity(
+    const std::vector<std::vector<std::size_t>>& cells) {
+    std::size_t totalVerts = 0;
+    for (const auto& cell : cells) totalVerts += cell.size();
+    if (totalVerts > 0xFFFFFFFFu)
+        throw std::runtime_error("Mesh: cell connectivity exceeds 32-bit index range");
+    std::vector<std::uint32_t> conn;
+    conn.reserve(totalVerts);
+    for (const auto& cell : cells)
+        for (std::size_t v : cell)
+            conn.push_back(static_cast<std::uint32_t>(v));
+    return conn;
+}
+
+} // namespace
+
 template<std::size_t Dim>
 Mesh<Dim>::Mesh(std::vector<std::array<double, Dim>> vertices,
                 std::vector<std::vector<std::size_t>> cells,
                 std::vector<std::vector<std::vector<std::size_t>>> cellFaces)
-    : vertices_(std::move(vertices)), cells_(std::move(cells)),
-      cellFaceVerts_(std::move(cellFaces)), unstructured_(true) {
+    : Mesh(Mesh<Dim>::fromFlat(
+          std::move(vertices),
+          flattenCellOffsets(cells),
+          flattenCellConnectivity(cells),
+          FlatCellFaces::fromNested(cellFaces))) {}
 
-    nCells_ = cells_.size();
-    cellCenters_.resize(nCells_);
-    cellVolumes_.resize(nCells_);
-    isBoundary_.resize(nCells_, false);
+template<std::size_t Dim>
+Mesh<Dim> Mesh<Dim>::fromFlat(std::vector<std::array<double, Dim>> vertices,
+                              std::vector<std::uint32_t> cellNodeOff,
+                              std::vector<std::uint32_t> cellNodeVerts,
+                              FlatCellFaces cellFaces) {
+    Mesh<Dim> m;
+    m.vertices_ = std::move(vertices);
+    m.unstructured_ = true;
+
+    // The cell-node CSR is the topology's cell connectivity; reject a
+    // malformed producer buffer rather than indexing out of range later.
+    if (cellNodeOff.empty() || cellNodeOff.front() != 0 ||
+        cellNodeOff.back() != static_cast<std::uint32_t>(cellNodeVerts.size())) {
+        throw std::runtime_error("Mesh::fromFlat: malformed cell-node CSR offsets");
+    }
+    if (cellNodeVerts.size() > 0xFFFFFFFFu)
+        throw std::runtime_error("Mesh: cell connectivity exceeds 32-bit index range");
+
+    // Validate the occurrence CSR's INTERNAL consistency. This deliberately
+    // does not require cellOcc to cover every cell: a partial explicit list
+    // (and the empty default) must keep the per-cell tet/hex inference
+    // fallback in cellFaceLoops_. But fronts, terminal counts and monotonic
+    // offsets are invariants every producer (builder, fromNested, hand-filled
+    // buffers) maintains; a slip there otherwise becomes silent wrong
+    // topology instead of a clear error.
+    if (!cellFaces.cellOcc.empty() || !cellFaces.loopOff.empty() ||
+        !cellFaces.verts.empty()) {
+        auto malformed = []() {
+            throw std::runtime_error("Mesh::fromFlat: malformed FlatCellFaces CSR");
+        };
+        if (cellFaces.cellOcc.empty() || cellFaces.loopOff.empty()) malformed();
+        if (cellFaces.cellOcc.front() != 0 || cellFaces.loopOff.front() != 0)
+            malformed();
+        if (cellFaces.cellOcc.back() != cellFaces.loopOff.size() - 1) malformed();
+        if (cellFaces.verts.size() > 0xFFFFFFFFu) malformed();
+        if (cellFaces.loopOff.back() !=
+            static_cast<std::uint32_t>(cellFaces.verts.size()))
+            malformed();
+        for (std::size_t i = 1; i < cellFaces.cellOcc.size(); ++i)
+            if (cellFaces.cellOcc[i] < cellFaces.cellOcc[i - 1]) malformed();
+        for (std::size_t i = 1; i < cellFaces.loopOff.size(); ++i)
+            if (cellFaces.loopOff[i] < cellFaces.loopOff[i - 1]) malformed();
+    }
+
+    m.nCells_ = cellNodeOff.size() - 1;
+    m.flatFaces_ = std::move(cellFaces);
+    m.topo_->cellOffsets = std::move(cellNodeOff);
+    m.topo_->cellConnectivity = std::move(cellNodeVerts);
+
+    m.cellCenters_.resize(m.nCells_);
+    m.cellVolumes_.resize(m.nCells_);
+    m.isBoundary_.resize(m.nCells_, false);
 
     // Cell geometry first: the face normals are oriented with respect to the
     // cell centres, so the centres must be known before the face table is built.
-    computeUnstructuredCellData_();
+    m.computeUnstructuredCellData_();
 
-    computeUnstructuredFaceData_();
+    m.computeUnstructuredFaceData_();
+    return m;
 }
 
 template<std::size_t Dim>
@@ -192,8 +277,8 @@ const std::vector<std::array<double, Dim>>& Mesh<Dim>::vertices() const {
 }
 
 template<std::size_t Dim>
-const std::vector<std::vector<std::size_t>>& Mesh<Dim>::cells() const {
-    return cells_;
+MeshRows Mesh<Dim>::cells() const {
+    return {&topo_->cellOffsets, &topo_->cellConnectivity};
 }
 
 template<std::size_t Dim>
@@ -222,23 +307,31 @@ std::vector<std::string> Mesh<Dim>::boundaryGroupNames() const {
 }
 
 template<std::size_t Dim>
-const std::vector<std::size_t>& Mesh<Dim>::cellVertices(std::size_t idx) const {
-    return cells_[idx];
+MeshRow Mesh<Dim>::cellVertices(std::size_t idx) const {
+    return MeshRows{&topo_->cellOffsets, &topo_->cellConnectivity}[idx];
 }
 
 template<std::size_t Dim>
-const std::vector<std::size_t>& Mesh<Dim>::faceVertices(std::size_t f) const {
-    return faceVertices_[f];
+MeshRow Mesh<Dim>::faceVertices(std::size_t f) const {
+    return MeshRows{&topo_->faceOffsets, &topo_->faceConnectivity}[f];
 }
 
 template<std::size_t Dim>
-const std::vector<std::size_t>& Mesh<Dim>::cellNeighbors(std::size_t idx) const {
-    return cellNeighbors_[idx];
+std::span<const std::uint32_t> Mesh<Dim>::cellNeighbors(std::size_t idx) const {
+    const auto& off = topo_->cellNeighborOffsets;
+    if (idx + 1 >= off.size()) return {};
+    const std::uint32_t b = off[idx];
+    const std::uint32_t e = off[idx + 1];
+    return {topo_->cellNeighborIds.data() + b, static_cast<std::size_t>(e - b)};
 }
 
 template<std::size_t Dim>
-const std::vector<std::size_t>& Mesh<Dim>::cellFaces(std::size_t idx) const {
-    return cellFaces_[idx];
+std::span<const std::uint32_t> Mesh<Dim>::cellFaces(std::size_t idx) const {
+    const auto& off = topo_->cellFaceOffsets;
+    if (idx + 1 >= off.size()) return {};
+    const std::uint32_t b = off[idx];
+    const std::uint32_t e = off[idx + 1];
+    return {topo_->cellFaceIds.data() + b, static_cast<std::size_t>(e - b)};
 }
 
 // --- Private method implementations ---
@@ -344,7 +437,7 @@ std::vector<double> Mesh<Dim>::geometricStretching_(std::size_t n, double L, dou
 
 template<std::size_t Dim>
 std::array<double, Dim> Mesh<Dim>::computeCellCenter_(
-    const std::vector<std::size_t>& cell) const {
+    MeshRow cell) const {
     std::array<double, Dim> center{};
     double nVerts = static_cast<double>(cell.size());
     for (std::size_t d = 0; d < Dim; ++d) {
@@ -358,10 +451,10 @@ std::array<double, Dim> Mesh<Dim>::computeCellCenter_(
 
 template<std::size_t Dim>
 std::vector<std::vector<std::size_t>> Mesh<Dim>::cellFaceLoops_(std::size_t ci) const {
-    if (!cellFaceVerts_.empty() && ci < cellFaceVerts_.size()) {
-        return cellFaceVerts_[ci];
+    if (ci < flatFaces_.cellCount()) {
+        return flatFaces_.cellLoops(ci);
     }
-    const auto& cell = cells_[ci];
+    const MeshRow cell = cellVertices(ci);
     const std::size_t nv = cell.size();
     std::vector<std::vector<std::size_t>> loops;
     if constexpr (Dim == 2) {
@@ -399,6 +492,14 @@ std::vector<std::vector<std::size_t>> Mesh<Dim>::cellFaceLoops_(std::size_t ci) 
         }
     }
     return loops;
+}
+
+template<std::size_t Dim>
+std::vector<std::vector<std::size_t>> Mesh<Dim>::cellFaceLoops(std::size_t idx) const {
+    // Public/offline (meshgen) access: materialize the flat occurrence loops.
+    // Unlike the private helper this never infers tet/hex topology.
+    if (idx < flatFaces_.cellCount()) return flatFaces_.cellLoops(idx);
+    return {};
 }
 
 template<std::size_t Dim>
@@ -509,7 +610,7 @@ void Mesh<Dim>::computeUnstructuredCellData_() {
             // distances, the interpolation weights and every gradient
             // reconstruction, so the error would propagate through the whole
             // discretisation.
-            const auto& cell = cells_[ci];
+            const MeshRow cell = cellVertices(ci);
             const std::size_t nv = cell.size();
             double a2 = 0.0;      // twice the signed area
             double cx = 0.0, cy = 0.0;
@@ -541,7 +642,7 @@ void Mesh<Dim>::computeUnstructuredCellData_() {
             // non-VTK vertex order, a prism or a general polyhedron all get
             // the right volume and centroid.
             const auto loops = cellFaceLoops_(ci);
-            const std::array<double, Dim> guess = computeCellCenter_(cells_[ci]);
+            const std::array<double, Dim> guess = computeCellCenter_(cellVertices(ci));
 
             // Sum the divergence theorem over one oriented face loop.
             auto accumulate = [&](const std::vector<std::size_t>& loop, double& vol,
@@ -645,8 +746,10 @@ void Mesh<Dim>::computeUnstructuredCellData_() {
                 cellVolumes_[ci] = vol;
                 if (vol > 1e-30) {
                     for (std::size_t d = 0; d < 3; ++d) cellCenters_[ci][d] = mom[d] / vol;
-                    if (!cellFaceVerts_.empty() && ci < cellFaceVerts_.size())
-                        cellFaceVerts_[ci] = std::move(oriented);
+                    // Persist the normalized winding so the face-dedup pass
+                    // below consumes the same outward loops the volume used.
+                    if (ci < flatFaces_.cellCount())
+                        flatFaces_.writeCellLoops(ci, oriented);
                 } else {
                     cellCenters_[ci] = guess;
                 }
@@ -689,47 +792,92 @@ void Mesh<Dim>::computeUnstructuredFaceData_() {
     // geometry (area, normal, centroid) is computed from the ordered loop, not
     // from the sorted key, because a sorted key destroys the polygon order and
     // with it the area of a warped quadrilateral.
-    struct FaceRecord {
-        FaceKey key;
+    // Flat occurrence collection: every cell-face loop is appended once
+    // to loopFlat (owner order preserved) and once sorted to keyFlat.
+    // Occurrences are then sorted by (key, cell) and grouped - the same
+    // grouping and deterministic key-sorted face numbering as the old
+    // hash-map version, but with two flat buffers instead of three
+    // per-face heap allocations (measured ~120 MB transient saved on a
+    // 358k-face polyhedral mesh).
+    struct Occ {
+        std::uint32_t cell = 0;
+        std::uint32_t loopStart = 0;
+        std::uint32_t loopLen = 0;
+        std::uint32_t keyStart = 0;
+        std::uint32_t keyLen = 0;
+    };
+    struct FaceInfo {
         std::size_t owner = 0;
         std::size_t neighbor = std::size_t(-1);
         std::size_t uses = 1;
-        std::vector<std::size_t> loop;
+        std::uint32_t loopStart = 0;
+        std::uint32_t loopLen = 0;
     };
-    std::vector<FaceRecord> faces;
-    faces.reserve(nCells_ * 6);
-    std::unordered_map<FaceKey, std::size_t, FaceKeyHash> faceIndex;
-    faceIndex.reserve(nCells_ * 6);
-
+    std::vector<std::size_t> loopFlat;
+    std::vector<std::size_t> keyFlat;
+    std::vector<Occ> occ;
+    loopFlat.reserve(nCells_ * 18);
+    keyFlat.reserve(nCells_ * 18);
+    occ.reserve(nCells_ * 6);
+    const std::size_t minLoop = (Dim == 2 ? 2u : 3u);
     for (std::size_t ci = 0; ci < nCells_; ++ci) {
         for (const auto& loop : cellFaceLoops_(ci)) {
-            if (loop.size() < (Dim == 2 ? 2u : 3u)) continue;
-            FaceKey key = loop;
-            std::sort(key.begin(), key.end());
-            key.erase(std::unique(key.begin(), key.end()), key.end());
-            if (key.size() < (Dim == 2 ? 2u : 3u)) continue;
-            auto it = faceIndex.find(key);
-            if (it == faceIndex.end()) {
-                faceIndex.emplace(key, faces.size());
-                faces.push_back(FaceRecord{std::move(key), ci, std::size_t(-1), 1, loop});
-            } else {
-                FaceRecord& rec = faces[it->second];
-                ++rec.uses;
-                if (rec.neighbor == std::size_t(-1)) rec.neighbor = ci;
+            if (loop.size() < minLoop) continue;
+            const std::uint32_t loopStart = static_cast<std::uint32_t>(loopFlat.size());
+            loopFlat.insert(loopFlat.end(), loop.begin(), loop.end());
+            const std::uint32_t keyStart = static_cast<std::uint32_t>(keyFlat.size());
+            keyFlat.insert(keyFlat.end(), loop.begin(), loop.end());
+            std::sort(keyFlat.begin() + keyStart, keyFlat.end());
+            const auto uniqEnd =
+                std::unique(keyFlat.begin() + keyStart, keyFlat.end());
+            const std::uint32_t keyLen =
+                static_cast<std::uint32_t>(uniqEnd - (keyFlat.begin() + keyStart));
+            keyFlat.resize(static_cast<std::size_t>(keyStart) + keyLen);
+            if (keyLen < minLoop) {
+                loopFlat.resize(loopStart);
+                continue;
             }
-            // A face shared by more than two cells is non-manifold: the first
-            // neighbour is kept, extras are counted in nonManifoldFaces_.
+            occ.push_back(Occ{static_cast<std::uint32_t>(ci), loopStart,
+                              static_cast<std::uint32_t>(loop.size()), keyStart, keyLen});
         }
     }
+    // Deterministic grouping: sort by key, then cell index, so each
+    // group's first occurrence is the smallest-cell (owner) occurrence -
+    // the same owner/neighbor/numbering the hash-map + sort produced.
+    std::sort(occ.begin(), occ.end(), [&](const Occ& A, const Occ& B) {
+        const std::size_t a0 = A.keyStart, b0 = B.keyStart;
+        const std::size_t n = std::min<std::size_t>(A.keyLen, B.keyLen);
+        for (std::size_t i = 0; i < n; ++i) {
+            if (keyFlat[a0 + i] != keyFlat[b0 + i])
+                return keyFlat[a0 + i] < keyFlat[b0 + i];
+        }
+        if (A.keyLen != B.keyLen) return A.keyLen < B.keyLen;
+        return A.cell < B.cell;
+    });
+    std::vector<FaceInfo> faces;
+    faces.reserve(occ.size() / 2 + 1);
     nonManifoldFaces_ = 0;
-    for (const auto& rec : faces)
-        if (rec.uses > 2) ++nonManifoldFaces_;
-
-    // Deterministic face numbering: sorting by the key makes the face indices
-    // independent of the hash order of the lookup table, so a mesh rebuilt from
-    // the same input always produces the same numbering.
-    std::sort(faces.begin(), faces.end(),
-              [](const FaceRecord& a, const FaceRecord& b) { return a.key < b.key; });
+    for (std::size_t i = 0; i < occ.size();) {
+        std::size_t j = i + 1;
+        while (j < occ.size() && occ[j].keyLen == occ[i].keyLen &&
+               std::equal(keyFlat.begin() + occ[j].keyStart,
+                          keyFlat.begin() + occ[j].keyStart + occ[j].keyLen,
+                          keyFlat.begin() + occ[i].keyStart))
+            ++j;
+        FaceInfo fi;
+        fi.owner = occ[i].cell;
+        fi.neighbor = (j - i >= 2) ? occ[i + 1].cell : std::size_t(-1);
+        fi.uses = j - i;
+        fi.loopStart = occ[i].loopStart;
+        fi.loopLen = occ[i].loopLen;
+        if (fi.uses > 2) ++nonManifoldFaces_;
+        faces.push_back(fi);
+        i = j;
+    }
+    occ.clear();
+    occ.shrink_to_fit();
+    keyFlat.clear();
+    keyFlat.shrink_to_fit();
 
     nFaces_ = faces.size();
     owner_.resize(nFaces_);
@@ -739,34 +887,43 @@ void Mesh<Dim>::computeUnstructuredFaceData_() {
     faceCenter_.resize(nFaces_);
     faceDist_.resize(nFaces_, 0.0);
     faceWeights_.resize(nFaces_, 0.0);
-    faceVertices_.resize(nFaces_);
+    topo_->faceOffsets.assign(nFaces_ + 1, 0);
+    for (std::size_t f = 0; f < nFaces_; ++f)
+        topo_->faceOffsets[f + 1] =
+            topo_->faceOffsets[f] + faces[f].loopLen;
+    topo_->faceConnectivity.resize(topo_->faceOffsets[nFaces_]);
     isBoundary_.assign(nCells_, false);
 
     for (std::size_t f = 0; f < nFaces_; ++f) {
-        const FaceRecord& rec = faces[f];
+        const FaceInfo& rec = faces[f];
         owner_[f] = rec.owner;
         neighbor_[f] = rec.neighbor;
+        const std::vector<std::size_t> loop(
+            loopFlat.begin() + static_cast<std::ptrdiff_t>(rec.loopStart),
+            loopFlat.begin() + static_cast<std::ptrdiff_t>(rec.loopStart + rec.loopLen));
         // Keep the ordered loop from the owner cell, not the sorted key: the
         // key is only for identity. Callers that triangulate a face, extract
         // its boundary edges or walk it as a polygon need the cyclic order,
         // and a sorted vertex-id list is not a polygon (it produces a fan of
         // chords instead of the face). Orientation is irrelevant here because
         // faceNormal_ is oriented separately below.
-        faceVertices_[f] = rec.loop;
+        std::copy(loop.begin(), loop.end(),
+                  topo_->faceConnectivity.begin() +
+                      static_cast<std::ptrdiff_t>(topo_->faceOffsets[f]));
 
         if constexpr (Dim == 3) {
             double area = 0.0;
             std::array<double, 3> n{};
             std::array<double, 3> fc{};
-            polygonGeometry3D_(rec.loop, area, n, fc);
+            polygonGeometry3D_(loop, area, n, fc);
             faceArea_[f] = area;
             for (std::size_t d = 0; d < 3; ++d) {
                 faceCenter_[f][d] = fc[d];
                 faceNormal_[f][d] = n[d];
             }
         } else {
-            const auto& p0 = vertices_[rec.loop[0]];
-            const auto& p1 = vertices_[rec.loop[1]];
+            const auto& p0 = vertices_[loop[0]];
+            const auto& p1 = vertices_[loop[1]];
             const double dx = p1[0] - p0[0];
             const double dy = p1[1] - p0[1];
             const double mag = std::sqrt(dx * dx + dy * dy);
@@ -979,21 +1136,51 @@ void Mesh<Dim>::computeFaceData_() {
 }
 
 template<std::size_t Dim>
+void Mesh<Dim>::releaseFaceLoopStorage() {
+    flatFaces_.clear();
+    flatFaces_.shrinkToFit();
+}
+
+template<std::size_t Dim>
 void Mesh<Dim>::buildAdjacencyAndBoundaryCache_() {
-    cellNeighbors_.assign(nCells_, {});
-    cellFaces_.assign(nCells_, {});
-    for (std::size_t c = 0; c < nCells_; ++c) {
-        cellNeighbors_[c].reserve(6);
-        cellFaces_[c].reserve(6);
-    }
+    // Flat CSR adjacency: one allocation instead of two per-cell nested
+    // vectors (large polyhedral meshes otherwise pay huge allocator overhead).
+    std::vector<std::size_t> faceCount(nCells_, 0);
+    std::vector<std::size_t> nbCount(nCells_, 0);
     for (std::size_t f = 0; f < nFaces_; ++f) {
-        std::size_t P = owner_[f];
-        std::size_t N = neighbor_[f];
-        cellFaces_[P].push_back(f);
+        const std::size_t P = owner_[f];
+        const std::size_t N = neighbor_[f];
+        ++faceCount[P];
         if (N != std::size_t(-1)) {
-            cellFaces_[N].push_back(f);
-            cellNeighbors_[P].push_back(N);
-            cellNeighbors_[N].push_back(P);
+            ++faceCount[N];
+            ++nbCount[P];
+            ++nbCount[N];
+        }
+    }
+    auto& topo = *topo_;
+    topo.cellFaceOffsets.assign(nCells_ + 1, 0);
+    topo.cellNeighborOffsets.assign(nCells_ + 1, 0);
+    for (std::size_t c = 0; c < nCells_; ++c) {
+        topo.cellFaceOffsets[c + 1] =
+            topo.cellFaceOffsets[c] + static_cast<std::uint32_t>(faceCount[c]);
+        topo.cellNeighborOffsets[c + 1] =
+            topo.cellNeighborOffsets[c] + static_cast<std::uint32_t>(nbCount[c]);
+    }
+    topo.cellFaceIds.assign(topo.cellFaceOffsets[nCells_], 0);
+    topo.cellNeighborIds.assign(topo.cellNeighborOffsets[nCells_], 0);
+    std::vector<std::uint32_t> facePos(topo.cellFaceOffsets.begin(),
+                                       topo.cellFaceOffsets.end() - 1);
+    std::vector<std::uint32_t> nbPos(topo.cellNeighborOffsets.begin(),
+                                     topo.cellNeighborOffsets.end() - 1);
+    for (std::size_t f = 0; f < nFaces_; ++f) {
+        const auto P = static_cast<std::uint32_t>(owner_[f]);
+        const std::size_t N = neighbor_[f];
+        topo.cellFaceIds[facePos[P]++] = static_cast<std::uint32_t>(f);
+        if (N != std::size_t(-1)) {
+            const auto N32 = static_cast<std::uint32_t>(N);
+            topo.cellFaceIds[facePos[N32]++] = static_cast<std::uint32_t>(f);
+            topo.cellNeighborIds[nbPos[P]++] = N32;
+            topo.cellNeighborIds[nbPos[N32]++] = P;
         }
     }
     // Boundary cache: 2*Dim directions

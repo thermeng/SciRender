@@ -58,10 +58,43 @@ MeshPipelineResult runMeshPipeline(SurfaceMesh& input, const MeshPipelineOptions
                          " nestedSolids=" + std::to_string(norm.nestedSolids) +
                          " materialVolume=" + std::to_string(norm.materialVolume);
 
-    // 4. One shared size field for the remesh and the volume fill.
+    // 4. Surface remesh. The wall is remeshed on its own - the exact
+    //    same staged remesh the Remesh Preview shows - so the preview
+    //    surface IS the volume mesh's wall patch (workflow: the
+    //    surface mesh becomes the boundary verbatim). The domain box
+    //    shell is remeshed separately at the farfield size and passed
+    //    to the fill as seed points. (Previously wall+box were remeshed
+    //    as one union surface with per-vertex base sizes and split back
+    //    by on-plane vertex classification; the union size field capped
+    //    wall vertices at Base Size, sizing flat wall regions
+    //    differently from the preview - measured 2668 preview triangles
+    //    vs a 2424-triangle wall patch at identical settings - and the
+    //    split could misassign triangles near box planes.)
     SurfaceMesh work = input;
     const SizeField sizes(work, opts.domainMin, opts.domainMax, opts.sizeField);
-    RemeshStagedReport staged = remeshSurfaceStaged(work, sizes, opts.remesh, opts.remeshStages);
+    SurfaceMesh boxPart;
+    bool haveBoxPart = false;
+    RemeshStagedReport staged;
+    staged = remeshSurfaceStaged(work, sizes, opts.remesh, opts.remeshStages);
+    if (opts.volumeMesh && opts.prismFront && opts.remeshBoxFaces) {
+        const double domDx = opts.domainMax[0] - opts.domainMin[0];
+        const double domDy = opts.domainMax[1] - opts.domainMin[1];
+        const double domDz = opts.domainMax[2] - opts.domainMin[2];
+        const double domExtent = std::max({domDx, domDy, domDz});
+        const double domDiag = std::sqrt(domDx * domDx + domDy * domDy + domDz * domDz);
+        const double cfgHMax = opts.sizeField.hMax > 0.0 ? opts.sizeField.hMax : 0.08 * domDiag;
+        const double boxTarget = std::max(cfgHMax, domExtent / 100.0);
+        SurfaceMesh shell = makeBoxShellSurface(opts.domainMin, opts.domainMax, boxTarget);
+        SizeFieldLimits blim;
+        blim.hMin = boxTarget;
+        blim.hMax = boxTarget;
+        const SizeField boxSizes(shell, opts.domainMin, opts.domainMax, blim);
+        remeshSurfaceStaged(shell, boxSizes, opts.remesh, opts.remeshStages);
+        if (!shell.tris.empty()) {
+            boxPart = std::move(shell);
+            haveBoxPart = true;
+        }
+    }
     res.surface = std::move(work);
     res.staged = staged;
     res.remesh = staged.final;
@@ -98,12 +131,18 @@ MeshPipelineResult runMeshPipeline(SurfaceMesh& input, const MeshPipelineOptions
     vcfg.hMax = opts.sizeField.hMax;
     vcfg.seed = seed;
     vcfg.prismFront = opts.prismFront;
+    vcfg.coreFill = opts.coreFill;
+    vcfg.remeshBoxFaces = opts.remeshBoxFaces;
+    vcfg.boxSurface = haveBoxPart ? &boxPart : nullptr;
     vcfg.prismLayerCount = opts.prismLayerCount;
     vcfg.prismExpansion = opts.prismExpansion;
     vcfg.prismThicknessTotal = opts.prismThicknessTotal;
+    vcfg.prismFirstLayerThickness = opts.prismFirstLayerThickness;
+    vcfg.prismFirstAspectRatio = opts.prismFirstAspectRatio;
     vcfg.prismMinThicknessPct = opts.prismMinThicknessPct;
     vcfg.prismGapFillPct = opts.prismGapFillPct;
     vcfg.prismMaxLayerEdge = opts.prismMaxLayerEdge;
+    vcfg.boxPatchNames = opts.boxPatchNames;
 
     auto vres = generateVolumeMesh(res.surface, sizes, vcfg);
     res.volume = std::move(vres);

@@ -28,13 +28,19 @@ struct VolumeMeshConfig {
     double hMax = 0.0;
     std::array<double, 3> seed{};
     bool prismFront = true;
+    CoreFillMode coreFill = CoreFillMode::Tetrahedral; // prism-front core fill
+    bool remeshBoxFaces = false; // prism-front: remesh box faces into the fill
+    const SurfaceMesh* boxSurface = nullptr; // union-remeshed box shell (optional)
     // Prism knobs (layerCount 0 disables boundary-layer prisms).
     int prismLayerCount = 0;
     double prismExpansion = 1.2;
     double prismThicknessTotal = 0.0;
+    double prismFirstLayerThickness = 0.0; // 0 = derive from total
+    double prismFirstAspectRatio = 0.0;    // >0: aspect-ratio offset mode
     double prismMinThicknessPct = 10.0;
     double prismGapFillPct = 30.0;
     double prismMaxLayerEdge = 0.0;
+    std::array<std::string, 6> boxPatchNames{};
 };
 
 struct UnifiedVolumeReport {
@@ -53,6 +59,12 @@ struct UnifiedVolumeReport {
     // Prism-front extras.
     std::size_t prismCells = 0;
     std::size_t tetCells = 0;
+    std::size_t polyhedraCells = 0;
+    std::size_t boxFillPoints = 0;
+    std::size_t refinedPoints = 0;
+    std::size_t smoothedPoints = 0;
+    std::size_t advFrontPoints = 0;
+    std::size_t improvedFlips = 0;
     std::size_t layers = 0;
     std::size_t layersRequested = 0;
     std::size_t layersScheduled = 0;
@@ -65,6 +77,8 @@ struct UnifiedVolumeReport {
     std::size_t zeroLayerVertices = 0;
     std::size_t frontRecovered = 0;
     std::size_t frontTriangles = 0;
+    std::size_t frontConstrainedKept = 0;
+    std::size_t frontConstrainedTotal = 0;
     std::size_t points = 0;
     std::size_t collapsedLayers = 0;
     double zeroLayerAreaFraction = 0.0;

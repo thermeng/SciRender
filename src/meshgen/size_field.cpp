@@ -213,13 +213,31 @@ SizeField::SizeField(const SurfaceMesh& s, const std::array<double, 3>& domMn,
             curvLimit_[v] = lim;
         }
     }
+    if (lim.vertexBaseSizes.size() == surf_.verts.size()) {
+        vbase_.assign(surf_.verts.size(), hMin_);
+        for (std::size_t v = 0; v < surf_.verts.size(); ++v) {
+            const double b = lim.vertexBaseSizes[v];
+            if (b > 0.0 && std::isfinite(b)) vbase_[v] = b;
+        }
+    }
     // Per-vertex surface size with curvature (floored to [hMin,hMax]) and a
     // deterministic neighbor-gradation pass (h_i <= g*h_j) when enabled.
     vsize_.assign(surf_.verts.size(), hMax_);
-    for (std::size_t v = 0; v < surf_.verts.size(); ++v)
-        vsize_[v] = std::isfinite(curvLimit_[v])
-                        ? std::clamp(curvLimit_[v], hFloor_, hMax_)
+    for (std::size_t v = 0; v < surf_.verts.size(); ++v) {
+        if (!vbase_.empty() && vbase_[v] > hMin_) {
+            // Explicit farfield base (e.g. union box shell): the curvature
+            // estimator invents curvature at sharp box edges from averaged
+            // vertex normals, which would drag the shell target down and
+            // gradation would spread it across the faces. Honor the base.
+            vsize_[v] = std::clamp(vbase_[v], hFloor_, hMax_);
+            continue;
+        }
+        double limV = curvLimit_[v];
+        if (!vbase_.empty()) limV = std::min(limV, vbase_[v]);
+        vsize_[v] = std::isfinite(limV)
+                        ? std::clamp(limV, hFloor_, hMax_)
                         : hMax_; // flat (infinite curvLimit) -> coarse hMax
+    }
     if (gradationRate_ > 1.0 && !surf_.tris.empty())
         gradationPass(vsize_, gradationRate_, hFloor_, hMax_, surf_);
     // Proximity refinement (reference Surface Proximity Properties): target
@@ -265,7 +283,7 @@ double SizeField::sizeAt(const std::array<double, 3>& p) const {
     // re-queried it (twice when both ran).
     const bool needTri =
         (curvatureAngle_ > 0.0 || maxChordal_ > 0.0 || gradationRate_ > 1.0 || proxOn_ ||
-         lfsScale_ > 0.0) &&
+         lfsScale_ > 0.0 || !vbase_.empty()) &&
         !surf_.tris.empty();
     std::uint32_t tid = UINT32_MAX;
     const double d = needTri ? index_.distanceCappedWithTriangle(p, dCap_, &tid)
@@ -276,6 +294,18 @@ double SizeField::sizeAt(const std::array<double, 3>& p) const {
     // triangle's vertices into the graded base (never below the hMin floor
     // via the clamp). Flat regions (curvLimit inf) leave the base untouched.
     double s = base;
+    if (!vbase_.empty() && tid != UINT32_MAX) {
+        // Union field: grow from the closest triangle's minimum per-vertex
+        // base along the distance instead of the global hMin law.
+        double bLoc = std::numeric_limits<double>::infinity();
+        for (const auto v : surf_.tris[tid]) bLoc = std::min(bLoc, vbase_[v]);
+        if (bLoc > 0.0 && bLoc < std::numeric_limits<double>::infinity()) {
+            const double g = volumeGrowthRate_ > 0.0
+                                 ? bLoc * std::pow(volumeGrowthRate_, d / bLoc)
+                                 : bLoc * (1.0 + growth_ * d / bLoc);
+            s = std::clamp(g, hFloor_, hMax_);
+        }
+    }
     if ((curvatureAngle_ > 0.0 || maxChordal_ > 0.0 || gradationRate_ > 1.0 || proxOn_) &&
         tid != UINT32_MAX) {
         double cl = std::numeric_limits<double>::infinity();
@@ -304,6 +334,32 @@ double SizeField::sizeAt(const std::array<double, 3>& p) const {
     // targets and emit near-degenerate triangles. Still allows genuine
     // thin-feature refinement down to 2x below hMin.
     return std::min(s, std::max(local, hFloor_ * 0.5));
+}
+
+
+double expectedTriangleCount(const SurfaceMesh& s, const SizeField& sizes) {
+    double total = 0.0;
+    const double kEquilateral = std::sqrt(3.0) / 4.0; // A(h) = kEquilateral * h^2
+    for (const auto& t : s.tris) {
+        if (t[0] >= s.verts.size() || t[1] >= s.verts.size() || t[2] >= s.verts.size())
+            continue; // malformed triangle: no area, no estimate
+        const auto& a = s.verts[t[0]];
+        const auto& b = s.verts[t[1]];
+        const auto& c = s.verts[t[2]];
+        const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const double area = 0.5 * std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) +
+                                            (uz * vx - ux * vz) * (uz * vx - ux * vz) +
+                                            (ux * vy - uy * vx) * (ux * vy - uy * vx));
+        if (!(area > 0.0)) continue;
+        const std::array<double, 3> centroid{(a[0] + b[0] + c[0]) / 3.0,
+                                             (a[1] + b[1] + c[1]) / 3.0,
+                                             (a[2] + b[2] + c[2]) / 3.0};
+        const double h = sizes.sizeAt(centroid);
+        if (!(h > 0.0) || !std::isfinite(h)) continue;
+        total += area / (kEquilateral * h * h);
+    }
+    return total;
 }
 
 

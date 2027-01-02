@@ -197,7 +197,7 @@ void AMGHierarchy::build(const SparseMatrix& A, std::size_t hash) {
             const int n = static_cast<int>(level.rows());
             std::vector<int> agg;
             const int nCoarse = aggregateGreedy(level, groupSize, agg);
-            // Fluent User Guide 26.5.1: stop before a level with fewer than
+            // Stop before a level with too few rows:
             // three equations. Do not add that level to the hierarchy.
             if (nCoarse >= n || nCoarse < 3) break;
             aggMaps_.push_back(std::move(agg));
@@ -608,7 +608,7 @@ void AMGHierarchy::flexCycleImpl_(int level, const Eigen::VectorXd& b,
     const int maxRelaxations = std::max(
         0, (level == 0) ? config_.flexMaxFineRelaxations
                         : config_.flexMaxCoarseRelaxations);
-    // Fluent 33.13.3: Sweeps = number of smoothing applications per relaxation.
+    // Sweeps = number of smoothing applications per relaxation.
     const int sweepsPerRelaxation = std::max(1, config_.flexMaxSweeps);
 
     const bool hasTranspose = lev.AT.rows() == n && lev.AT.nonZeros() > 0;

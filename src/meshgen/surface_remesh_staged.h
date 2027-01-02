@@ -52,6 +52,12 @@ struct RemeshStageReport {
     std::size_t splits = 0;
     std::size_t collapses = 0;
     std::size_t flips = 0;
+    std::size_t flipBatches = 0;
+    std::size_t flipFinalBatchSwaps = 0;
+    int smoothIters = 0;
+    std::string smoothStopReason;
+    double smoothDeltaWorstQ = 0.0;
+    double smoothDeltaMinAngleDeg = 0.0;
     double maxDeviation = 0.0;
     // Stage 1/7 Fix Edge Folds: overlapping face pairs repaired.
     std::size_t foldFacesFixed = 0;
@@ -100,6 +106,14 @@ struct RemeshStagedReport {
     std::size_t keptStage = 0;          // index into stages (last is "post")
     bool keptFromInput = false;
     std::string keepReason;
+    // Resolved-sizing diagnostic for the input surface (MW-P1-1): the
+    // size field's effective target/floor/max and absolute chordal cap,
+    // plus the area-weighted expected triangle count at those sizes.
+    double expectedTriangles = 0.0;
+    double resolvedChordalError = 0.0;
+    double resolvedHMin = 0.0;
+    double resolvedHFloor = 0.0;
+    double resolvedHMax = 0.0;
 };
 
 namespace remesh_staged_detail {

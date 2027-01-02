@@ -555,7 +555,7 @@ void BBoxOverlay::draw(const RenderRenderState& state, const glm::mat4& view, co
         return units * gh;
     };
 
-    // ParaView-style placement: for each axis, label the two edges
+    // Standard placement: for each axis, label the two edges
     // whose projected midpoints lie farthest from the projected box
     // centre (the silhouette pair from the current viewpoint — robust
     // under any orbit, unlike per-axis sign flips). Labels offset

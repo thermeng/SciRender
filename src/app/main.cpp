@@ -103,7 +103,7 @@ int main(int argc, char *argv[]) {
     }
 
     MainWindow window;
-    window.show();
+    window.showMaximized();
 
     if (std::getenv("SCIRENDER_DEBUG")) qDebug() << "[LAUNCH DIAGNOSTIC 4/4] MainWindow created and shown.";
 

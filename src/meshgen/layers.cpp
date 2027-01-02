@@ -265,6 +265,8 @@ std::string validateBoundaryLayerSettings(const BoundaryLayerSettings& s) {
         return "boundary layers: layerRetries must be >= 0";
     if (s.totalThickness < 0.0 || s.firstLayerThickness < 0.0)
         return "boundary layers: thicknesses must be >= 0";
+    if (!std::isfinite(s.firstAspectRatio) || s.firstAspectRatio < 0.0)
+        return "boundary layers: firstAspectRatio must be finite and >= 0 (0 = off)";
     return {};
 }
 
@@ -299,19 +301,55 @@ BoundaryLayerMesh buildBoundaryLayers(const SurfaceMesh& wall,
                                        wallMax[2] - wallMin[2]});
     double totalThickness = settings.totalThickness;
     double firstLayerThickness = settings.firstLayerThickness;
-    if (firstLayerThickness == 0.0 && totalThickness == 0.0)
+    if (firstLayerThickness == 0.0 && totalThickness == 0.0 &&
+        !(settings.firstAspectRatio > 0.0))
         totalThickness = 0.01 * wallExtent;
 
     // Layer schedule: total = t1 (1 + r + r^2 + ...).
+    double series = 0.0;
+    for (int l = 0; l < settings.nLayers; ++l)
+        series += std::pow(settings.expansionRatio, l);
     double t1 = firstLayerThickness;
-    if (!(t1 > 0.0)) {
-        double series = 0.0;
-        for (int l = 0; l < settings.nLayers; ++l)
-            series += std::pow(settings.expansionRatio, l);
+    if (!(t1 > 0.0) && !(settings.firstAspectRatio > 0.0)) {
         if (!(totalThickness > 0.0) || series <= 0.0)
             return fail("boundary layers: thickness must be > 0");
         t1 = totalThickness / series;
     }
+    // Per-vertex first thickness: aspect-ratio offset derives it from the
+    // local mean incident edge length; otherwise the scalar schedule.
+    std::vector<double> t1PerVertex(wall.verts.size(), t1);
+    if (settings.firstAspectRatio > 0.0) {
+        std::vector<double> esum(wall.verts.size(), 0.0);
+        std::vector<int> ecnt(wall.verts.size(), 0);
+        for (const auto& t : wall.tris)
+            for (int e = 0; e < 3; ++e) {
+                const std::uint32_t a = t[static_cast<std::size_t>(e)];
+                const std::uint32_t b = t[static_cast<std::size_t>((e + 1) % 3)];
+                const double dx = wall.verts[a][0] - wall.verts[b][0];
+                const double dy = wall.verts[a][1] - wall.verts[b][1];
+                const double dz = wall.verts[a][2] - wall.verts[b][2];
+                const double len = std::sqrt(dx * dx + dy * dy + dz * dz);
+                esum[a] += len;
+                ecnt[a] += 1;
+                esum[b] += len;
+                ecnt[b] += 1;
+            }
+        const double fallback =
+            totalThickness > 0.0 && series > 0.0 ? totalThickness / series : 0.01 * wallExtent;
+        for (std::size_t v = 0; v < wall.verts.size(); ++v) {
+            const double avg = ecnt[v] > 0 ? esum[v] / ecnt[v] : fallback;
+            t1PerVertex[v] = avg / settings.firstAspectRatio;
+        }
+        double sumT1 = 0.0;
+        for (const double x : t1PerVertex) sumT1 += x;
+        t1 = wall.verts.empty() ? 0.0 : sumT1 / static_cast<double>(wall.verts.size());
+    }
+    auto cumAt = [&](std::size_t v, int s) {
+        if (s <= 0) return 0.0;
+        const double r = settings.expansionRatio;
+        const double tv = t1PerVertex[v];
+        return r == 1.0 ? tv * s : tv * (std::pow(r, s) - 1.0) / (r - 1.0);
+    };
     std::vector<double> layerThickness(static_cast<std::size_t>(settings.nLayers));
     std::vector<double> cumulative(static_cast<std::size_t>(settings.nLayers) + 1, 0.0);
     for (int l = 0; l < settings.nLayers; ++l) {
@@ -470,29 +508,28 @@ BoundaryLayerMesh buildBoundaryLayers(const SurfaceMesh& wall,
     report.minSupportedThickness = minSupported;
     // Minimum-thickness floor: a stack thinner than this share of the
     // schedule's total is retracted to zero rather than left as a sliver.
-    const double floorRef = cumulative.back();
     double minFirstLayer = std::numeric_limits<double>::infinity();
     for (std::size_t v = 0; v < wall.verts.size(); ++v) {
+        const double totalV = cumAt(v, settings.nLayers);
         int s = 0;
         double offset = 0.0;
         for (int l = 0; l < settings.nLayers; ++l) {
-            const double t = layerThickness[static_cast<std::size_t>(l)];
+            const double t = t1PerVertex[v] * std::pow(settings.expansionRatio, l);
             if (offset + t > maxPlaneDistance[v] + 1e-12) break;
             offset += t;
             ++s;
         }
         if (s > 0 && settings.minThicknessPct > 0.0 &&
-            cumulative[static_cast<std::size_t>(s)] <
-                settings.minThicknessPct / 100.0 * floorRef)
+            cumAt(v, s) < settings.minThicknessPct / 100.0 * totalV)
             s = 0;
         // A hole in the boundary layer is worse than a locally thinner one:
         // where the requested first layer does not fit but the room is above
         // the floor, build a compressed first layer instead of nothing. The
         // node offset already clamps it to maxPlaneDistance[v].
-        if (s == 0 && maxPlaneDistance[v] >= settings.minThicknessPct / 100.0 * floorRef)
+        if (s == 0 && maxPlaneDistance[v] >= settings.minThicknessPct / 100.0 * totalV)
             s = 1;
         if (s > 0)
-            minFirstLayer = std::min(minFirstLayer, std::min(cumulative[1], maxPlaneDistance[v]));
+            minFirstLayer = std::min(minFirstLayer, std::min(cumAt(v, 1), maxPlaneDistance[v]));
         supported[v] = s;
         report.collapsedLayers += static_cast<std::size_t>(settings.nLayers - s);
         if (s == 0) ++report.zeroLayerVertices;
@@ -500,7 +537,7 @@ BoundaryLayerMesh buildBoundaryLayers(const SurfaceMesh& wall,
             minBuilt = std::min(minBuilt, s);
             minBuiltThickness = std::min(
                 minBuiltThickness,
-                std::min(cumulative[static_cast<std::size_t>(s)], maxPlaneDistance[v]));
+                std::min(cumAt(v, s), maxPlaneDistance[v]));
         }
         maxSupported = std::max(maxSupported, s);
     }
@@ -537,7 +574,7 @@ BoundaryLayerMesh buildBoundaryLayers(const SurfaceMesh& wall,
             (static_cast<std::uint64_t>(v) << 8) | static_cast<std::uint64_t>(level);
         const auto it = ids.find(key);
         if (it != ids.end()) return it->second;
-        const double offset = std::min(cumulative[static_cast<std::size_t>(level)], maxPlaneDistance[v]);
+        const double offset = std::min(cumAt(v, level), maxPlaneDistance[v]);
         const auto id = static_cast<std::uint32_t>(positions.size());
         const double dir = settings.extrudeInward ? -1.0 : 1.0;
         const double scale = std::max(1e-12, offsetScale[v]);

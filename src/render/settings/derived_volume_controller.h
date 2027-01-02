@@ -26,6 +26,8 @@ public:
     // Rebuilds when the topology changed; a repeated call with the same mesh
     // (e.g. a scalar-only frame) is a no-op.
     void setCurrentMesh(std::shared_ptr<const RenderMesh> mesh);
+    // Demand gate: build the grid only once volume/slice display actually needs it.
+    void setActive(bool active);
     void clear();
     void poll();
 
@@ -51,4 +53,6 @@ private:
     std::shared_ptr<const volume::DerivedGrid> m_grid;
     uint64_t m_token = 0;       // bumped for every launch / clear
     uint64_t m_signature = 0;   // topology of m_mesh, 0 = not eligible
+    bool m_active = false;      // volume/slices currently need the grid
+    bool m_inFlight = false;
 };

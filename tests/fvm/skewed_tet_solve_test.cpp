@@ -180,7 +180,7 @@ ProbeResult runProbe(bool jittered) {
         r.minBoundaryArea = std::min(r.minBoundaryArea, mesh.faceArea(f));
     }
 
-    // OpenFOAM-style non-orthogonality: the angle between the face normal and
+    // Non-orthogonality: the angle between the face normal and
     // the line joining the two cell centres.
     for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
         if (mesh.neighbor(f) == std::size_t(-1)) continue;

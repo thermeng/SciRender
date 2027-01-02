@@ -530,11 +530,16 @@ ANSYSMeshReader<Dim>::reconstructCells(
 // ============================================================================
 
 template<std::size_t Dim>
-std::vector<std::vector<std::vector<std::size_t>>>
-ANSYSMeshReader<Dim>::reconstructCellFaces(
+void ANSYSMeshReader<Dim>::appendCellFacesFlat(
     const std::vector<FaceRecord>& faces,
-    std::size_t cellCount) {
+    std::size_t cellCount,
+    const std::vector<std::vector<std::size_t>>& cellVertices,
+    FlatCellFaces& outCellFaces) {
 
+    // Same cell -> face-record grouping as the old nested reconstructor:
+    // each face appends to its right cell first, then its left cell, so the
+    // per-cell loop order (ascending face record, right-before-left on a
+    // degenerate face) is unchanged.
     std::vector<std::vector<std::size_t>> cellToFaces(cellCount);
     for (std::size_t i = 0; i < faces.size(); ++i) {
         const auto& f = faces[i];
@@ -546,14 +551,16 @@ ANSYSMeshReader<Dim>::reconstructCellFaces(
         }
     }
 
-    std::vector<std::vector<std::vector<std::size_t>>> cellFaces(cellCount);
+    outCellFaces.start(cellCount);
     for (std::size_t c = 0; c < cellCount; ++c) {
-        cellFaces[c].reserve(cellToFaces[c].size());
+        // Match read()'s compaction: reconstructed-empty cells produce no
+        // Mesh cell and therefore no occurrence range.
+        if (c < cellVertices.size() && cellVertices[c].empty()) continue;
         for (std::size_t fi : cellToFaces[c]) {
-            cellFaces[c].push_back(faces[fi].vertices);
+            outCellFaces.appendLoop(faces[fi].vertices);
         }
+        outCellFaces.finishCell();
     }
-    return cellFaces;
 }
 
 // ============================================================================
@@ -572,7 +579,8 @@ ANSYSMeshReader<Dim>::extractBoundaryGroups(
     std::size_t nFaces = mesh.nFaces();
     std::map<std::vector<std::size_t>, std::size_t> faceVertexToIdx;
     for (std::size_t fi = 0; fi < nFaces; ++fi) {
-        auto verts = mesh.faceVertices(fi);
+        const auto fvRow = mesh.faceVertices(fi);
+        std::vector<std::size_t> verts(fvRow.begin(), fvRow.end());
         std::sort(verts.begin(), verts.end());
         faceVertexToIdx[verts] = fi;
     }
@@ -703,29 +711,34 @@ ANSYSMeshReader<Dim>::read(const std::string& filename) {
     }
 
     auto cellVerts = reconstructCells(state.faces, state.totalCells, state.vertices);
-    auto cellFaces = reconstructCellFaces(state.faces, state.totalCells);
+
+    // Compact the reconstructed cells into the flat cell-node CSR with the
+    // same keep predicate the old meshCells loop used (empty reconstructed
+    // cells are dropped). appendCellFacesFlat compacts the occurrence CSR with
+    // the identical predicate, so cell rows stay aligned.
+    std::vector<std::uint32_t> cellNodeOff{0};
+    std::vector<std::uint32_t> cellNodeVerts;
+    cellNodeOff.reserve(cellVerts.size() + 1);
+    for (const auto& cv : cellVerts) {
+        if (cv.empty()) continue;
+        for (std::size_t v : cv)
+            cellNodeVerts.push_back(static_cast<std::uint32_t>(v));
+        cellNodeOff.push_back(static_cast<std::uint32_t>(cellNodeVerts.size()));
+    }
+
+    if (cellNodeOff.size() <= 1) {
+        throw std::runtime_error("ANSYSMeshReader: cell reconstruction produced no valid cells");
+    }
+
+    FlatCellFaces cellFaceFlat;
+    appendCellFacesFlat(state.faces, state.totalCells, cellVerts, cellFaceFlat);
 
     // The explicit face topology keeps the element node order irrelevant: the
     // mesh builds its faces from the face records instead of assuming a VTK
     // element layout that this format does not use.
-    std::vector<std::vector<std::size_t>> meshCells;
-    std::vector<std::vector<std::vector<std::size_t>>> meshCellFaces;
-    meshCells.reserve(cellVerts.size());
-    meshCellFaces.reserve(cellVerts.size());
-    for (std::size_t c = 0; c < cellVerts.size(); ++c) {
-        if (cellVerts[c].empty()) continue;
-        meshCells.push_back(std::move(cellVerts[c]));
-        // The face list must follow the SAME cells as the vertex list, so it
-        // is filtered with the same predicate.
-        meshCellFaces.push_back(c < cellFaces.size() ? cellFaces[c]
-                                                     : std::vector<std::vector<std::size_t>>{});
-    }
-
-    if (meshCells.empty()) {
-        throw std::runtime_error("ANSYSMeshReader: cell reconstruction produced no valid cells");
-    }
-
-    Mesh<Dim> mesh(state.vertices, meshCells, meshCellFaces);
+    Mesh<Dim> mesh = Mesh<Dim>::fromFlat(
+        state.vertices, std::move(cellNodeOff),
+        std::move(cellNodeVerts), std::move(cellFaceFlat));
 
     auto boundaryGroups = extractBoundaryGroups(
         mesh, state.faces, state.zoneNames, state.zoneTypes, state.faceZoneTypes);

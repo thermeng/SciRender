@@ -11,13 +11,14 @@ std::uint64_t DerivedVolumeController::topologySignature(const RenderMesh& mesh)
     // AABB. Scalar contents are deliberately excluded.
     std::uint64_t h = 1469598103934665603ull;
     h = mesh_utils::hashBytes(mesh.vertices.data(), mesh.vertices.size() * sizeof(float), h);
-    h = mesh_utils::hashBytes(mesh.cellConnectivity.data(),
-                              mesh.cellConnectivity.size() * sizeof(std::uint32_t), h);
-    h = mesh_utils::hashBytes(mesh.cellTypes.data(),
-                              mesh.cellTypes.size() * sizeof(std::uint8_t), h);
-    if (!mesh.cellOffsets.empty()) {
-        h = mesh_utils::hashBytes(mesh.cellOffsets.data(),
-                                  mesh.cellOffsets.size() * sizeof(std::uint32_t), h);
+    if (mesh.topology) {
+        const auto& t = *mesh.topology;
+        h = mesh_utils::hashBytes(t.cellConnectivity.data(),
+                                  t.cellConnectivity.size() * sizeof(std::uint32_t), h);
+        h = mesh_utils::hashBytes(t.cellTypes.data(),
+                                  t.cellTypes.size() * sizeof(std::uint8_t), h);
+        h = mesh_utils::hashBytes(t.cellOffsets.data(),
+                                  t.cellOffsets.size() * sizeof(std::uint32_t), h);
     }
     h = mesh_utils::hashBytes(&mesh.bounds, sizeof(mesh.bounds), h);
     return h ? h : 1;
@@ -34,7 +35,18 @@ void DerivedVolumeController::setCurrentMesh(std::shared_ptr<const RenderMesh> m
         return;
     }
 
-    const std::uint64_t sig = topologySignature(*mesh);
+    // O(1) identity fast path: per-frame result RenderMeshes are copies that
+    // share the same immutable topology block (and geometry). Reuse the
+    // cached signature instead of re-hashing all vertices/connectivity. A
+    // genuinely new/changed mesh carries a different block and is hashed.
+    const UnstructuredTopology* prevTopo =
+        (m_mesh && m_mesh->topology) ? m_mesh->topology.get() : nullptr;
+    const UnstructuredTopology* thisTopo =
+        mesh->topology ? mesh->topology.get() : nullptr;
+    const std::uint64_t sig =
+        (prevTopo != nullptr && prevTopo == thisTopo && m_signature != 0)
+            ? m_signature
+            : topologySignature(*mesh);
     m_mesh = std::move(mesh);
     // Same topology (a re-solved frame, or a scalar-only refresh): the built or
     // in-flight grid is still valid. Re-publish it: Renderer::uploadMesh drops
@@ -48,11 +60,23 @@ void DerivedVolumeController::setCurrentMesh(std::shared_ptr<const RenderMesh> m
 
     m_signature = sig;
     m_grid.reset(); // a new topology invalidates the previous grid
-    launch();
+    if (m_active) launch();
+}
+
+void DerivedVolumeController::setActive(bool active) {
+    if (active == m_active) return;
+    m_active = active;
+    if (!m_active) return;
+    if (m_grid) {
+        m_renderer.setPendingDerivedVolume(m_grid);
+    } else if (m_mesh && m_signature != 0 && !m_inFlight) {
+        launch();
+    }
 }
 
 void DerivedVolumeController::launch() {
     const uint64_t token = ++m_token;
+    m_inFlight = true;
     const auto meshPtr = m_mesh;
     auto queue = m_queue;
     std::thread([meshPtr, token, queue]() mutable {
@@ -75,8 +99,9 @@ void DerivedVolumeController::poll() {
 
 void DerivedVolumeController::handleResult(BuildResult&& result) {
     if (result.token != m_token) return; // superseded by a newer mesh / clear
+    m_inFlight = false;
     m_grid = result.grid;
-    m_renderer.setPendingDerivedVolume(std::move(result.grid));
+    if (m_active) m_renderer.setPendingDerivedVolume(std::move(result.grid));
     if (onBuilt) onBuilt();
 }
 
@@ -86,5 +111,7 @@ void DerivedVolumeController::clear() {
     m_mesh.reset();
     m_grid.reset();
     m_signature = 0;
+    m_active = false;
+    m_inFlight = false;
     m_renderer.setPendingDerivedVolume(nullptr);
 }

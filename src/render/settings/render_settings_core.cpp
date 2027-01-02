@@ -19,6 +19,9 @@ void RenderSettingsCore::setStore(ISettingsStore* store) {
 void RenderSettingsCore::poll() {
     m_isoController.poll();
     m_sectionController.poll();
+    const bool needVoxelGrid = m_state.clipEnabled || m_state.showVolume
+                               || m_state.anySlicePlaneEnabled();
+    m_derivedVolumeController.setActive(needVoxelGrid);
     m_derivedVolumeController.poll();
     m_animController.poll();
 }

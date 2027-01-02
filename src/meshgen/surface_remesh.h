@@ -58,6 +58,8 @@ struct RemeshLimits {
     double minAngleFloorDeg = 5.0; // hard floor: never CREATE a triangle below this (anti-degenerate/sliver)
     double featureAngleDeg = 45.0;
     int iterations = 5;
+    int flipMaxBatches = 12; // bounded flip sweeps until a batch swaps nothing
+    int smoothMaxIterations = 8; // quality-stage bounded smooth-loop cap
     double maxAreaDrift = 1e-2; // ok requires area drift <= this fraction
 };
 
@@ -65,6 +67,15 @@ struct RemeshReport {
     std::size_t splits = 0;
     std::size_t collapses = 0;
     std::size_t flips = 0;
+    // Flip-convergence bookkeeping (last flipPhase call on a cumulative
+    // report): batches run and swaps in the final batch (0 = settled).
+    std::size_t flipBatches = 0;
+    std::size_t flipFinalBatchSwaps = 0;
+    // Bounded smooth-loop bookkeeping (quality stage; 0/empty elsewhere).
+    int smoothIters = 0;
+    std::string smoothStopReason; // plateau / zero-motion / cap / no-change
+    double smoothDeltaWorstQ = 0.0;
+    double smoothDeltaMinAngleDeg = 0.0;
     double areaBefore = 0.0;
     double areaAfter = 0.0;
     double minAngleBeforeDeg = 0.0;
@@ -99,5 +110,10 @@ struct RemeshReport {
 
 RemeshReport remeshSurface(SurfaceMesh& surf, const SizeField& sizes,
                                   const RemeshLimits& lim = {});
+
+// Axis-aligned box shell (6 faces, outward orientation) grid-seeded at
+// ~target spacing per axis, for union surface remeshing / farfield seeding.
+SurfaceMesh makeBoxShellSurface(const std::array<double, 3>& mn,
+                                const std::array<double, 3>& mx, double target);
 
 } // namespace meshgen

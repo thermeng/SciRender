@@ -1,0 +1,67 @@
+#version 460 core
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer CellBounds {
+    float cellBounds[];
+};
+layout(std430, binding = 1) readonly buffer SrcIndices {
+    uint srcIndices[];
+};
+layout(std430, binding = 2) readonly buffer CellA {
+    uint cellA[];
+};
+layout(std430, binding = 3) readonly buffer CellB {
+    uint cellB[];
+};
+layout(std430, binding = 4) writeonly buffer OutIndices {
+    uint outIndices[];
+};
+layout(std430, binding = 5) buffer Indirect {
+    uint count;
+    uint instanceCount;
+    uint firstIndex;
+    uint baseVertex;
+    uint baseInstance;
+};
+
+uniform vec4 uClipY;
+uniform vec4 uClipEn;
+uniform vec4 uInvert;
+uniform uint uTriCount;
+
+bool cellBehind(uint id, int axis, float clip, bool invert) {
+    if (id == 0xffffffffu) return true;
+    uint base = 6u * id + uint(axis);
+    float lo = cellBounds[base];
+    float hi = cellBounds[base + 3u];
+    return invert ? (hi < clip) : (lo > clip);
+}
+
+void main() {
+    uint t = gl_GlobalInvocationID.x;
+    if (t >= uTriCount) return;
+
+    uint i0 = srcIndices[3u * t];
+    uint i1 = srcIndices[3u * t + 1u];
+    uint i2 = srcIndices[3u * t + 2u];
+    uint a = cellA[i0];
+    uint b = cellB[i0];
+
+    bool cull = false;
+    for (int axis = 0; axis < 3; ++axis) {
+        float en = axis == 0 ? uClipEn.x : (axis == 1 ? uClipEn.y : uClipEn.z);
+        if (en < 0.5) continue;
+        float clip = axis == 0 ? uClipY.x : (axis == 1 ? uClipY.y : uClipY.z);
+        bool inv = (axis == 0 ? uInvert.x : (axis == 1 ? uInvert.y : uInvert.z)) > 0.5;
+        if (cellBehind(a, axis, clip, inv) && cellBehind(b, axis, clip, inv)) {
+            cull = true;
+            break;
+        }
+    }
+    if (cull) return;
+
+    uint slot = atomicAdd(count, 3u) / 3u;
+    outIndices[3u * slot] = i0;
+    outIndices[3u * slot + 1u] = i1;
+    outIndices[3u * slot + 2u] = i2;
+}

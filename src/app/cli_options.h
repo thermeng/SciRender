@@ -28,6 +28,8 @@ struct Options {
     std::optional<std::filesystem::path> meshStl;
     std::optional<double> baseSize;     // hMin / Base Size (0 = auto)
     std::optional<int> prismLayers;     // 0 disables prisms
+    bool octree = false;                // Octree volume backend (default: prism-front)
+    bool polyhedra = false;             // Prism-front Polyhedra core fill (default: tetrahedral)
 };
 
 // True when argv contains a known CLI option, i.e. the process must run the

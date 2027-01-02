@@ -111,6 +111,8 @@ int runHeadlessMesh(const Options& options) {
     req.preloadedSurface = surf;
     if (options.prismLayers) req.remesh.prismLayers = (*options.prismLayers > 0);
     if (options.prismLayers) req.remesh.prismLayerCount = *options.prismLayers;
+    if (options.octree) req.volumeMesher = cfd::VolumeMesher::Octree;
+    if (options.polyhedra) req.coreFill = meshgen::CoreFillMode::Polyhedra;
     const cfd::MesherOutcome out = cfd::generateMeshFromStl(req);
     if (!out.result.error.empty()) {
         std::cerr << "Error: " << out.result.error << '\n';

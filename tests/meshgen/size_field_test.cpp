@@ -4,6 +4,7 @@
 
 #include "meshgen/classify3d.h"
 #include "meshgen/size_field.h"
+#include "meshgen/surface_remesh.h"
 
 #include "surface_fixtures.h"
 
@@ -32,7 +33,7 @@ TEST_CASE("meshgen.size_field.clamped_at_wall_and_far") {
 }
 
 TEST_CASE("meshgen.size_field.volume_growth_rate_exponential") {
-    // STAR Volume Growth Rate: size multiplies by the rate per hMin of
+    // Volume Growth Rate: size multiplies by the rate per hMin of
     // wall distance, capped at hMax (rate 1 = uniform).
     const auto box = meshgen::fixtures::boxSurface({-1, -1, -1}, {1, 1, 1});
     meshgen::SizeFieldLimits lim;
@@ -181,7 +182,7 @@ TEST_CASE("meshgen.size_field.curvature_refines_barrel_not_base") {
     const double baseNear = f.sizeAt({0.0, 0.0, -0.5});
     CHECK(barrelNear == doctest::Approx(0.349).epsilon(0.05));
     // Rim vertices are shared by the cap fan and the barrel, so a point near
-    // the flat base inherits some barrel curvature. STAR computes curvature
+    // the flat base inherits some barrel curvature. Curvature is computed
     // per CAD face and has no such leak; our per-vertex estimate does. The
     // base must still not be refined down to the barrel's own cap.
     CHECK(baseNear < 0.45);
@@ -199,6 +200,7 @@ TEST_CASE("meshgen.size_field.chordal_cap_refines_barrel") {
     lim.hMax = 10.0;
     lim.maxChordalError = 0.01; // h_chord = sqrt(8*0.01/1) ~ 0.283 for kappa~1
     const meshgen::SizeField f(cyl, {-2, -2, -1}, {2, 2, 6}, lim);
+    CHECK(f.maxChordalError() == doctest::Approx(0.01));
     const double barrelNear = f.sizeAt({1.5, 0.0, 2.5});
     const double baseNear = f.sizeAt({0.0, 0.0, -0.5});
     CHECK(barrelNear == doctest::Approx(0.283).epsilon(0.05));
@@ -353,6 +355,59 @@ TEST_CASE("meshgen.size_field.default_floor_equals_target") {
                          std::array<double, 3>{0.3, 0.3, 0.3}}) {
         CHECK(a.sizeAt(p) == doctest::Approx(c.sizeAt(p)).epsilon(1e-12));
     }
+}
+
+TEST_CASE("meshgen.size_field.expected_triangle_count_uniform") {
+    // MW-P1-1 diagnostic: E = sum(area / (sqrt(3)/4 * h^2)) at the centroid.
+    const auto s = meshgen::fixtures::icosphere(1.0, 1);
+    meshgen::SizeFieldLimits lim;
+    lim.hMin = 0.25;
+    lim.hMax = 0.25; // uniform size everywhere
+    const meshgen::SizeField f(s, {-2, -2, -2}, {2, 2, 2}, lim);
+    double area = 0.0;
+    for (const auto& t : s.tris) {
+        const auto& a = s.verts[t[0]];
+        const auto& b = s.verts[t[1]];
+        const auto& c = s.verts[t[2]];
+        const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+        const double vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        area += 0.5 * std::sqrt((uy * vz - uz * vy) * (uy * vz - uz * vy) +
+                                (uz * vx - ux * vz) * (uz * vx - ux * vz) +
+                                (ux * vy - uy * vx) * (ux * vy - uy * vx));
+    }
+    const double expected = meshgen::expectedTriangleCount(s, f);
+    CHECK(expected == doctest::Approx(area / (std::sqrt(3.0) / 4.0 * 0.25 * 0.25)).epsilon(1e-12));
+    CHECK(meshgen::expectedTriangleCount(meshgen::SurfaceMesh{}, f) == doctest::Approx(0.0));
+}
+
+TEST_CASE("meshgen.size_field.union_vertex_base_sizes") {
+    // Union surface (wall + domain box): per-vertex bases keep the box
+    // faces at farfield size instead of refining them to the wall target.
+    auto uni = meshgen::fixtures::icosphere(1.0, 2);
+    const std::size_t wallVerts = uni.verts.size();
+    const auto shell = meshgen::makeBoxShellSurface({-11, -11, -11}, {13, 11, 11}, 2.5);
+    const std::uint32_t off = static_cast<std::uint32_t>(uni.verts.size());
+    uni.verts.insert(uni.verts.end(), shell.verts.begin(), shell.verts.end());
+    for (const auto& t : shell.tris)
+        uni.tris.push_back({t[0] + off, t[1] + off, t[2] + off});
+    meshgen::SizeFieldLimits lim;
+    lim.hMin = 0.25;
+    lim.hMax = 2.5;
+    lim.hFloor = 0.025;
+    lim.gradationRate = 1.3;
+    lim.volumeGrowthRate = 1.2;
+    lim.curvatureAngleDeg = 10.0;
+    lim.vertexBaseSizes.assign(uni.verts.size(), 0.25);
+    for (std::size_t vi = wallVerts; vi < uni.verts.size(); ++vi)
+        lim.vertexBaseSizes[vi] = 2.5;
+    const meshgen::SizeField f(uni, {-11, -11, -11}, {13, 11, 11}, lim);
+    CHECK(f.sizeAt({13.0, -7.0, 0.0}) == doctest::Approx(2.5).epsilon(1e-9)); // on box face
+    CHECK(f.sizeAt({13.0, 0.5, 0.5}) == doctest::Approx(2.5).epsilon(1e-9));  // on box face
+    // On wall: curvature cap (10deg at kappa~1) below the 0.25 base.
+    const double wallSize = f.sizeAt({1.0, 0.0, 0.0});
+    CHECK(wallSize > 0.12);
+    CHECK(wallSize < 0.25);
+    CHECK(f.maxChordalError() == doctest::Approx(0.0));
 }
 
 } // TEST_SUITE("meshgen")

@@ -140,8 +140,9 @@ std::vector<uint32_t> applyPatchField(RenderMesh& rm, const std::vector<int>& tr
 }
 
 template<std::size_t Dim>
-std::shared_ptr<const RenderMesh> buildRenderMesh(const fvm::Mesh<Dim>& m,
+std::shared_ptr<const RenderMesh> buildRenderMesh(std::shared_ptr<const fvm::Mesh<Dim>> meshPtr,
                                                   const char* fileFormat = "MSH") {
+    const fvm::Mesh<Dim>& m = *meshPtr;
     using Policy = cfd::mesh_build::MeshBuildPolicy<Dim>;
 
     RenderMesh rm;
@@ -205,7 +206,16 @@ std::shared_ptr<const RenderMesh> buildRenderMesh(const fvm::Mesh<Dim>& m,
         for (std::size_t i = 2; i < rm.normals.size(); i += 3) rm.normals[i] = 1.0f;
     }
     mesh_utils::finalizeGeometrySignatures(rm);
-    if constexpr (Dim == 3) rm.volumeFaces = buildVolumeDisplayFaces(m);
+    if constexpr (Dim == 3) {
+        // Hold the solver mesh by shared ownership: per-frame result meshes
+        // are copies of this RenderMesh and may be displayed after the
+        // caller's MeshLoadResult/session handle is released. A weak capture
+        // would silently drop crinkle/volume geometry in that state (the
+        // builder would find the mesh expired and return null).
+        rm.volumeFacesBuilder = [meshPtr]() -> std::shared_ptr<RenderMesh::VolumeFaces> {
+            return buildVolumeDisplayFaces(*meshPtr);
+        };
+    }
     return std::make_shared<const RenderMesh>(std::move(rm));
 }
 
@@ -226,6 +236,23 @@ std::shared_ptr<RenderMesh::VolumeFaces> buildVolumeDisplayFaces(const fvm::Mesh
     auto vf = std::make_shared<RenderMesh::VolumeFaces>();
     constexpr auto kNoCell = RenderMesh::VolumeFaces::kNoCell;
     const auto& verts = mesh.vertices();
+
+    // Reserve exact-ish counts so the big payload vectors do not reallocate
+    // repeatedly while every face is appended.
+    std::size_t faceVertsTotal = 0;
+    std::size_t faceTrisTotal = 0;
+    for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
+        const std::size_t n = mesh.faceVertices(f).size();
+        if (n < 3) continue;
+        faceVertsTotal += n;
+        faceTrisTotal += n - 2;
+    }
+    vf->vertices.reserve(faceVertsTotal * 3);
+    vf->normals.reserve(faceVertsTotal * 3);
+    vf->cellA.reserve(faceVertsTotal);
+    vf->cellB.reserve(faceVertsTotal);
+    vf->indices.reserve(faceTrisTotal * 3);
+    vf->edgeIndices.reserve(faceVertsTotal * 2);
 
     // Per-cell AABB, indexed by cell id in the shader's bounds lookup.
     vf->cellBounds.assign(mesh.nCells() * 6, 0.0f);
@@ -271,24 +298,25 @@ std::shared_ptr<RenderMesh::VolumeFaces> buildVolumeDisplayFaces(const fvm::Mesh
         const auto b = mesh.neighbor(f) == std::size_t(-1)
                            ? kNoCell
                            : static_cast<std::uint32_t>(mesh.neighbor(f));
-        // First emitted copy of each loop vertex in THIS face: the loop
-        // edges below connect these copies, so they carry this face's
-        // owner cells in their cellA/cellB attribs.
+        // Emit each face-loop vertex once and reuse it in the triangle fan
+        // and edge list (the old per-triangle copies tripled the vertex
+        // payload on quadrilateral/polygonal faces).
         std::vector<std::uint32_t> loopCopy(loop.size(), kNoCell);
+        for (std::size_t li = 0; li < loop.size(); ++li) {
+            const auto id = static_cast<std::uint32_t>(vf->vertices.size() / 3);
+            loopCopy[li] = id;
+            const auto& p = verts[loop[li]];
+            vf->vertices.push_back(static_cast<float>(p[0]));
+            vf->vertices.push_back(static_cast<float>(p[1]));
+            vf->vertices.push_back(static_cast<float>(p[2]));
+            vf->normals.insert(vf->normals.end(), nrm, nrm + 3);
+            vf->cellA.push_back(a);
+            vf->cellB.push_back(b);
+        }
         for (std::size_t i = 1; i + 1 < loop.size(); ++i) {
-            const std::size_t loopIdx[3] = {0, i, i + 1};
-            for (const std::size_t li : loopIdx) {
-                const auto id = static_cast<std::uint32_t>(vf->vertices.size() / 3);
-                if (loopCopy[li] == kNoCell) loopCopy[li] = id;
-                vf->indices.push_back(id);
-                const auto& p = verts[loop[li]];
-                vf->vertices.push_back(static_cast<float>(p[0]));
-                vf->vertices.push_back(static_cast<float>(p[1]));
-                vf->vertices.push_back(static_cast<float>(p[2]));
-                vf->normals.insert(vf->normals.end(), nrm, nrm + 3);
-                vf->cellA.push_back(a);
-                vf->cellB.push_back(b);
-            }
+            vf->indices.push_back(loopCopy[0]);
+            vf->indices.push_back(loopCopy[i]);
+            vf->indices.push_back(loopCopy[i + 1]);
         }
         for (std::size_t i = 0; i < loop.size(); ++i) {
             const std::size_t j = (i + 1) % loop.size();
@@ -307,7 +335,7 @@ MeshLoadResult adoptMesh(std::shared_ptr<const fvm::Mesh<3>> mesh) {
         return res;
     }
     fillResult(*mesh, res);
-    res.renderMesh = buildRenderMesh(*mesh, "MESH");
+    res.renderMesh = buildRenderMesh(mesh, "MESH");
     res.mesh3 = std::move(mesh);
     if (!res.renderMesh || res.renderMesh->vertices.empty())
         res.error = "The mesh contains no geometry to render.";
@@ -341,18 +369,21 @@ MeshLoadResult loadMesh(const std::string& path) {    MeshLoadResult res;
         if (dim == 3) {
             if (fmt == "fluent") {
                 auto r = fvm::ANSYSMeshReader<3>::read(path);
+                r.mesh.releaseFaceLoopStorage();
                 auto mesh = std::make_shared<const fvm::Mesh<3>>(std::move(r.mesh));
                 fillResult(*mesh, res);
                 res.mesh3 = std::move(mesh);
             } else if (fmt == "cgns") {
 #ifdef SCIRENDER_HAVE_CGNS
                 auto r = fvm::CGNSReader<3>::read(path);
+                r.mesh.releaseFaceLoopStorage();
                 auto mesh = std::make_shared<const fvm::Mesh<3>>(std::move(r.mesh));
                 fillResult(*mesh, res);
                 res.mesh3 = std::move(mesh);
 #endif
             } else {
                 auto r = fvm::GmshReader<3>::read(path);
+                r.mesh.releaseFaceLoopStorage();
                 auto mesh = std::make_shared<const fvm::Mesh<3>>(std::move(r.mesh));
                 fillResult(*mesh, res);
                 res.mesh3 = std::move(mesh);
@@ -361,7 +392,7 @@ MeshLoadResult loadMesh(const std::string& path) {    MeshLoadResult res;
                 res.error = "The 3D mesh could not be read.";
                 return res;
             }
-            res.renderMesh = buildRenderMesh(*res.mesh3, fmt == "cgns" ? "CGNS" : "MSH");
+            res.renderMesh = buildRenderMesh(res.mesh3, fmt == "cgns" ? "CGNS" : "MSH");
         } else {
             if (fmt == "fluent") {
                 auto r = fvm::ANSYSMeshReader<2>::read(path);
@@ -385,7 +416,7 @@ MeshLoadResult loadMesh(const std::string& path) {    MeshLoadResult res;
                 res.error = "The 2D mesh could not be read.";
                 return res;
             }
-            res.renderMesh = buildRenderMesh(*res.mesh2, fmt == "cgns" ? "CGNS" : "MSH");
+            res.renderMesh = buildRenderMesh(res.mesh2, fmt == "cgns" ? "CGNS" : "MSH");
         }
     } catch (const std::exception& e) {
         res.error = e.what();

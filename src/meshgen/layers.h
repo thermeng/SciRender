@@ -22,6 +22,10 @@ struct BoundaryLayerSettings {
     double expansionRatio = 1.2;      // layer growth, [1, 2]
 double totalThickness = 0.0;      // 0 = derive a default from the wall extent
     double firstLayerThickness = 0.0; // 0 = derive from the total; > 0 overrides
+    // Aspect-ratio offset: > 0 overrides the scalar first layer
+    // with a per-vertex first height = mean incident edge length / ratio
+    // (prism base length / layer height). 0 = off.
+    double firstAspectRatio = 0.0;
     // A stack thinner than this percentage of the schedule's total is
     // retracted to zero instead of being left as a sliver (0 = off).
     double minThicknessPct = 10.0;

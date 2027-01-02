@@ -23,15 +23,17 @@ inline bool isInsideMesh(const RenderMesh& rm, const glm::vec3& pos) {
     const bool hasZ = (rm.bounds.maxZ - rm.bounds.minZ) > eps;
     if (hasZ && (pos.z < rm.bounds.minZ - eps || pos.z > rm.bounds.maxZ + eps)) return false;
 
-    if (!rm.hasUnstructuredVolumeCells() || rm.cellOffsets.size() != rm.cellTypes.size()) return true;
+    if (!rm.hasUnstructuredVolumeCells() || !rm.topology) return true;
+    const UnstructuredTopology& topo = *rm.topology;
+    if (topo.cellTypes.size() + 1 != topo.cellOffsets.size()) return true;
     const std::size_t nVert = rm.vertices.size() / 3;
     std::vector<std::array<std::uint32_t, 4>> tets;
-    for (std::size_t c = 0; c < rm.cellOffsets.size(); ++c) {
-        const std::uint8_t type = rm.cellTypes[c];
+    for (std::size_t c = 0; c < topo.cellCount(); ++c) {
+        const std::uint8_t type = topo.cellTypes[c];
         const bool isPoly = (type == cell_topology::kPolyhedron);
         if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
-        const std::size_t begin = c ? rm.cellOffsets[c - 1] : 0;
-        const std::size_t end = rm.cellOffsets[c];
+        const std::size_t begin = topo.cellOffsets[c];
+        const std::size_t end = topo.cellOffsets[c + 1];
         std::vector<std::vector<std::uint32_t>> localLoops;
         int corners;
         if (isPoly) {
@@ -47,7 +49,7 @@ inline bool isInsideMesh(const RenderMesh& rm, const glm::vec3& pos) {
         std::vector<glm::vec3> pts(static_cast<std::size_t>(corners) + 1);
         bool ok = true;
         for (int k = 0; k < corners; ++k) {
-            const std::uint32_t id = rm.cellConnectivity[begin + static_cast<std::size_t>(k)];
+            const std::uint32_t id = topo.cellConnectivity[begin + static_cast<std::size_t>(k)];
             if (id >= nVert) { ok = false; break; }
             pts[static_cast<std::size_t>(k)] = glm::vec3(rm.vertices[id * 3], rm.vertices[id * 3 + 1], rm.vertices[id * 3 + 2]);
         }
@@ -59,12 +61,12 @@ inline bool isInsideMesh(const RenderMesh& rm, const glm::vec3& pos) {
         tets.clear();
         if (isPoly) {
             cell_topology::tetrahedralizePolyhedron(
-                std::span<const std::uint32_t>(rm.cellConnectivity.data() + begin,
+                std::span<const std::uint32_t>(topo.cellConnectivity.data() + begin,
                                                static_cast<std::size_t>(corners)),
                 localLoops, static_cast<std::uint32_t>(corners), tets);
         } else {
             cell_topology::tets(type, std::span<const std::uint32_t>(
-                rm.cellConnectivity.data() + begin, static_cast<std::size_t>(corners)), tets);
+                topo.cellConnectivity.data() + begin, static_cast<std::size_t>(corners)), tets);
         }
         for (const auto& tet : tets) {
             const glm::vec3& a = pts[tet[0]];

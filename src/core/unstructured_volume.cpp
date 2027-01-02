@@ -101,15 +101,14 @@ bool boundsOf(const RenderMesh& mesh, dvec3& lo, dvec3& hi) {
 // True when the CSR in `mesh` is self-consistent enough to index cells.
 bool topologyLooksValid(const RenderMesh& mesh) {
     if (!mesh.hasUnstructuredTopology()) return false;
-    if (mesh.cellTypes.size() != mesh.cellOffsets.size()) return false;
-    if (mesh.cellOffsets.empty()) return false;
-    // cellOffsets is an exclusive-end offset array: monotonically increasing
-    // and bounded by the connectivity size.
-    std::uint32_t prev = 0;
-    for (std::uint32_t end : mesh.cellOffsets) {
-        if (end < prev) return false;
-        if (end > mesh.cellConnectivity.size()) return false;
-        prev = end;
+    const UnstructuredTopology& t = *mesh.topology;
+    if (t.cellTypes.size() + 1 != t.cellOffsets.size()) return false;
+    if (t.cellOffsets.empty() || t.cellOffsets[0] != 0) return false;
+    // n+1 start offsets: every cell slice is monotonic and in range.
+    for (std::size_t c = 0; c + 1 < t.cellOffsets.size(); ++c) {
+        const std::uint32_t b = t.cellOffsets[c];
+        const std::uint32_t e = t.cellOffsets[c + 1];
+        if (e < b || e > t.cellConnectivity.size()) return false;
     }
     return true;
 }
@@ -205,7 +204,8 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
     out.cellId.assign(nVoxels, DerivedGrid::kEmpty);
     out.tet.assign(nVoxels, 0);
 
-    const std::size_t nCells = mesh.cellOffsets.size();
+    const UnstructuredTopology& topo = *mesh.topology;
+    const std::size_t nCells = topo.cellCount();
     const double step[3] = {
         extent.x / static_cast<double>(dims[0]),
         extent.y / static_cast<double>(dims[1]),
@@ -223,12 +223,12 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
     std::vector<std::uint32_t> cornerIds;
 
     for (std::size_t c = 0; c < nCells; ++c) {
-        const std::uint8_t type = mesh.cellTypes[c];
+        const std::uint8_t type = topo.cellTypes[c];
         const bool isPoly = (type == cell_topology::kPolyhedron);
         if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
 
-        const std::uint32_t begin = (c == 0) ? 0u : mesh.cellOffsets[c - 1];
-        const std::uint32_t end = mesh.cellOffsets[c];
+        const std::uint32_t begin = topo.cellOffsets[c];
+        const std::uint32_t end = topo.cellOffsets[c + 1];
         std::vector<std::uint32_t> polyCornerSpan;
         std::vector<std::vector<std::uint32_t>> localLoops;
         int corners;
@@ -242,8 +242,8 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
         if (end <= begin) continue;
         if (static_cast<std::size_t>(end - begin) < static_cast<std::size_t>(corners)) continue;
 
-        cornerIds.assign(mesh.cellConnectivity.begin() + begin,
-                         mesh.cellConnectivity.begin() + begin + corners);
+        cornerIds.assign(topo.cellConnectivity.begin() + begin,
+                         topo.cellConnectivity.begin() + begin + corners);
 
         // Skip cells with an out-of-range or non-finite corner.
         bool ok = true;
@@ -392,11 +392,11 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
             const std::uint32_t vHi = out.cellVoxelStart[c + 1];
             if (vLo >= vHi) continue;
 
-            const std::uint8_t type = mesh.cellTypes[c];
+            const std::uint8_t type = topo.cellTypes[c];
             const bool isPoly = (type == cell_topology::kPolyhedron);
             if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
-            const std::uint32_t begin = (c == 0) ? 0u : mesh.cellOffsets[c - 1];
-            const std::uint32_t end = mesh.cellOffsets[c];
+            const std::uint32_t begin = topo.cellOffsets[c];
+            const std::uint32_t end = topo.cellOffsets[c + 1];
             std::vector<std::vector<std::uint32_t>> localLoops;
             int corners;
             if (isPoly) {
@@ -414,7 +414,7 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
             dvec3 centre(0.0);
             bool ok = true;
             for (int k = 0; k < corners; ++k) {
-                const std::uint32_t id = mesh.cellConnectivity[begin + static_cast<std::size_t>(k)];
+                const std::uint32_t id = topo.cellConnectivity[begin + static_cast<std::size_t>(k)];
                 if (id >= vertexCount) { ok = false; break; }
                 cp[k] = dvec3(verts[id * 3], verts[id * 3 + 1], verts[id * 3 + 2]);
                 centre += cp[k];
@@ -425,12 +425,12 @@ bool build(const RenderMesh& mesh, const BuildOptions& options, DerivedGrid& out
             bakeTets.clear();
             if (isPoly) {
                 cell_topology::tetrahedralizePolyhedron(
-                    std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                    std::span<const std::uint32_t>(topo.cellConnectivity.data() + begin,
                                                    static_cast<std::size_t>(corners)),
                     localLoops, static_cast<std::uint32_t>(corners), bakeTets);
             } else {
                 cell_topology::tets(type,
-                    std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                    std::span<const std::uint32_t>(topo.cellConnectivity.data() + begin,
                                                    static_cast<std::size_t>(corners)),
                     bakeTets);
             }
@@ -480,6 +480,8 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
     }
 
     if (grid.cellVoxelStart.size() < 2) return;
+    if (!mesh.topology || !mesh.topology->hasCells()) return;
+    const UnstructuredTopology& topo = *mesh.topology;
     const std::size_t nCells = grid.cellVoxelStart.size() - 1;
 
     // Resolve the value array. Point data lives in the pre-split vertex space
@@ -506,8 +508,9 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
     std::vector<std::array<std::uint32_t, 4>> tets;
 
     for (std::size_t c = 0; c < nCells; ++c) {
-        const std::uint32_t begin = (c == 0) ? 0u : mesh.cellOffsets[c - 1];
-        const std::uint32_t end = mesh.cellOffsets[c];
+        if (c + 1 >= topo.cellOffsets.size()) break;
+        const std::uint32_t begin = topo.cellOffsets[c];
+        const std::uint32_t end = topo.cellOffsets[c + 1];
         if (end <= begin) continue;
 
         const std::uint32_t vLo = grid.cellVoxelStart[c];
@@ -525,7 +528,7 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
             continue;
         }
 
-        const std::uint8_t type = mesh.cellTypes[c];
+        const std::uint8_t type = c < topo.cellTypes.size() ? topo.cellTypes[c] : 0;
         const bool isPoly = (type == cell_topology::kPolyhedron);
         if (!cell_topology::isVolumeCell(type) && !isPoly) continue;
         std::vector<std::vector<std::uint32_t>> localLoops;
@@ -544,7 +547,7 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
         std::vector<float> cv(static_cast<std::size_t>(corners) + 1);
         bool ok = true;
         for (int k = 0; k < corners; ++k) {
-            const std::uint32_t id = mesh.cellConnectivity[begin + static_cast<std::size_t>(k)];
+            const std::uint32_t id = topo.cellConnectivity[begin + static_cast<std::size_t>(k)];
             if (id >= vertexCount || id >= pointValues->size()) { ok = false; break; }
             cv[k] = (*pointValues)[id];
         }
@@ -557,12 +560,12 @@ void scatter(const RenderMesh& mesh, const DerivedGrid& grid,
         tets.clear();
         if (isPoly) {
             cell_topology::tetrahedralizePolyhedron(
-                std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                std::span<const std::uint32_t>(topo.cellConnectivity.data() + begin,
                                                static_cast<std::size_t>(corners)),
                 localLoops, static_cast<std::uint32_t>(corners), tets);
         } else {
             cell_topology::tets(type,
-                std::span<const std::uint32_t>(mesh.cellConnectivity.data() + begin,
+                std::span<const std::uint32_t>(topo.cellConnectivity.data() + begin,
                                                static_cast<std::size_t>(corners)),
                 tets);
         }

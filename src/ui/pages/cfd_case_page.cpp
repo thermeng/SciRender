@@ -649,7 +649,7 @@ void CfdCasePage::onMeshLoaded() {
             S()->applyLoadedMesh(res.renderMesh, m_meshName.isEmpty() ? "CFD Mesh" : m_meshName);
         }
     }
-    log(QString("%1 â€” %2D, %3 patches")
+    log(QStringLiteral("%1 \u2014 %2D, %3 patches")
                           .arg(m_meshName.isEmpty() ? "Mesh" : m_meshName)
                           .arg(res.dim)
                           .arg(res.patches.size()));

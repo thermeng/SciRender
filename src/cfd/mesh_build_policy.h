@@ -175,54 +175,58 @@ struct MeshBuildPolicy {
         }
     }
 
-    // Emit cell connectivity + type for one cell. canonicalCell is provided by
-    // the adapter for 3D (it needs the mesh's face loops); for 2D it is trivial.
+    // Enrich the SHARED topology block for one cell. The block already holds
+    // cell/face/adjacency CSR built by fvm::Mesh; this only (a) rewrites the
+    // cell's connectivity slice into canonical VTK order when the adapter's
+    // canonicalizer reorders it, (b) tags the cell type, and (c) appends the
+    // count-prefixed polyhedron face stream. canonicalCell is supplied by the
+    // adapter for 3D (it needs the mesh's face loops); 2D typing is trivial.
     static void emitCellTopology(RenderMesh& rm, const fvm::Mesh<Dim>& m,
                                 std::size_t cellIndex,
                                 const std::function<void(const fvm::Mesh<Dim>&, std::size_t,
                                                          std::vector<std::size_t>&,
                                                          std::uint8_t&)>& canonicalCell) {
+        UnstructuredTopology& topo = *m.topo_; // friend, pre-publication
         if constexpr (Dim == 3) {
             std::vector<std::size_t> canonical;
             std::uint8_t type = cell_topology::kPolyhedron;
             canonicalCell(m, cellIndex, canonical, type);
-            for (std::size_t vi : canonical) {
-                rm.cellConnectivity.push_back(static_cast<std::uint32_t>(vi));
+            const std::uint32_t c0 = topo.cellOffsets[cellIndex];
+            const std::uint32_t c1 = topo.cellOffsets[cellIndex + 1];
+            if (canonical.size() == static_cast<std::size_t>(c1 - c0)) {
+                for (std::size_t k = 0; k < canonical.size(); ++k)
+                    topo.cellConnectivity[c0 + k] =
+                        static_cast<std::uint32_t>(canonical[k]);
             }
-            rm.cellTypes.push_back(type);
+            topo.cellTypes[cellIndex] = type;
             if (cell_topology::isVolumeCell(type)) {
                 ++rm.unstructuredVolumeCellCount;
             } else if (type == cell_topology::kPolyhedron) {
-                // Face loops (count-prefixed) so volume/iso consumers can
-                // tetrahedralize; counted as volume cells only with streams.
+                // Polyhedron face loops are reconstructed on demand from the
+                // shared face CSR (RenderMesh::polyhedronLocalFaceLoops); only
+                // count cells that actually carry usable faces.
                 bool anyFace = false;
                 for (std::size_t f : m.cellFaces(cellIndex)) {
-                    const auto& loop = m.faceVertices(f);
-                    if (loop.size() < 3) continue;
-                    rm.polyFaceData.push_back(static_cast<std::uint32_t>(loop.size()));
-                    for (std::size_t v : loop)
-                        rm.polyFaceData.push_back(static_cast<std::uint32_t>(v));
-                    anyFace = true;
+                    if (m.faceVertices(f).size() >= 3) { anyFace = true; break; }
                 }
                 if (anyFace) ++rm.unstructuredVolumeCellCount;
             }
-            rm.polyFaceOffsets.push_back(static_cast<std::uint32_t>(rm.polyFaceData.size()));
         } else {
-            const auto& cell = m.cells()[cellIndex];
-            for (std::size_t vi : cell) {
-                rm.cellConnectivity.push_back(static_cast<std::uint32_t>(vi));
-            }
-            rm.cellTypes.push_back(static_cast<std::uint8_t>(
-                cell.size() == 3 ? 5 : (cell.size() == 4 ? 9 : 7)));
+            const auto cell = m.cellVertices(cellIndex);
+            topo.cellTypes[cellIndex] = static_cast<std::uint8_t>(
+                cell.size() == 3 ? 5 : (cell.size() == 4 ? 9 : 7));
         }
-        rm.cellOffsets.push_back(static_cast<std::uint32_t>(rm.cellConnectivity.size()));
     }
 
-    // Build all cell topology entries.
+    // Share the Mesh's CSR topology and enrich it once with render-side
+    // cell types (face loops are reconstructed from the shared face CSR).
     static void buildCellTopology(RenderMesh& rm, const fvm::Mesh<Dim>& m,
                                  const std::function<void(const fvm::Mesh<Dim>&, std::size_t,
                                                           std::vector<std::size_t>&,
                                                           std::uint8_t&)>& canonicalCell) {
+        rm.topology = m.topology();
+        UnstructuredTopology& topo = *m.topo_; // friend, pre-publication
+        topo.cellTypes.assign(m.nCells(), 0);
         std::size_t cellIndex = 0;
         for (const auto& cell : m.cells()) {
             (void)cell;

@@ -17,6 +17,7 @@
 #include <QComboBox>
 #include <QDoubleValidator>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QFileInfo>
 #include <QIntValidator>
 #include <QLabel>
@@ -168,6 +169,20 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     m_mesherHMin = ui.mesherHMin;
     m_mesherGenerate = ui.mesherGenerate;
     m_mesherVolumeMesh = ui.mesherVolumeMesh;
+    m_mesherVolumeMesher = ui.mesherVolumeMesher;
+    if (m_mesherVolumeMesher) {
+        m_mesherVolumeMesher->addItem(tr("Prism-front"));
+        m_mesherVolumeMesher->addItem(tr("Octree"));
+        m_mesherVolumeMesher->setCurrentIndex(0); // Prism-front: current default
+        connect(m_mesherVolumeMesher, QOverload<int>::of(&QComboBox::currentIndexChanged),
+                this, [this](int) { syncMesherControls(); });
+    }
+    m_mesherFillMode = ui.mesherFillMode;
+    if (m_mesherFillMode) {
+        m_mesherFillMode->addItem(tr("Tetrahedral"));
+        m_mesherFillMode->addItem(tr("Polyhedra"));
+        m_mesherFillMode->setCurrentIndex(0); // Tetrahedral: current default
+    }
 
     // FD-P0-3: Domain section (editable Mode / flow / preset, read-only
     // resolved box/seed). Defaults (Auto, +X, Standard) reproduce the old
@@ -190,6 +205,39 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
         auto* hostLay = new QVBoxLayout(ui.domainCustomBounds);
         hostLay->setContentsMargins(0, 0, 0, 0);
         hostLay->addWidget(grid);
+    }
+    // Optional names for the six domain-box faces. They flow into the volume
+    // mesh boundary groups and are used by the Boundary Conditions page.
+    {
+        auto* namesWidget = new QWidget;
+        namesWidget->setObjectName(QStringLiteral("domainPatchNamesWidget"));
+        auto* grid = new QGridLayout(namesWidget);
+        grid->setContentsMargins(0, 0, 0, 0);
+        grid->setSpacing(6);
+        const QString labels[6] = {tr("X min"), tr("X max"), tr("Y min"),
+                                   tr("Y max"), tr("Z min"), tr("Z max")};
+        const auto defaults = cfd::defaultBoxPatchNames(
+            flowFromIndex(domainFlow->currentIndex()));
+        for (int d = 0; d < 3; ++d) {
+            for (int sd = 0; sd < 2; ++sd) {
+                const int i = d * 2 + sd;
+                auto* lbl = new QLabel(labels[i], namesWidget);
+                auto* le = new QLineEdit(namesWidget);
+                le->setText(QString::fromStdString(defaults[static_cast<std::size_t>(i)]));
+                le->setToolTip(tr("Boundary patch name for this domain-box face"));
+                grid->addWidget(lbl, d, sd * 2);
+                grid->addWidget(le, d, sd * 2 + 1);
+                domainPatchNames[i] = le;
+                connect(le, &QLineEdit::editingFinished, this, [this] { refreshDomainPreview(); });
+                connect(le, &QLineEdit::textEdited, this, [this](const QString&) {
+                    m_patchNamesEdited = true;
+                });
+            }
+        }
+        grid->setColumnStretch(1, 1);
+        grid->setColumnStretch(3, 1);
+        if (auto* dl = qobject_cast<QVBoxLayout*>(ui.domainSection->layout()))
+            dl->addWidget(namesWidget);
     }
     domainShowInViewport = ui.domainShowInViewport;
     domainMode->addItem(tr("Auto"));
@@ -216,7 +264,18 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
         refreshDomainPreview();
     };
     connect(domainMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onDomainChanged);
-    connect(domainFlow, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onDomainChanged);
+    connect(domainFlow, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this, onDomainChanged](int) {
+        if (!m_patchNamesEdited) {
+            const auto defaults = cfd::defaultBoxPatchNames(
+                flowFromIndex(domainFlow->currentIndex()));
+            for (int i = 0; i < 6; ++i)
+                if (domainPatchNames[i])
+                    domainPatchNames[i]->setText(
+                        QString::fromStdString(defaults[static_cast<std::size_t>(i)]));
+        }
+        onDomainChanged();
+    });
     connect(domainPreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, onDomainChanged);
     for (QLineEdit* le : {domainCustomMinX, domainCustomMaxX, domainCustomMinY,
                          domainCustomMaxY, domainCustomMinZ, domainCustomMaxZ})
@@ -273,8 +332,14 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     m_remesh.maxCurvaturePtsPerCircle = ui.remeshMaxPtsPerCircle;
     configLine(m_remesh.maxCurvaturePtsPerCircle, 0, 360, 200, 0);
     m_remesh.curvatureDeviation = ui.remeshCurvatureDeviation;
+    // The deviation field is a % of Base Size (MW-P1-1), resolved absolute at
+    // meshing time; the widget member keeps its historical name.
     m_remesh.maxChordalError = ui.remeshCurvatureDeviationDist;
-    configLine(m_remesh.maxChordalError, 0.0, 1e6, 0.01, 4);
+    configLine(m_remesh.maxChordalError, 0.0, 1000.0, 1.0, 2);
+    m_remesh.maxChordalError->setToolTip(
+        tr("Chordal deviation limit as % of Base Size (0 = off). Resolved to "
+           "an absolute distance when meshing, so the same value means the "
+           "same refinement intent at any model scale."));
 
     // Surface Proximity
     m_remesh.proximityRefinement = ui.remeshProximityOn;
@@ -293,7 +358,7 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     m_remesh.minSurfaceSizeFraction = ui.remeshMinSizeFraction;
     configLine(m_remesh.minSurfaceSizeFraction, 0, 100, 10, 0);
     m_remesh.maxSizePct = ui.remeshMaxSizePct;
-    configLine(m_remesh.maxSizePct, 100.0, 1000000.0, 1000.0, 0);
+    configLine(m_remesh.maxSizePct, 100.0, 1000000.0, 200.0, 0);
     m_remesh.gradationRate = ui.remeshSizeGradation;
     configLine(m_remesh.gradationRate, 0.0, 2.0, 1.3, 2);
     m_remesh.volumeGrowthRate = ui.remeshVolumeGrowth;
@@ -307,6 +372,10 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
     configLine(m_remesh.prismExpansion, 1.0, 2.0, 1.2, 2);
     m_remesh.prismThickness = ui.remeshPrismThickness;
     configLine(m_remesh.prismThickness, 1.0, 1000.0, 40.0, 1);
+    m_remesh.prismFirstLayer = ui.remeshPrismFirstLayer;
+    configLine(m_remesh.prismFirstLayer, 0.0, 1000.0, 0.0, 2);
+    m_remesh.prismFirstAspect = ui.remeshPrismFirstAspect;
+    configLine(m_remesh.prismFirstAspect, 0.0, 1000.0, 0.0, 2);
     m_remesh.prismMinThickness = ui.remeshPrismMinThickness;
     configLine(m_remesh.prismMinThickness, 0.0, 100.0, 10.0, 1);
     m_remesh.prismGapFill = ui.remeshPrismGapFill;
@@ -361,11 +430,21 @@ MeshingPage::MeshingPage(RenderSettings* settings, CfdController* controller,
                                          QString(cfd::flowName(d.flow))));
             }
             if (ok && m_ctrl->meshResult().mesh3) {
-                QString text = tr("Mesh Generated — %1 Cells")
-                                   .arg(static_cast<qlonglong>(m_ctrl->meshResult().mesh3->nCells()));
-                const QString report = m_ctrl->lastMesherReport();
-                if (!report.isEmpty()) text += QStringLiteral(" (%1)").arg(report);
-                logMesherStatus(text);
+                const QString text = tr("Mesh Generated — %1 Cells")
+                                         .arg(static_cast<qlonglong>(m_ctrl->meshResult().mesh3->nCells()));
+                const QString summary = m_ctrl->lastMesherSummary();
+                if (!summary.isEmpty()) {
+                    // Pretty multi-line summary, one [Meshing] line per row,
+                    // instead of the single-line machine token dump.
+                    logMesherStatus(text);
+                    for (const auto& line : summary.split(QLatin1Char('\n')))
+                        if (!line.isEmpty()) logMesherStatus(line);
+                } else {
+                    QString fallback = text;
+                    const QString report = m_ctrl->lastMesherReport();
+                    if (!report.isEmpty()) fallback += QStringLiteral(" (%1)").arg(report);
+                    logMesherStatus(fallback);
+                }
             }
             syncMesherControls();
         });
@@ -531,6 +610,22 @@ void MeshingPage::syncMesherControls() {
         m_remesh.volumeGrowthRate->setVisible(volumeOn);
         m_remesh.volumeGrowthRate->setEnabled(volumeOn && idle);
     }
+    // Volume-mesher backend selector: only meaningful for a volume mesh.
+    if (auto* lbl = findChild<QWidget*>(QStringLiteral("mesherVolumeMesherLabel")))
+        lbl->setVisible(volumeOn);
+    if (m_mesherVolumeMesher) {
+        m_mesherVolumeMesher->setVisible(volumeOn);
+        m_mesherVolumeMesher->setEnabled(volumeOn && idle);
+    }
+    // Fill Mode only applies to the prism-front backend.
+    const bool prismFrontSel = !m_mesherVolumeMesher || m_mesherVolumeMesher->currentIndex() == 0;
+    const bool showFill = volumeOn && prismFrontSel;
+    if (auto* lbl = findChild<QWidget*>(QStringLiteral("mesherFillModeLabel")))
+        lbl->setVisible(showFill);
+    if (m_mesherFillMode) {
+        m_mesherFillMode->setVisible(showFill);
+        m_mesherFillMode->setEnabled(showFill && idle);
+    }
     for (const char* name : {"domainHeader", "domainSection"})
         if (auto* w = findChild<QWidget*>(QString::fromUtf8(name)))
             w->setVisible(volumeOn);
@@ -542,6 +637,7 @@ void MeshingPage::syncMesherControls() {
     if (auto* opts = findChild<QWidget*>(QStringLiteral("prismOptions")))
         opts->setVisible(showPrisms);
     setEnabled({m_remesh.prismLayers, m_remesh.prismExpansion, m_remesh.prismThickness,
+                m_remesh.prismFirstLayer, m_remesh.prismFirstAspect,
                 m_remesh.prismMinThickness, m_remesh.prismGapFill, m_remesh.prismMaxLayerEdge},
                showPrisms && idle);
     const bool curvatureOn =
@@ -671,6 +767,13 @@ cfd::MesherRequest MeshingPage::collectMesherRequest() const {
     // background when selected).
     req.remeshPreview = true;
     req.volumeMesh = m_mesherVolumeMesh && m_mesherVolumeMesh->isChecked();
+    req.volumeMesher =
+        (m_mesherVolumeMesher && m_mesherVolumeMesher->currentIndex() == 1)
+            ? cfd::VolumeMesher::Octree
+            : cfd::VolumeMesher::PrismFront;
+    req.coreFill = (m_mesherFillMode && m_mesherFillMode->currentIndex() == 1)
+                       ? meshgen::CoreFillMode::Polyhedra
+                       : meshgen::CoreFillMode::Tetrahedral;
     req.remesh.curvaturePtsPerCircle =
         (m_remesh.curvatureRefinement && m_remesh.curvatureRefinement->isChecked())
             ? doubleVal(m_remesh.curvaturePtsPerCircle, 32.0)
@@ -678,10 +781,11 @@ cfd::MesherRequest MeshingPage::collectMesherRequest() const {
     req.remesh.curvatureAngleDeg = 0.0; // # Pts/circle drives curvature
     req.remesh.maxCurvaturePtsPerCircle =
         doubleVal(m_remesh.maxCurvaturePtsPerCircle, 0.0);
-    req.remesh.maxChordalError =
+    req.remesh.maxChordalErrorPct =
         (m_remesh.curvatureDeviation && m_remesh.curvatureDeviation->isChecked())
-            ? doubleVal(m_remesh.maxChordalError, 0.01)
+            ? doubleVal(m_remesh.maxChordalError, 1.0)
             : 0.0;
+    req.remesh.maxChordalError = 0.0; // UI drives the % path; absolute is a legacy override
     req.remesh.proximityRefinement =
         m_remesh.proximityRefinement && m_remesh.proximityRefinement->isChecked();
     req.remesh.proximityPointsInGap =
@@ -700,12 +804,16 @@ cfd::MesherRequest MeshingPage::collectMesherRequest() const {
         doubleVal(m_remesh.minSurfaceSizeFraction, 10.0);
     req.remesh.targetSurfaceSizePct =
         doubleVal(m_remesh.targetSurfaceSizePctSpin, 100.0);
-    req.remesh.maxSizePct = doubleVal(m_remesh.maxSizePct, 1000.0);
+    req.remesh.maxSizePct = doubleVal(m_remesh.maxSizePct, 200.0);
     req.remesh.prismLayers = m_remesh.prisms ? m_remesh.prisms->isChecked() : true;
     req.remesh.prismLayerCount = intVal(m_remesh.prismLayers, 3);
     req.remesh.prismExpansion = doubleVal(m_remesh.prismExpansion, 1.2);
     req.remesh.prismThicknessPct =
         doubleVal(m_remesh.prismThickness, 40.0);
+    req.remesh.prismFirstLayerPct =
+        doubleVal(m_remesh.prismFirstLayer, 0.0);
+    req.remesh.prismFirstAspectRatio =
+        doubleVal(m_remesh.prismFirstAspect, 0.0);
     req.remesh.prismMinThicknessPct =
         doubleVal(m_remesh.prismMinThickness, 10.0);
     req.remesh.prismGapFillPct =
@@ -738,6 +846,10 @@ cfd::MesherRequest MeshingPage::collectMesherRequest() const {
             ds.hasCustomBounds = false;
         }
     }
+    for (int i = 0; i < 6; ++i)
+        if (domainPatchNames[i])
+            ds.patchNames[static_cast<std::size_t>(i)] =
+                domainPatchNames[i]->text().trimmed().toStdString();
     req.domain = ds;
     return req;
 }

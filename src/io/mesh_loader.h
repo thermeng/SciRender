@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,6 +18,7 @@
 #include <glm/glm.hpp>
 
 #include "core/cell_topology.h"
+#include "core/unstructured_topology.h"
 
 // ── Bounding Volume (High-Precision Double Precision) ───────────────────────
 
@@ -255,7 +257,14 @@ struct RenderMesh {
         std::vector<uint32_t> edgeIndices; // cell-edge pairs (GL_LINES), one emission per incident face
         std::vector<float> cellBounds; // 6 per cell: min xyz, max xyz
     };
-    std::shared_ptr<VolumeFaces> volumeFaces;
+    // Lazily built: the full per-face display geometry is large on polyhedral
+    // volume meshes and is only needed by the volume/cut rendering paths.
+    mutable std::shared_ptr<VolumeFaces> volumeFaces;
+    mutable std::function<std::shared_ptr<VolumeFaces>()> volumeFacesBuilder;
+    std::shared_ptr<VolumeFaces> getOrBuildVolumeFaces() const {
+        if (!volumeFaces && volumeFacesBuilder) volumeFaces = volumeFacesBuilder();
+        return volumeFaces;
+    }
 
     // Geometry signature for animation fast path: hash of vertices+indices.
     // Computed once at parse time (FNV-1a, off-thread). Used to detect
@@ -268,57 +277,79 @@ struct RenderMesh {
     // Estimated memory footprint for cache budgeting (bytes)
     size_t estimatedBytes = 0;
 
-    // ── Unstructured topology for post-field LSQ gradients ─────────────
-    // Retained from legacy/XML VTK parsers (cell connectivity) so unstructured
-    // vorticity / grad-p can be derived via least-squares. Empty for
-    // ImageData / RectilinearGrid (structured path) and for STL/OBJ (nearest-neighbor fallback).
-    // Offsets: VTK-style, types: 5=tri, 6=strip, 9=quad, 10=tet, 12=hex, etc.
-    std::vector<uint32_t> cellConnectivity; // flat
-    std::vector<uint32_t> cellOffsets;
-    std::vector<uint8_t>  cellTypes;
-    // Polyhedron face streams for cells typed kPolyhedron: count-prefixed
-    // ordered face loops (RenderMesh vertex ids) in polyFaceData, bounded
-    // per cell by polyFaceOffsets (exclusive-end, like cellOffsets; empty
-    // ranges for non-polyhedron cells). Empty when no polyhedra present.
-    std::vector<uint32_t> polyFaceData;
-    std::vector<uint32_t> polyFaceOffsets;
-    bool hasPolyhedronFaces() const {
-        return !polyFaceOffsets.empty() && !polyFaceData.empty();
-    }
+    // ── Unstructured topology (shared CSR block) ───────────────────────
+    // Cell/face/adjacency connectivity plus render-side polyhedron face
+    // streams. The CFD path shares the exact block owned by fvm::Mesh;
+    // VTK parsers build their own. Null for ImageData/RectilinearGrid and
+    // STL/OBJ point surfaces (nearest-neighbour fallback only).
+    std::shared_ptr<const UnstructuredTopology> topology;
+
     // Local-index face loops (into this cell's cellConnectivity slice) for
-    // a polyhedron cell; false when absent or malformed.
+    // a polyhedron cell. Loops are reconstructed from the shared face CSR
+    // (cellFaceIds -> faceOffsets/faceConnectivity), which stores each unique
+    // face once; no duplicated per-cell stream is kept. Returns false when
+    // the block lacks the face CSR or a loop is inconsistent.
     bool polyhedronLocalFaceLoops(std::size_t cell,
                                   std::vector<std::vector<std::uint32_t>>& outLoops) const {
         outLoops.clear();
-        if (cell >= cellTypes.size() || cellTypes[cell] != cell_topology::kPolyhedron)
+        if (!topology) return false;
+        const UnstructuredTopology& t = *topology;
+        if (cell >= t.cellTypes.size() || t.cellTypes[cell] != cell_topology::kPolyhedron)
             return false;
-        if (polyFaceOffsets.size() != cellTypes.size() || cell >= cellOffsets.size())
+        if (cell + 1 >= t.cellOffsets.size() ||
+            cell + 1 >= t.cellFaceOffsets.size() ||
+            !t.hasFaces())
             return false;
-        const std::uint32_t begin = cell ? polyFaceOffsets[cell - 1] : 0;
-        const std::uint32_t end = polyFaceOffsets[cell];
-        if (end <= begin || end > polyFaceData.size()) return false;
-        const std::uint32_t cBegin = cell ? cellOffsets[cell - 1] : 0;
-        const std::uint32_t cEnd = cellOffsets[cell];
-        std::size_t pos = begin;
-        while (pos < end) {
-            const std::uint32_t n = polyFaceData[pos++];
-            if (n < 3 || pos + n > end) return false;
+
+        const std::uint32_t cBegin = t.cellOffsets[cell];
+        const std::uint32_t cEnd = t.cellOffsets[cell + 1];
+
+        // Global node id -> this cell's local corner index, O(Vc) via a
+        // stamped scratch (the old per-vertex linear scan was O(Fc*Vc)).
+        const std::size_t nodeCount = vertices.size() / 3;
+        thread_local std::vector<std::uint32_t> mark;
+        thread_local std::vector<std::uint32_t> localPos;
+        thread_local std::uint32_t stamp = 0;
+        if (mark.size() < nodeCount) {
+            mark.assign(nodeCount, 0);
+            localPos.assign(nodeCount, 0);
+            stamp = 0;
+        }
+        if (++stamp == 0) {
+            std::fill(mark.begin(), mark.end(), std::uint32_t{0});
+            stamp = 1;
+        }
+        for (std::uint32_t k = cBegin; k < cEnd; ++k) {
+            const std::uint32_t gid = t.cellConnectivity[k];
+            if (gid >= nodeCount) return false;
+            mark[gid] = stamp;
+            localPos[gid] = k - cBegin;
+        }
+
+        const std::uint32_t fBegin = t.cellFaceOffsets[cell];
+        const std::uint32_t fEnd = t.cellFaceOffsets[cell + 1];
+        for (std::uint32_t fi = fBegin; fi < fEnd; ++fi) {
+            const std::uint32_t faceId = t.cellFaceIds[fi];
+            if (faceId >= t.faceCount()) return false;
+            const std::uint32_t a = t.faceOffsets[faceId];
+            const std::uint32_t b = t.faceOffsets[faceId + 1];
+            if (b < a || b > t.faceConnectivity.size()) return false;
             std::vector<std::uint32_t> loop;
-            loop.reserve(n);
-            for (std::uint32_t k = 0; k < n; ++k) {
-                const std::uint32_t gid = polyFaceData[pos++];
-                std::uint32_t local = UINT32_MAX;
-                for (std::uint32_t ci = cBegin; ci < cEnd; ++ci) {
-                    if (cellConnectivity[ci] == gid) { local = ci - cBegin; break; }
-                }
-                if (local == UINT32_MAX) return false;
-                loop.push_back(local);
+            loop.reserve(b - a);
+            bool ok = true;
+            for (std::uint32_t j = a; j < b; ++j) {
+                const std::uint32_t gid = t.faceConnectivity[j];
+                if (gid >= nodeCount || mark[gid] != stamp) { ok = false; break; }
+                loop.push_back(localPos[gid]);
             }
-            outLoops.push_back(std::move(loop));
+            if (!ok) return false;
+            if (loop.size() >= 3) outLoops.push_back(std::move(loop));
         }
         return !outLoops.empty();
     }
-    bool hasUnstructuredTopology() const { return !cellOffsets.empty() && !cellConnectivity.empty(); }
+    bool hasUnstructuredTopology() const {
+        return topology && topology->hasCells();
+    }
 
     // Number of 3D volume cells (tet/hex/wedge/pyramid). Zero for 2D and
     // surface-only meshes, which also carry cell connectivity but cannot be
@@ -454,19 +485,19 @@ namespace mesh_utils {
                                                   std::size_t pointCount) {
         std::vector<T> out(pointCount, T{});
         std::vector<int> cnt(pointCount, 0);
-        if (mesh.cellConnectivity.empty() || mesh.cellOffsets.empty()) return out;
-        const auto& conn = mesh.cellConnectivity;
-        const auto& off = mesh.cellOffsets;
-        std::size_t start = 0;
-        for (std::size_t c = 0; c < off.size() && c < nCells && c < cellVals.size(); ++c) {
-            const uint32_t end = off[c];
-            if (end > conn.size()) { start = end; continue; }
+        if (!mesh.topology || !mesh.topology->hasCells()) return out;
+        const auto& conn = mesh.topology->cellConnectivity;
+        const auto& off = mesh.topology->cellOffsets; // nCells+1 start offsets
+        const std::size_t nTopoCells = off.size() >= 2 ? off.size() - 1 : 0;
+        for (std::size_t c = 0; c < nTopoCells && c < nCells && c < cellVals.size(); ++c) {
+            const uint32_t begin = off[c];
+            const uint32_t end = off[c + 1];
+            if (end > conn.size() || begin > end) continue;
             const T& v = cellVals[c];
-            for (uint32_t a = static_cast<uint32_t>(start); a < end; ++a) {
+            for (uint32_t a = begin; a < end; ++a) {
                 const uint32_t pid = conn[a];
                 if (pid < pointCount) { out[pid] += v; ++cnt[pid]; }
             }
-            start = end;
         }
         for (std::size_t i = 0; i < pointCount; ++i) {
             if (cnt[i] > 0) out[i] = out[i] / static_cast<float>(cnt[i]);

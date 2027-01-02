@@ -122,6 +122,15 @@ meshgen::RemeshLimits remeshLimitsFrom(const RemeshSettings& s) {
     return lim;
 }
 
+double resolvedMaxChordalError(const RemeshSettings& s, double baseSize) {
+    if (s.maxChordalError > 0.0 && std::isfinite(s.maxChordalError))
+        return s.maxChordalError; // explicit absolute: verbatim, never reinterpreted
+    if (s.maxChordalErrorPct > 0.0 && std::isfinite(s.maxChordalErrorPct) &&
+        baseSize > 0.0 && std::isfinite(baseSize))
+        return baseSize * s.maxChordalErrorPct / 100.0;
+    return 0.0;
+}
+
 // Applies the exposed SizeField knobs to a remesh size field. `defaultLfs` is
 // the path default when the user did not enable a custom thin-feature scale
 // (0 for preview, 1 for body-fit/core). The volume fill intentionally keeps
@@ -141,7 +150,7 @@ void applyRemeshSizeField(const RemeshSettings& s, meshgen::SizeFieldLimits& sli
     slim.proximitySearchCeiling =
         s.proximitySearchCeilingPct > 0.0 ? baseSize * s.proximitySearchCeilingPct / 100.0 : 0.0;
     slim.proximitySearchDirection = s.proximitySearchDirection;
-    slim.maxChordalError = s.maxChordalError;
+    slim.maxChordalError = resolvedMaxChordalError(s, baseSize);
     // One configured value fans out to the size-field smoothing and the
     // remesh grading pass; <=1 is off in both.
     slim.gradationRate = s.gradationRate;
@@ -188,6 +197,9 @@ std::string validateRemeshSettings(const RemeshSettings& s) {
         return "curvatureAngleDeg must be finite and >= 0";
     if (!std::isfinite(s.maxChordalError) || s.maxChordalError < 0.0)
         return "maxChordalError must be finite and >= 0";
+    if (!std::isfinite(s.maxChordalErrorPct) || s.maxChordalErrorPct < 0.0 ||
+        s.maxChordalErrorPct > 1000.0)
+        return "maxChordalErrorPct must be in [0, 1000] (% of Base Size, 0 = off)";
     if (!std::isfinite(s.gradationRate) || s.gradationRate < 0.0)
         return "gradationRate must be finite and >= 0 (1.0 or less = off)";
     if (s.prismLayers && (s.prismLayerCount < 1 || s.prismLayerCount > 255))
@@ -197,6 +209,12 @@ std::string validateRemeshSettings(const RemeshSettings& s) {
     if (!std::isfinite(s.prismThicknessPct) || s.prismThicknessPct <= 0.0 ||
         s.prismThicknessPct > 1000.0)
         return "prismThicknessPct must be in (0, 1000]";
+    if (!std::isfinite(s.prismFirstLayerPct) || s.prismFirstLayerPct < 0.0 ||
+        s.prismFirstLayerPct > 1000.0)
+        return "prismFirstLayerPct must be in [0, 1000] (% of Base Size, 0 = derive)";
+    if (!std::isfinite(s.prismFirstAspectRatio) || s.prismFirstAspectRatio < 0.0 ||
+        s.prismFirstAspectRatio > 1000.0)
+        return "prismFirstAspectRatio must be in [0, 1000] (0 = off)";
     if (!std::isfinite(s.prismMinThicknessPct) || s.prismMinThicknessPct < 0.0 ||
         s.prismMinThicknessPct > 100.0)
         return "prismMinThicknessPct must be in [0, 100]";
@@ -233,7 +251,8 @@ std::string remeshSettingsSummary(const RemeshSettings& s) {
        << " maxSizePct=" << s.maxSizePct
        << " lfs=" << (s.lfsScale ? std::to_string(*s.lfsScale) : std::string("auto"))
        << " curv=" << s.curvatureAngleDeg
-       << " chord=" << s.maxChordalError
+       << " chordPct=" << s.maxChordalErrorPct
+       << " chordAbs=" << s.maxChordalError
        << " gradation=" << s.gradationRate
        << " (applied to size field + remesh grading)"
        << " minQ=" << s.minFaceQuality
@@ -248,6 +267,8 @@ std::string remeshSettingsSummary(const RemeshSettings& s) {
         << " pLayers=" << s.prismLayerCount
         << " pExp=" << s.prismExpansion
         << " pThick=" << s.prismThicknessPct
+       << " pFirst=" << s.prismFirstLayerPct
+       << " pAspect=" << s.prismFirstAspectRatio
         << " pMin=" << s.prismMinThicknessPct
         << " pGap=" << s.prismGapFillPct
         << " pMaxEdge=" << s.prismMaxLayerEdge
@@ -309,20 +330,29 @@ static std::string brief(double v) {
     ss << std::setprecision(4) << v;
     return ss.str();
 }
+
+static std::string commas(std::size_t v) {
+    std::string out = std::to_string(v);
+    for (int i = static_cast<int>(out.size()) - 3; i > 0; i -= 3)
+        out.insert(static_cast<std::size_t>(i), ",");
+    return out;
+}
 static void logRemeshSummary(const char* stage, const meshgen::RemeshReport& rem,
                              std::size_t trisBefore, std::size_t trisAfter,
                              std::size_t verts, double hmin, bool watertight) {
-    std::cout << "[Remesh] " << std::left << std::setw(9) << stage << std::right
-              << ' ' << trisBefore << " -> " << trisAfter << " tris (" << verts << " verts)"
-              << " | splits " << rem.splits << " collapses " << rem.collapses
-              << " flips " << rem.flips
-              << " | worstQ " << brief(rem.worstFaceQuality)
-              << " | area " << brief(rem.areaBefore) << " -> " << brief(rem.areaAfter)
-              << " | minAngle " << brief(rem.minAngleBeforeDeg) << " -> "
+    std::cout << "[Remesh] " << stage << "\n"
+              << "  mesh        " << commas(trisBefore) << " -> " << commas(trisAfter)
+              << " tris (" << commas(verts) << " verts)\n"
+              << "  quality     worst " << brief(rem.worstFaceQuality)
+              << " | min angle " << brief(rem.minAngleBeforeDeg) << " -> "
               << brief(rem.minAngleAfterDeg) << " deg"
-              << " | sub5 " << rem.subFloorTriangles << " sub10 " << rem.sub10Triangles
-              << " | dev " << brief(rem.maxDeviation) << " | h " << brief(hmin)
-              << " | watertight " << (watertight ? "yes" : "no");
+              << " | sub5 " << rem.subFloorTriangles
+              << " | sub10 " << rem.sub10Triangles << "\n"
+              << "  operations  splits " << rem.splits << " | collapses " << rem.collapses
+              << " | flips " << rem.flips << " | final swaps " << rem.flipFinalBatchSwaps << "\n"
+              << "  area        " << brief(rem.areaBefore) << " -> " << brief(rem.areaAfter)
+              << " | deviation " << brief(rem.maxDeviation) << " | h " << brief(hmin) << "\n"
+              << "  result      watertight " << (watertight ? "yes" : "no");
     if (!rem.ok) std::cout << " | FAILED: " << rem.error;
     std::cout << std::endl;
 }
@@ -336,34 +366,79 @@ static void logStagedStages(const char* stage, const meshgen::RemeshStagedReport
     std::cout << "[Remesh] " << stage << ": kept '" << staged.stages[staged.keptStage].name
               << "'" << (staged.keptFromInput ? " (input)" : "") << " - " << staged.keepReason
               << std::endl;
+    std::cout << "[Remesh] stages\n"
+              << "  stage          faces            worstQ    subQ  split  collapse  flip  sizeViol  drift      status\n";
     for (const auto& st : staged.stages) {
         const double drift = st.areaBefore > 0.0
                                  ? std::fabs(st.areaAfter - st.areaBefore) / st.areaBefore
                                  : 0.0;
-        std::cout << "[Remesh]   " << std::left << std::setw(15) << st.name << std::right
-                  << st.facesBefore << " -> " << st.facesAfter << " faces"
-                  << " | worstQ " << brief(st.worstFaceQuality)
-                  << " subQ " << st.subQualityTriangles
-                  << " | split " << st.splits << " collapse " << st.collapses
-                  << " flip " << st.flips;
-        if (st.gradingSplits) std::cout << " grade " << st.gradingSplits;
-        if (st.sizeViolations)
-            std::cout << " | sizeViol " << st.sizeViolations << " (max "
-                      << brief(st.maxSizeRatio) << ")";
-        std::cout << " | drift " << brief(drift);
+        std::cout << "  " << std::left << std::setw(14) << st.name << std::right
+                  << std::setw(7) << commas(st.facesBefore) << " -> " << std::setw(6) << commas(st.facesAfter)
+                  << "  " << std::setw(8) << brief(st.worstFaceQuality)
+                  << "  " << std::setw(4) << st.subQualityTriangles
+                  << "  " << std::setw(5) << st.splits
+                  << "  " << std::setw(8) << st.collapses
+                  << "  " << std::setw(4) << st.flips
+                  << "  " << std::setw(8) << st.sizeViolations
+                  << "  " << std::setw(9) << brief(drift)
+                  << "  " << (st.ok ? "ok" : "FAILED");
         if (!st.stoppedReason.empty())
-            std::cout << " | iters " << st.iterationsUsed << " (best " << st.bestIteration
+            std::cout << " (iters " << st.iterationsUsed << ", best " << st.bestIteration
                       << ", " << st.stoppedReason << ")";
-        std::cout << " | watertight " << (st.watertight ? "yes" : "no") << " | "
-                  << (st.ok ? std::string("ok") : ("FAILED: " + st.error)) << std::endl;
+        std::cout << "\n";
+        if (st.flipBatches > 0)
+            std::cout << "                 flip batches " << st.flipBatches
+                      << " | final swaps " << st.flipFinalBatchSwaps << "\n";
+        if (st.smoothIters > 0)
+            std::cout << "                 smoothing " << st.smoothIters << " iters ("
+                      << st.smoothStopReason << ") | dWorstQ " << brief(st.smoothDeltaWorstQ)
+                      << " | dMinAngle " << brief(st.smoothDeltaMinAngleDeg) << " deg\n";
+        if (st.gradingSplits)
+            std::cout << "                 grading splits " << st.gradingSplits << "\n";
+        if (st.sizeViolations)
+            std::cout << "                 size violations " << st.sizeViolations
+                      << " (max ratio " << brief(st.maxSizeRatio) << ")\n";
+        if (!st.error.empty())
+            std::cout << "                 error: " << st.error << "\n";
+    }
+    if (staged.expectedTriangles > 0.0) {
+        const std::size_t actual = staged.stages[staged.keptStage].facesAfter;
+        std::cout << "[Remesh] sizing\n"
+                  << "  chordal resolved " << brief(staged.resolvedChordalError)
+                  << " | expected ~" << commas(static_cast<std::size_t>(staged.expectedTriangles))
+                  << " tris | actual " << commas(actual)
+                  << " | ratio " << brief(static_cast<double>(actual) / staged.expectedTriangles)
+                  << "\n";
     }
     const auto& h = staged.stages[staged.keptStage].qualityHistogram;
-    std::cout << "[Remesh]   quality" << std::setprecision(4);
-    for (int i = 0; i < meshgen::QualityHistogram::kBins; ++i)
-        std::cout << ' ' << kQualityBinLabels[i] << '=' << h.counts[static_cast<std::size_t>(i)];
-    std::cout << " total=" << h.total << std::endl;
+    std::cout << "[Remesh] quality distribution\n  ";
+    bool first = true;
+    for (int i = 0; i < meshgen::QualityHistogram::kBins; ++i) {
+        if (h.counts[static_cast<std::size_t>(i)] == 0) continue;
+        if (!first) std::cout << " | ";
+        first = false;
+        std::cout << kQualityBinLabels[i] << " " << commas(h.counts[static_cast<std::size_t>(i)]);
+    }
+    std::cout << " | total " << commas(h.total) << "\n";
 }
-
+// MW-P1-1: one resolved-sizing line (base/target/floor/max/chordal as an
+// absolute value and % of base, expected vs actual) so "why so many
+// triangles?" is answerable from the log alone.
+static void logResolvedSizing(double baseSize, const meshgen::RemeshStagedReport& staged,
+                              std::size_t actualTris) {
+    const double chordal = staged.resolvedChordalError;
+    const double pctOfBase = baseSize > 0.0 ? chordal / baseSize * 100.0 : 0.0;
+    std::cout << "[Remesh] sizing resolved\n"
+              << "  base " << brief(baseSize) << " | target " << brief(staged.resolvedHMin)
+              << " | floor " << brief(staged.resolvedHFloor)
+              << " | hMax " << brief(staged.resolvedHMax) << "\n"
+              << "  chordal " << brief(chordal) << " (" << brief(pctOfBase) << "% of base)";
+    if (staged.expectedTriangles > 0.0)
+        std::cout << " | expected ~" << commas(static_cast<std::size_t>(staged.expectedTriangles))
+                  << " tris | actual " << commas(actualTris) << " | ratio "
+                  << brief(static_cast<double>(actualTris) / staged.expectedTriangles);
+    std::cout << "\n";
+}
 static std::string leavesByLevelText(const meshgen::UnifiedVolumeReport& r) {
     std::ostringstream ss;
     bool first = true;
@@ -375,6 +450,18 @@ static std::string leavesByLevelText(const meshgen::UnifiedVolumeReport& r) {
         ss << level << ':' << n;
     }
     return first ? std::string("0") : ss.str();
+}
+
+// "hexes=69906,polyhedra=8511" -> "hexes 69906 · polyhedra 8511" for the
+// human-readable summary lines.
+static std::string prettyList(const std::string& tokenList) {
+    std::string out;
+    for (const char c : tokenList) {
+        if (c == '=') out += ' ';
+        else if (c == ',') out += " · ";
+        else out += c;
+    }
+    return out;
 }
 
 static std::string patchesText(
@@ -393,52 +480,44 @@ static void logVolumeMesh(const meshgen::UnifiedVolumeReport& r,
                           const std::string& cellTypes) {
     if (r.prismFront) {
         const auto& ps = r.prismSettings;
-        std::cout << "[Volume] prism-first\n";
-        std::cout << "[Volume] " << std::left << std::setw(10) << "sizing" << std::right
-                  << " : hMax=" << brief(ps.hMax)
-                  << " expansion=" << brief(ps.layers.expansionRatio) << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "layers" << std::right
-                  << " : req=" << r.layersRequested
-                  << " sched=" << r.layersScheduled
-                  << " built=" << r.layers
-                  << " min=" << r.minLayers
-                  << " first=" << brief(r.firstLayer)
-                  << " minFirst=" << brief(r.minFirstLayer)
-                  << " total=" << brief(r.achievedTotalThickness)
-                  << " totalReq=" << brief(r.requestedTotalThickness) << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "guards" << std::right
-                  << " : collapsed=" << r.collapsedLayers
-                  << " zeroVerts=" << r.zeroLayerVertices
-                  << " zeroArea=" << brief(r.zeroLayerAreaFraction)
-                  << " minSupported=" << brief(r.minSupportedThickness)
-                  << (r.prismsSkipped ? " prismsSkipped=1" : "") << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "prisms" << std::right
-                  << " : true=" << r.truePrismCells
-                  << " mixed=" << r.mixedPrismCells
-                  << " front=" << r.frontTriangles << " tris"
-                  << " fillPoints=" << r.points
-                  << " tets=" << r.tetCells << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "front" << std::right
-                  << " : recovered=" << r.frontRecovered << "/" << r.frontTriangles
-                  << (r.warning.empty() ? "" : " warning=" + r.warning) << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "cells" << std::right
-                  << " : " << cellTypes
-                  << " total=" << mesh.nCells()
-                  << " faces=" << r.faces
-                  << " verts=" << r.vertices
-                  << " nonManifold=" << r.nonManifoldFaces << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "volumes" << std::right
-                  << " : fluid=" << brief(r.fluidVolume)
-                  << " prism=" << brief(r.prismVolume)
-                  << " conservation=" << (r.error.empty() ? "ok" : "failed") << '\n';
-        std::cout << "[Volume] " << std::left << std::setw(10) << "quality" << std::right
-                  << " : minVol=" << brief(q.minVolume)
-                  << " maxAspect=" << brief(q.maxAspectRatio)
-                  << " maxNonOrtho=" << brief(q.maxNonOrthogonality)
-                  << " maxSkewness=" << brief(q.maxSkewness) << '\n';
-        if (!r.patches.empty())
-            std::cout << "[Volume] " << std::left << std::setw(10) << "patches" << std::right
-                      << " : " << patchesText(r.patches) << '\n';
+        std::cout << "[Volume] prism-first\n"
+                  << "  sizing      hMax " << brief(ps.hMax)
+                  << " | expansion " << brief(ps.layers.expansionRatio) << "\n"
+                  << "  layers      requested " << r.layersRequested
+                  << " | scheduled " << r.layersScheduled
+                  << " | built " << r.layers << " | min " << r.minLayers << "\n"
+                  << "              first " << brief(r.firstLayer)
+                  << " | min first " << brief(r.minFirstLayer)
+                  << " | total " << brief(r.achievedTotalThickness)
+                  << " | requested " << brief(r.requestedTotalThickness) << "\n"
+                  << "  guards      collapsed " << r.collapsedLayers
+                  << " | zero verts " << r.zeroLayerVertices
+                  << " | zero area " << brief(r.zeroLayerAreaFraction)
+                  << " | min supported " << brief(r.minSupportedThickness)
+                  << (r.prismsSkipped ? " | skipped" : "") << "\n"
+                  << "  prisms      true " << commas(r.truePrismCells)
+                  << " | mixed " << commas(r.mixedPrismCells)
+                  << " | front " << commas(r.frontTriangles) << " tris"
+                  << " | fill points " << commas(r.points)
+                  << " | tets " << commas(r.tetCells) << "\n"
+                  << "  front       recovered " << commas(r.frontRecovered) << " / "
+                  << commas(r.frontTriangles)
+                  << (r.warning.empty() ? "" : (" | warning " + r.warning)) << "\n"
+                  << "  cells       " << cellTypes
+                  << " | total " << commas(mesh.nCells())
+                  << " | faces " << commas(r.faces)
+                  << " | verts " << commas(r.vertices)
+                  << " | non-manifold " << r.nonManifoldFaces << "\n"
+                  << "  volumes     fluid " << brief(r.fluidVolume)
+                  << " | prism " << brief(r.prismVolume)
+                  << " | conservation " << (r.error.empty() ? "ok" : "failed") << "\n"
+                  << "  quality     min vol " << brief(q.minVolume)
+                  << " | max aspect " << brief(q.maxAspectRatio)
+                  << " | max non-orth " << brief(q.maxNonOrthogonality)
+                  << " | max skewness " << brief(q.maxSkewness) << "\n";
+        for (std::size_t i = 0; i < r.patches.size(); ++i)
+            std::cout << (i == 0 ? "  patches     " : "              ")
+                      << r.patches[i].first << " " << r.patches[i].second << "\n";
         return;
     }
 
@@ -589,12 +668,17 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
     po.baseSize = baseSize;
     po.volumeMesh = req.volumeMesh;
     po.prismFront = req.volumeMesher == VolumeMesher::PrismFront;
+    po.coreFill = req.coreFill;
+    po.remeshBoxFaces = req.remeshBoxFaces;
     po.prismLayerCount = req.remesh.prismLayers ? req.remesh.prismLayerCount : 0;
     po.prismExpansion = req.remesh.prismExpansion;
     po.prismThicknessTotal = req.remesh.prismThicknessPct / 100.0 * baseSize;
+    po.prismFirstLayerThickness = req.remesh.prismFirstLayerPct / 100.0 * baseSize;
+    po.prismFirstAspectRatio = req.remesh.prismFirstAspectRatio;
     po.prismMinThicknessPct = req.remesh.prismMinThicknessPct;
     po.prismGapFillPct = req.remesh.prismGapFillPct;
     po.prismMaxLayerEdge = req.remesh.prismMaxLayerEdge;
+    po.boxPatchNames = req.domain.patchNames;
 
     stage(5, "preparing surface");
     meshgen::MeshPipelineResult res = meshgen::runMeshPipeline(surf, po);
@@ -608,6 +692,7 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
                          res.vertsRemeshed, res.effHMin,
                          res.surfaceWatertight);
         logStagedStages("preview", res.staged);
+        logResolvedSizing(baseSize, res.staged, res.trisRemeshed);
         stage(85, res.volume.report.prismFront ? "creating prisms" : "filling volume");
 
         const auto& cfg = res.volumeConfig;
@@ -651,15 +736,82 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
            << "; maxSkewness=" << quality.maxSkewness
            << "; minVolume=" << quality.minVolume
            << "; maxAspectRatio=" << quality.maxAspectRatio
-           << "; hMin=" << cfg.hMin << "; hMax=" << cfg.hMax;
+           << "; hMin=" << cfg.hMin << "; hMax=" << cfg.hMax
+           << "; chordalResolved=" << res.staged.resolvedChordalError
+           << "; expected~" << res.staged.expectedTriangles
+           << " actualTris=" << res.trisRemeshed
+           << " ratio=" << (res.staged.expectedTriangles > 0.0
+                                ? static_cast<double>(res.trisRemeshed) /
+                                      res.staged.expectedTriangles
+                                : 0.0)
+           << ";";
         for (const auto& [name, n] : vPatches) vss << "; patch " << name << '=' << n;
         out.report = vss.str();
+        {
+            // Human-readable companion to the token report above (the status
+            // line shows this; the token string stays machine-readable).
+            std::ostringstream sum;
+            sum << (rep.prismFront ? "Prism-front volume" : "Octree volume") << ": "
+                << commas(vCells) << " cells (" << prettyList(cellTypes) << ")\n";
+            sum << "Fluid volume " << brief(vFluidVolume) << " | faces " << commas(vFaces)
+                << " | verts " << commas(vVerts) << " | non-manifold " << vNonManifold << "\n";
+            if (rep.prismFront) {
+                if (rep.polyhedraCells > 0 && rep.prismCells == 0) {
+                    sum << "Dual polyhedra " << commas(rep.polyhedraCells) << " cells | layers "
+                        << rep.layersScheduled << "/" << rep.layersRequested
+                        << " | first layer " << brief(rep.firstLayer) << " | front recovered "
+                        << commas(rep.frontRecovered) << "/" << commas(rep.frontTriangles) << "\n";
+                } else {
+                    sum << "Prisms " << commas(rep.truePrismCells) << " true | "
+                        << commas(rep.mixedPrismCells) << " mixed | layers "
+                        << rep.layersScheduled << "/" << rep.layersRequested
+                        << " | first layer " << brief(rep.firstLayer) << " | front recovered "
+                        << commas(rep.frontRecovered) << "/" << commas(rep.frontTriangles) << "\n";
+                    if (rep.polyhedraCells > 0)
+                        sum << "Core polyhedra " << commas(rep.polyhedraCells)
+                            << " (tets " << commas(rep.tetCells) << ")\n";
+                }
+                if (rep.boxFillPoints > 0 || rep.refinedPoints > 0 || rep.smoothedPoints > 0 ||
+                    rep.advFrontPoints > 0 || rep.improvedFlips > 0) {
+                    sum << "Fill:";
+                    if (rep.boxFillPoints > 0) sum << " box pts " << commas(rep.boxFillPoints);
+                    if (rep.refinedPoints > 0) sum << " | refined " << commas(rep.refinedPoints);
+                    if (rep.smoothedPoints > 0) sum << " | smoothed " << commas(rep.smoothedPoints);
+                    if (rep.advFrontPoints > 0) sum << " | adv-front " << commas(rep.advFrontPoints);
+                    if (rep.improvedFlips > 0) sum << " | improved " << commas(rep.improvedFlips);
+                    sum << "\n";
+                }
+            } else {
+                const std::size_t leaves = rep.fluidLeaves + rep.solidLeaves + rep.cutLeaves;
+                sum << "Cut cells " << commas(rep.cutLeaves) << " | clipped " << commas(rep.cutCellsClipped)
+                    << " | whole " << commas(rep.cutCellsApproximated) << " | dropped "
+                    << commas(rep.cutCellsDropped) << " | leaves " << commas(leaves) << "\n";
+            }
+            sum << "Quality: max non-orth " << brief(quality.maxNonOrthogonality)
+                << " | max skewness " << brief(quality.maxSkewness) << " | min volume "
+                << brief(quality.minVolume) << " | max aspect " << brief(quality.maxAspectRatio)
+                << "\n";
+            sum << "Sizing: hMin " << brief(cfg.hMin) << " | hMax " << brief(cfg.hMax)
+                << " | chordal " << brief(res.staged.resolvedChordalError) << " | surface "
+                << commas(res.trisRemeshed) << " tris (expected ~"
+                << commas(static_cast<std::size_t>(res.staged.expectedTriangles)) << ", ratio "
+                << brief(res.staged.expectedTriangles > 0.0
+                             ? static_cast<double>(res.trisRemeshed) /
+                                   res.staged.expectedTriangles
+                             : 0.0)
+                << ")\n";
+            sum << "Patches:\n";
+            for (const auto& [name, count] : vPatches)
+                sum << "  " << std::left << std::setw(12) << name << std::right << count << "\n";
+            out.summary = sum.str();
+        }
         stage(100, "done");
         return out;
     }
 
     // Remesh preview: return the remeshed surface for display only (no volume
     // mesh, no session).
+    logResolvedSizing(baseSize, res.staged, res.trisRemeshed);
     stage(90, "finalizing surface");
     const auto& work = res.surface;
     const auto& rem = res.remesh;
@@ -722,7 +874,20 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
     ss << "requested=" << mesherModeName(requestedMode)
        << "; mode=remesh-preview; tris=" << res.trisInput << " -> " << res.trisRemeshed
        << "; verts=" << res.vertsRemeshed
-       << "; hmin=" << res.effHMin;
+       << "; hmin=" << res.effHMin
+       << "; baseSize=" << baseSize
+       << "; targetSize=" << staged.resolvedHMin
+       << "; sizeFloor=" << staged.resolvedHFloor
+       << "; hMax=" << staged.resolvedHMax
+       << "; chordalResolved=" << staged.resolvedChordalError
+       << "; chordalPctOfBase=" << (baseSize > 0.0
+                                        ? staged.resolvedChordalError / baseSize * 100.0
+                                        : 0.0)
+       << "; expected~" << staged.expectedTriangles
+       << " actualTris=" << res.trisRemeshed
+       << " ratio=" << (staged.expectedTriangles > 0.0
+                           ? static_cast<double>(res.trisRemeshed) / staged.expectedTriangles
+                           : 0.0);
     if (req.remesh.targetSurfaceSizePct != 100.0)
         ss << " (target surface size " << req.remesh.targetSurfaceSizePct << "% of base)";
     else if (req.hMin <= 0.0) ss << " (auto from model diagonal)";
@@ -771,8 +936,16 @@ MesherOutcome generateMeshFromStl(const MesherRequest& req, const MesherProgress
            << " maxSizeRatio=" << st.maxSizeRatio
            << " splits=" << st.splits
            << " collapses=" << st.collapses
-           << " flips=" << st.flips
-           << " areaDrift=" << drift
+           << " flips=" << st.flips;
+        if (st.flipBatches > 0)
+            ss << " flipBatches=" << st.flipBatches
+               << " finalSwaps=" << st.flipFinalBatchSwaps;
+        if (st.smoothIters > 0)
+            ss << " smoothIters=" << st.smoothIters
+               << " smoothStop=" << st.smoothStopReason
+               << " dWorstQ=" << st.smoothDeltaWorstQ
+               << " dMinAngle=" << st.smoothDeltaMinAngleDeg;
+        ss << " areaDrift=" << drift
            << " intersections=" << st.selfIntersectingPairs
            << " watertight=" << (st.watertight ? 1 : 0)
            << " ok=" << (st.ok ? 1 : 0);

@@ -222,7 +222,7 @@
                   <item>
                     <widget class="QCheckBox" name="remeshCurvatureDeviation">
                       <property name="text">
-                        <string>Limit Deviation Distance</string>
+                        <string>Limit Chordal Deviation</string>
                       </property>
                     </widget>
                   </item>
@@ -255,7 +255,7 @@
                             <item row="0" column="0">
                               <widget class="QLabel" name="remeshCurvatureDeviationDistLabel">
                                 <property name="text">
-                                  <string>Deviation</string>
+                                  <string>Deviation (% of base)</string>
                                 </property>
                               </widget>
                             </item>
@@ -427,6 +427,34 @@
               </widget>
             </item>
             <item>
+              <widget class="QLabel" name="mesherVolumeMesherLabel">
+                <property name="text">
+                  <string>Volume Mesher</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <widget class="QComboBox" name="mesherVolumeMesher">
+                <property name="toolTip">
+                  <string>Volume fill backend. Prism-front builds wall prisms plus a Delaunay core; Octree fills the domain from a graded octree background. Boundary-layer (Prisms) settings apply to both; Min Stack, Gap Fill and Max Height are prism-front only.</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <widget class="QLabel" name="mesherFillModeLabel">
+                <property name="text">
+                  <string>Fill Mode</string>
+                </property>
+              </widget>
+            </item>
+            <item>
+              <widget class="QComboBox" name="mesherFillMode">
+                <property name="toolTip">
+                  <string>Prism-front core fill. Tetrahedral keeps the Delaunay tets behind the prism front; Polyhedra agglomerates them into polyhedral cells (same geometry, fewer cells).</string>
+                </property>
+              </widget>
+            </item>
+            <item>
               <widget class="QCheckBox" name="remeshPrisms">
                 <property name="text">
                   <string>Prisms</string>
@@ -493,33 +521,61 @@
                         <widget class="QLineEdit" name="remeshPrismThickness"/>
                       </item>
                       <item row="3" column="0">
+                        <widget class="QLabel" name="remeshPrismFirstLayerLabel">
+                          <property name="text">
+                            <string>First Layer (% Base)</string>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="3" column="1">
+                        <widget class="QLineEdit" name="remeshPrismFirstLayer">
+                          <property name="toolTip">
+                            <string>Height of the first prism layer as % of Base Size (0 = derive from Total Thickness and Expansion).</string>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="4" column="0">
+                        <widget class="QLabel" name="remeshPrismFirstAspectLabel">
+                          <property name="text">
+                            <string>First Aspect Ratio</string>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="4" column="1">
+                        <widget class="QLineEdit" name="remeshPrismFirstAspect">
+                          <property name="toolTip">
+                            <string>Aspect-ratio offset: first layer height = local wall edge length / this ratio, per vertex (0 = off; overrides First Layer %).</string>
+                          </property>
+                        </widget>
+                      </item>
+                      <item row="5" column="0">
                         <widget class="QLabel" name="remeshPrismMinThicknessLabel">
                           <property name="text">
                             <string>Min Stack (% Of Total)</string>
                           </property>
                         </widget>
                       </item>
-                      <item row="3" column="1">
+                      <item row="5" column="1">
                         <widget class="QLineEdit" name="remeshPrismMinThickness"/>
                       </item>
-                      <item row="4" column="0">
+                      <item row="6" column="0">
                         <widget class="QLabel" name="remeshPrismGapFillLabel">
                           <property name="text">
                             <string>Gap Fill (% Of Gap)</string>
                           </property>
                         </widget>
                       </item>
-                      <item row="4" column="1">
+                      <item row="6" column="1">
                         <widget class="QLineEdit" name="remeshPrismGapFill"/>
                       </item>
-                      <item row="5" column="0">
+                      <item row="7" column="0">
                         <widget class="QLabel" name="remeshPrismMaxLayerEdgeLabel">
                           <property name="text">
                             <string>Max Height (× Wall Edge)</string>
                           </property>
                         </widget>
                       </item>
-                      <item row="5" column="1">
+                      <item row="7" column="1">
                         <widget class="QLineEdit" name="remeshPrismMaxLayerEdge"/>
                       </item>
                     </layout>

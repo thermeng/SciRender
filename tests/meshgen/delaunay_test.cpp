@@ -145,6 +145,105 @@ TEST_CASE("meshgen.delaunay.random_interior_points_keep_the_box_hull") {
     CHECK(fs.boundaryArea == doctest::Approx(24.0).epsilon(1e-9)); // box surface
 }
 
+TEST_CASE("meshgen.delaunay.constrained_face_survives_later_points") {
+    // ABC is shared by the two tets above (D) and below (E) the z=0 plane.
+    // P sits just below ABC, inside tet ABCE but also inside the
+    // circumsphere of ABCD, so an unconstrained insertion of P destroys
+    // face ABC. The constrained insertion must keep it.
+    const std::vector<Pt3> pts{
+        {0.0, 0.0, 0.0},   // A
+        {2.0, 0.0, 0.0},   // B
+        {1.0, 2.0, 0.0},   // C
+        {1.0, 0.7, 1.5},   // D above
+        {1.0, 0.7, -1.5},  // E below
+        {1.0, 0.7, -0.25}, // P just below ABC
+    };
+    auto facePresent = [](const meshgen::DelaunayResult& r, std::array<std::uint32_t, 3> face) {
+        std::sort(face.begin(), face.end());
+        for (const auto& t : r.tets)
+            for (int f = 0; f < 4; ++f) {
+                std::array<std::uint32_t, 3> key{};
+                int k = 0;
+                for (int j = 0; j < 4; ++j)
+                    if (j != f) key[static_cast<std::size_t>(k++)] = t.v[static_cast<std::size_t>(j)];
+                std::sort(key.begin(), key.end());
+                if (key == face) return true;
+            }
+        return false;
+    };
+
+    const auto plain = meshgen::delaunay3d(pts);
+    REQUIRE(plain.ok);
+    CHECK_FALSE(facePresent(plain, {0, 1, 2})); // unconstrained insertion loses ABC
+
+    const auto r = meshgen::delaunay3d(pts, {{0, 1, 2}});
+    REQUIRE(r.ok);
+    CHECK(r.constraintsTotal == 1);
+    CHECK(r.constraintsKept == 1);
+    CHECK(facePresent(r, {0, 1, 2}));
+    CHECK(faceStats(r.points, r.tets).overused == 0);
+    CHECK(totalVolume(r.points, r.tets) ==
+          doctest::Approx(totalVolume(plain.points, plain.tets)).epsilon(1e-9));
+}
+
+TEST_CASE("meshgen.delaunay.constrained_invalid_faces_are_ignored") {
+    std::vector<Pt3> pts;
+    for (int i = 0; i < 8; ++i)
+        pts.push_back({(i & 1) ? 1.0 : 0.0, (i & 2) ? 1.0 : 0.0, (i & 4) ? 1.0 : 0.0});
+    const auto r = meshgen::delaunay3d(
+        pts, {{0, 1, 99}, {0, 0, 1}, {0, 1, 2}, {2, 1, 0}});
+    REQUIRE(r.ok);
+    CHECK(r.constraintsTotal == 1); // only {0,1,2}, deduplicated
+    CHECK(r.constraintsKept <= r.constraintsTotal);
+    CHECK(faceStats(r.points, r.tets).overused == 0);
+    CHECK(totalVolume(r.points, r.tets) == doctest::Approx(1.0).epsilon(1e-6));
+}
+
+TEST_CASE("meshgen.delaunay.constrained_missing_faces_form_after_insertion") {
+    // A convex body's surface triangulation is a valid constrained Delaunay
+    // triangulation, but plain insertion does not find it: cocircular side
+    // quads pick the other diagonal and a few faces never form. The
+    // post-insertion formation flips must recover the missing faces
+    // (plain insertion keeps only 184/192; see the quad note below).
+    const auto cyl = meshgen::fixtures::finiteCylinder(1.0, 0.0, 2.0, 48);
+    const auto r = meshgen::delaunay3d(cyl.verts, cyl.tris);
+    REQUIRE(r.ok);
+    INFO("kept=" << r.constraintsKept << "/" << r.constraintsTotal << " skipped=" << r.skippedPoints);
+    CHECK(r.constraintsTotal == cyl.tris.size());
+    // Formation recovers all but one hull quad (baseline 184/192 -> 190):
+    // that quad's diagonal is a flip local minimum - neither diagonal
+    // face is flippable without deleting a protected neighbour, and the
+    // segment-recovery path stalls on the super-tet neighbours. The
+    // caller's recovery (no super vertices) handles such hull diagonals.
+    CHECK(r.constraintsKept >= r.constraintsTotal - 2);
+    CHECK(r.skippedPoints == 0);
+    CHECK(faceStats(r.points, r.tets).overused == 0);
+    const auto plain = meshgen::delaunay3d(cyl.verts);
+    REQUIRE(plain.ok);
+    CHECK(totalVolume(r.points, r.tets) ==
+          doctest::Approx(totalVolume(plain.points, plain.tets)).epsilon(1e-9));
+    const auto uv = meshgen::fixtures::uvSphere(1.0, 24, 16);
+    const auto ruv = meshgen::delaunay3d(uv.verts, uv.tris);
+    REQUIRE(ruv.ok);
+    INFO("uv kept=" << ruv.constraintsKept << "/" << ruv.constraintsTotal);
+    CHECK(ruv.constraintsKept == ruv.constraintsTotal);
+}
+
+TEST_CASE("meshgen.delaunay.constrained_torus_formation_improves_survival") {
+    // The torus inner equator is concave from the hull side: some faces
+    // cannot form by insertion alone. Baseline (insertion + cavity
+    // blocking only, no formation) keeps 326/384; post-insertion
+    // formation must strictly improve on that without invalidating the
+    // tessellation.
+    const auto tor = meshgen::fixtures::torus(2.0, 0.7, 16, 12);
+    const auto r = meshgen::delaunay3d(tor.verts, tor.tris);
+    REQUIRE(r.ok);
+    INFO("kept=" << r.constraintsKept << "/" << r.constraintsTotal << " skipped=" << r.skippedPoints);
+    CHECK(r.constraintsTotal == tor.tris.size());
+    CHECK(r.constraintsKept > 326);
+    CHECK(faceStats(r.points, r.tets).overused == 0);
+}
+
 TEST_CASE("meshgen.delaunay.coplanar_points_are_refused") {
     const std::vector<Pt3> pts{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0}, {0.5, 0.5, 0}};
     const auto r = meshgen::delaunay3d(pts);

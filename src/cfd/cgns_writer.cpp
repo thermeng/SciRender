@@ -30,20 +30,6 @@ bool check(int rc, const char* what, std::string& error) {
     return false;
 }
 
-// Newell normal of a face loop (unnormalized).
-std::array<double, 3> loopNewell(const fvm::Mesh<3>& mesh,
-                                 const std::vector<std::size_t>& loop) {
-    std::array<double, 3> n{0.0, 0.0, 0.0};
-    for (std::size_t i = 0; i < loop.size(); ++i) {
-        const auto& p = mesh.vertices()[loop[i]];
-        const auto& q = mesh.vertices()[loop[(i + 1) % loop.size()]];
-        n[0] += p[1] * q[2] - p[2] * q[1];
-        n[1] += p[2] * q[0] - p[0] * q[2];
-        n[2] += p[0] * q[1] - p[1] * q[0];
-    }
-    return n;
-}
-
 } // namespace
 
 bool writeCgnsMeshFile(const std::string& path, const fvm::Mesh<3>& mesh,
@@ -83,17 +69,19 @@ bool writeCgnsMeshFile(const std::string& path, const fvm::Mesh<3>& mesh,
         return false;
 
     // NGON section: every mesh face once, in face-index order.
+    // The stored loop is the owner cell's loop, oriented outward by the
+    // Mesh builder (topological orientation propagation + volume sign);
+    // the SIDS signs below rely on exactly that. Re-deriving orientation
+    // here from faceNormal_ reintroduces coin flips on warped faces
+    // (faceNormal_'s own centre-delta test is near-degenerate there),
+    // which produced directed-edge violations - and downstream readers'
+    // "non-manifold triangulation" warning - on polyhedral exports.
     std::vector<cgsize_t> ngon;
     std::vector<cgsize_t> ngonOff;
     ngonOff.reserve(mesh.nFaces() + 1);
     ngonOff.push_back(0);
-    std::vector<char> loopOutwardForOwner(mesh.nFaces(), 0);
     for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
         const auto& loop = mesh.faceVertices(f);
-        const auto n = loopNewell(mesh, loop);
-        const auto& fn2 = mesh.faceNormal(f);
-        loopOutwardForOwner[f] =
-            (n[0] * fn2[0] + n[1] * fn2[1] + n[2] * fn2[2] >= 0.0) ? 1 : 0;
         for (std::size_t v : loop) ngon.push_back(static_cast<cgsize_t>(v + 1));
         ngonOff.push_back(static_cast<cgsize_t>(ngon.size()));
     }
@@ -112,8 +100,9 @@ bool writeCgnsMeshFile(const std::string& path, const fvm::Mesh<3>& mesh,
     nfaceOff.push_back(0);
     for (std::size_t cell = 0; cell < mesh.nCells(); ++cell) {
         for (std::size_t f : mesh.cellFaces(cell)) {
-            const bool isOwner = (mesh.owner(f) == cell);
-            const bool outward = isOwner == (loopOutwardForOwner[f] != 0);
+            // Stored loop is outward for the owner cell (see above):
+            // positive id for the owner, negative (reversed) otherwise.
+            const bool outward = (mesh.owner(f) == cell);
             const auto id = static_cast<cgsize_t>(f + 1);
             nface.push_back(outward ? id : -id);
         }

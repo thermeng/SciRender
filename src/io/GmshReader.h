@@ -44,7 +44,8 @@ private:
                                                      int count,
                                                      const std::map<int, std::size_t>& nodeTagMap);
     static void parseElements_(std::ifstream& in,
-                               std::vector<std::vector<std::size_t>>& cells,
+                               std::vector<std::uint32_t>& cellOffsets,
+                               std::vector<std::uint32_t>& cellVertices,
                                std::vector<int>& elemPhysTags,
                                std::vector<std::pair<FaceKey, int>>& boundaryFaces,
                                const std::map<int, std::size_t>& nodeTagMap);

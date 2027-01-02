@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <string>
 namespace {
+GLuint compileCompute(const char* src, const char* label, std::string& errOut);
+GLuint linkCompute(GLuint s, const char* label, std::string& errOut);
 // Frustum-cull helper: returns true if the AABB is (at least partially) inside.
 bool aabbInFrustum(const glm::mat4& vp, const BoundingVolume& b) {
     // Degenerate bounds (point/empty mesh): never cull, stay safe.
@@ -290,6 +292,50 @@ void MeshGLManager::buildMeshGL(const RenderMesh& renderMesh, std::vector<Mesh>&
     out.push_back(std::move(mesh));
 }
 
+void MeshGLManager::buildVolumeMeshGL(const RenderMesh::VolumeFaces& vf, Mesh& out) {
+    out.indexCount = static_cast<int>(vf.indices.size());
+    out.vertexCount = static_cast<int>(vf.vertices.size() / 3);
+    glCreateVertexArrays(1, out.vao.ptr());
+    glCreateBuffers(1, out.vbo.ptr());
+    glCreateBuffers(1, out.nbo.ptr());
+    glCreateBuffers(1, out.ebo.ptr());
+
+    glEnableVertexArrayAttrib(out.vao, 0);
+    glVertexArrayAttribFormat(out.vao, 0, 3, GL_FLOAT, GL_FALSE, 0);
+    glVertexArrayAttribBinding(out.vao, 0, 0);
+    glNamedBufferData(out.vbo, static_cast<GLsizeiptr>(vf.vertices.size() * sizeof(float)),
+                      vf.vertices.data(), GL_STATIC_DRAW);
+    glVertexArrayVertexBuffer(out.vao, 0, out.vbo, 0, 3 * sizeof(float));
+
+    glEnableVertexArrayAttrib(out.vao, 1);
+    glVertexArrayAttribFormat(out.vao, 1, 3, GL_FLOAT, GL_FALSE, 0);
+    glVertexArrayAttribBinding(out.vao, 1, 1);
+    glNamedBufferData(out.nbo, static_cast<GLsizeiptr>(vf.normals.size() * sizeof(float)),
+                      vf.normals.data(), GL_STATIC_DRAW);
+    glVertexArrayVertexBuffer(out.vao, 1, out.nbo, 0, 3 * sizeof(float));
+
+    glNamedBufferData(out.ebo, static_cast<GLsizeiptr>(vf.indices.size() * sizeof(uint32_t)),
+                      vf.indices.data(), GL_STATIC_DRAW);
+    glVertexArrayElementBuffer(out.vao, out.ebo);
+
+    if (!vf.edgeIndices.empty()) {
+        out.edgeCount = static_cast<int>(vf.edgeIndices.size());
+        glCreateVertexArrays(1, out.edgeVao.ptr());
+        glCreateBuffers(1, out.edgeEbo.ptr());
+        glEnableVertexArrayAttrib(out.edgeVao, 0);
+        glVertexArrayAttribFormat(out.edgeVao, 0, 3, GL_FLOAT, GL_FALSE, 0);
+        glVertexArrayAttribBinding(out.edgeVao, 0, 0);
+        glVertexArrayVertexBuffer(out.edgeVao, 0, out.vbo, 0, 3 * sizeof(float));
+        glEnableVertexArrayAttrib(out.edgeVao, 1);
+        glVertexArrayAttribFormat(out.edgeVao, 1, 3, GL_FLOAT, GL_FALSE, 0);
+        glVertexArrayAttribBinding(out.edgeVao, 1, 1);
+        glVertexArrayVertexBuffer(out.edgeVao, 1, out.nbo, 0, 3 * sizeof(float));
+        glNamedBufferData(out.edgeEbo, static_cast<GLsizeiptr>(vf.edgeIndices.size() * sizeof(uint32_t)),
+                          vf.edgeIndices.data(), GL_STATIC_DRAW);
+        glVertexArrayElementBuffer(out.edgeVao, out.edgeEbo);
+    }
+}
+
 RenderMesh MeshGLManager::decimate(const RenderMesh& in) {
     RenderMesh out;
     const size_t nv = in.vertices.size() / 3;
@@ -394,59 +440,6 @@ void MeshGLManager::upload(std::shared_ptr<const RenderMesh> renderMesh) {
     // Full-resolution mesh.
     buildMeshGL(*fullSource_, newFull);
 
-    // Whole-cell clip geometry: a second VAO carrying the owner cell ids per
-    // vertex, plus the cell bounds in an SSBO. Only volume meshes have it.
-    Mesh newVolume;
-    GlBuffer newCellA, newCellB, newBounds;
-    if (fullSource_->volumeFaces) {
-        const auto& vf = *fullSource_->volumeFaces;
-        RenderMesh vm;
-        vm.vertices = vf.vertices;
-        vm.normals = vf.normals;
-        vm.indices = vf.indices;
-        vm.cellEdgeIndices = vf.edgeIndices; // wireframe of the same cells
-        std::vector<Mesh> tmp;
-        buildMeshGL(vm, tmp);
-        if (!tmp.empty()) {
-            newVolume = std::move(tmp.front());
-            glCreateBuffers(1, newCellA.ptr());
-            glNamedBufferData(newCellA, static_cast<GLsizeiptr>(vf.cellA.size() * sizeof(uint32_t)),
-                              vf.cellA.data(), GL_STATIC_DRAW);
-            glEnableVertexArrayAttrib(newVolume.vao, 3);
-            glVertexArrayAttribIFormat(newVolume.vao, 3, 1, GL_UNSIGNED_INT, 0);
-            glVertexArrayAttribBinding(newVolume.vao, 3, 3);
-            glVertexArrayVertexBuffer(newVolume.vao, 3, newCellA, 0, sizeof(uint32_t));
-
-            glCreateBuffers(1, newCellB.ptr());
-            glNamedBufferData(newCellB, static_cast<GLsizeiptr>(vf.cellB.size() * sizeof(uint32_t)),
-                              vf.cellB.data(), GL_STATIC_DRAW);
-            glEnableVertexArrayAttrib(newVolume.vao, 4);
-            glVertexArrayAttribIFormat(newVolume.vao, 4, 1, GL_UNSIGNED_INT, 0);
-            glVertexArrayAttribBinding(newVolume.vao, 4, 4);
-            glVertexArrayVertexBuffer(newVolume.vao, 4, newCellB, 0, sizeof(uint32_t));
-
-            // The cell-edge VAO needs the same owner ids for whole-cell
-            // crinkle wireframe culling. The generic buildMeshGL edge VAO only
-            // carries position/normal/scalar, so bind the cell buffers here.
-            if (newVolume.edgeVao.has() && newVolume.edgeCount > 0) {
-                glEnableVertexArrayAttrib(newVolume.edgeVao, 3);
-                glVertexArrayAttribIFormat(newVolume.edgeVao, 3, 1, GL_UNSIGNED_INT, 0);
-                glVertexArrayAttribBinding(newVolume.edgeVao, 3, 3);
-                glVertexArrayVertexBuffer(newVolume.edgeVao, 3, newCellA, 0, sizeof(uint32_t));
-
-                glEnableVertexArrayAttrib(newVolume.edgeVao, 4);
-                glVertexArrayAttribIFormat(newVolume.edgeVao, 4, 1, GL_UNSIGNED_INT, 0);
-                glVertexArrayAttribBinding(newVolume.edgeVao, 4, 4);
-                glVertexArrayVertexBuffer(newVolume.edgeVao, 4, newCellB, 0, sizeof(uint32_t));
-            }
-
-            glCreateBuffers(1, newBounds.ptr());
-            glNamedBufferData(newBounds,
-                              static_cast<GLsizeiptr>(vf.cellBounds.size() * sizeof(float)),
-                              vf.cellBounds.data(), GL_STATIC_DRAW);
-        }
-    }
-
     // LOD: a coarsely decimated mesh, used only while the camera is moving.
     // Eligible surface/STL meshes are additionally screened by
     // surfaceDecimationSafe() so disconnected/overlapping shells are never
@@ -469,13 +462,145 @@ void MeshGLManager::upload(std::shared_ptr<const RenderMesh> renderMesh) {
         decimatedMeshes_ = std::move(newDec);
         hasDecimated_ = !decimatedMeshes_.empty();
         decimatedFromGpu_ = false;   // CPU-built by decimate() above
-        volumeMesh_ = std::move(newVolume);
-        volumeCellABo_ = std::move(newCellA);
-        volumeCellBBo_ = std::move(newCellB);
-        volumeBoundsSsbo_ = std::move(newBounds);
+        volumeMesh_ = Mesh{};
+        volumeGeometryAttempted_ = false;
+        volumeCellABo_.reset();
+        volumeCellBBo_.reset();
+        volumeBoundsSsbo_.reset();
+        clipIndexBuffer_.reset();
+        clipIndirectBuffer_.reset();
+        clipCullValid = false;
     }
 
     meshChanged = true;
+}
+
+void MeshGLManager::ensureVolumeGeometry() {
+    if (!fullSource_ || volumeGeometryAttempted_) return;
+    volumeGeometryAttempted_ = true;
+
+    auto vfPtr = fullSource_->getOrBuildVolumeFaces();
+    if (!vfPtr) return;
+    const auto& vf = *vfPtr;
+
+    Mesh newVolume;
+    GlBuffer newCellA, newCellB, newBounds;
+    buildVolumeMeshGL(vf, newVolume);
+    glCreateBuffers(1, newCellA.ptr());
+    glNamedBufferData(newCellA, static_cast<GLsizeiptr>(vf.cellA.size() * sizeof(uint32_t)),
+                      vf.cellA.data(), GL_STATIC_DRAW);
+    glEnableVertexArrayAttrib(newVolume.vao, 3);
+    glVertexArrayAttribIFormat(newVolume.vao, 3, 1, GL_UNSIGNED_INT, 0);
+    glVertexArrayAttribBinding(newVolume.vao, 3, 3);
+    glVertexArrayVertexBuffer(newVolume.vao, 3, newCellA, 0, sizeof(uint32_t));
+
+    glCreateBuffers(1, newCellB.ptr());
+    glNamedBufferData(newCellB, static_cast<GLsizeiptr>(vf.cellB.size() * sizeof(uint32_t)),
+                      vf.cellB.data(), GL_STATIC_DRAW);
+    glEnableVertexArrayAttrib(newVolume.vao, 4);
+    glVertexArrayAttribIFormat(newVolume.vao, 4, 1, GL_UNSIGNED_INT, 0);
+    glVertexArrayAttribBinding(newVolume.vao, 4, 4);
+    glVertexArrayVertexBuffer(newVolume.vao, 4, newCellB, 0, sizeof(uint32_t));
+
+    if (newVolume.edgeVao.has() && newVolume.edgeCount > 0) {
+        glEnableVertexArrayAttrib(newVolume.edgeVao, 3);
+        glVertexArrayAttribIFormat(newVolume.edgeVao, 3, 1, GL_UNSIGNED_INT, 0);
+        glVertexArrayAttribBinding(newVolume.edgeVao, 3, 3);
+        glVertexArrayVertexBuffer(newVolume.edgeVao, 3, newCellA, 0, sizeof(uint32_t));
+
+        glEnableVertexArrayAttrib(newVolume.edgeVao, 4);
+        glVertexArrayAttribIFormat(newVolume.edgeVao, 4, 1, GL_UNSIGNED_INT, 0);
+        glVertexArrayAttribBinding(newVolume.edgeVao, 4, 4);
+        glVertexArrayVertexBuffer(newVolume.edgeVao, 4, newCellB, 0, sizeof(uint32_t));
+    }
+
+    glCreateBuffers(1, newBounds.ptr());
+    glNamedBufferData(newBounds, static_cast<GLsizeiptr>(vf.cellBounds.size() * sizeof(float)),
+                      vf.cellBounds.data(), GL_STATIC_DRAW);
+
+    GlBuffer newClipIndices, newClipIndirect;
+    glCreateBuffers(1, newClipIndices.ptr());
+    glNamedBufferData(newClipIndices,
+                      static_cast<GLsizeiptr>(std::max<std::size_t>(3, vf.indices.size()) * sizeof(uint32_t)),
+                      nullptr, GL_DYNAMIC_DRAW);
+    glCreateBuffers(1, newClipIndirect.ptr());
+    glNamedBufferData(newClipIndirect, 5 * sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    volumeMesh_ = std::move(newVolume);
+    volumeCellABo_ = std::move(newCellA);
+    volumeCellBBo_ = std::move(newCellB);
+    volumeBoundsSsbo_ = std::move(newBounds);
+    clipIndexBuffer_ = std::move(newClipIndices);
+    clipIndirectBuffer_ = std::move(newClipIndirect);
+    // The GPU buffers now own the display geometry; don't keep the expanded
+    // CPU VolumeFaces around after clip/volume geometry is built.
+    fullSource_->volumeFaces.reset();
+    fullSource_->volumeFacesBuilder = nullptr;
+}
+
+void MeshGLManager::setClipCullShaderSource(const std::string& src) {
+    clipCullSource_ = src;
+    clipCullCompileTried = false;
+}
+
+bool MeshGLManager::drawCrinkleVolume(const glm::vec4& clipY, const glm::vec4& clipEn,
+                                       const glm::vec4& invert) const {
+    if (!volumeMesh_.vao.has() || !volumeMesh_.ebo.has() || !volumeMesh_.indexCount) return false;
+    if (!clipCullProgram.has() && !clipCullCompileTried) {
+        clipCullCompileTried = true;
+        if (clipCullSource_.empty()) return false;
+        std::string err;
+        const GLuint s = compileCompute(clipCullSource_.c_str(), "clip_cull", err);
+        clipCullProgram.reset(s ? linkCompute(s, "clip_cull", err) : 0);
+        if (!clipCullProgram.has()) return false;
+        clipCullClipYLoc = glGetUniformLocation(clipCullProgram, "uClipY");
+        clipCullClipEnLoc = glGetUniformLocation(clipCullProgram, "uClipEn");
+        clipCullInvertLoc = glGetUniformLocation(clipCullProgram, "uInvert");
+        clipCullTriCountLoc = glGetUniformLocation(clipCullProgram, "uTriCount");
+    }
+    if (!clipCullProgram.has()) return false;
+    if (!clipIndexBuffer_.has() || !clipIndirectBuffer_.has()) return false;
+
+    const bool sameClip = clipCullValid
+        && clipCullLastY == clipY && clipCullLastEn == clipEn && clipCullLastInvert == invert;
+    if (!sameClip) {
+        const uint32_t triCount32 = static_cast<uint32_t>(volumeMesh_.indexCount / 3);
+        const uint32_t cmd[5] = {0u, 1u, 0u, 0u, 0u};
+        glNamedBufferSubData(clipIndirectBuffer_, 0, sizeof(cmd), cmd);
+
+        GLint prevProgram = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &prevProgram);
+        glUseProgram(clipCullProgram);
+        if (clipCullClipYLoc != -1) glUniform4fv(clipCullClipYLoc, 1, &clipY[0]);
+        if (clipCullClipEnLoc != -1) glUniform4fv(clipCullClipEnLoc, 1, &clipEn[0]);
+        if (clipCullInvertLoc != -1) glUniform4fv(clipCullInvertLoc, 1, &invert[0]);
+        if (clipCullTriCountLoc != -1) glUniform1ui(clipCullTriCountLoc, triCount32);
+
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, volumeBoundsSsbo_.get());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, volumeMesh_.ebo.get());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, volumeCellABo_.get());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, volumeCellBBo_.get());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, clipIndexBuffer_.get());
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, clipIndirectBuffer_.get());
+        glDispatchCompute((triCount32 + 63u) / 64u, 1u, 1u);
+        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT |
+                        GL_ELEMENT_ARRAY_BARRIER_BIT);
+
+        glUseProgram(static_cast<GLuint>(prevProgram));
+        clipCullLastY = clipY;
+        clipCullLastEn = clipEn;
+        clipCullLastInvert = invert;
+        clipCullValid = true;
+    }
+    glBindVertexArray(volumeMesh_.vao.get());
+    glVertexArrayElementBuffer(volumeMesh_.vao.get(), clipIndexBuffer_.get());
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, clipIndirectBuffer_.get());
+    glDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_INT, nullptr);
+    glVertexArrayElementBuffer(volumeMesh_.vao.get(), volumeMesh_.ebo.get());
+    glBindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
+    glBindVertexArray(0);
+    return true;
 }
 
 void MeshGLManager::uploadIsosurface(std::shared_ptr<const RenderMesh> isoMesh) {

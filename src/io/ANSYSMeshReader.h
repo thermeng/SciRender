@@ -90,14 +90,19 @@ private:
         std::size_t cellCount,
         const std::vector<std::array<double, Dim>>& points);
 
-    // Builds, for every cell, the ordered vertex loop of each of its faces.
-    // The face records carry the face nodes in order around the face, so
-    // the loops can be handed to the mesh as an explicit topology. Without it
-    // the mesh has to infer the topology from the cell vertex count, which is
-    // wrong for every element whose nodes are not in standard order.
-    static std::vector<std::vector<std::vector<std::size_t>>> reconstructCellFaces(
+    // Appends, for every KEPT cell (a cell whose reconstructed node list is
+    // non-empty, matching the Mesh cell compaction in read()), the ordered
+    // vertex loop of each of its faces directly into the flat occurrence CSR.
+    // The face records carry the face nodes in order around the face, so the
+    // loops can be handed to the mesh as an explicit topology. Without them the
+    // mesh has to infer topology from the cell vertex count, which is wrong for
+    // every element whose nodes are not in standard order. One finishCell() is
+    // emitted per kept cell, so the CSR aligns with the compacted cell-node CSR.
+    static void appendCellFacesFlat(
         const std::vector<FaceRecord>& faces,
-        std::size_t cellCount);
+        std::size_t cellCount,
+        const std::vector<std::vector<std::size_t>>& cellVertices,
+        FlatCellFaces& outCellFaces);
 
     static std::map<std::string, std::vector<std::size_t>> extractBoundaryGroups(
         const Mesh<Dim>& mesh,

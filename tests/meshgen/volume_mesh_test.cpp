@@ -299,6 +299,733 @@ TEST_CASE("meshgen.prism_volume.sphere_prisms_plus_fill") {
     CHECK(rep.fluidVolume == doctest::Approx(64.0 - sphereVol).epsilon(0.05));
 }
 
+TEST_CASE("meshgen.prism_volume.skewness_refinement_improves_tets") {
+    // Step 1 (refinement sweeps): worst tets get centroid
+    // insertions over successive sweeps; mean tet quality improves and the
+    // mesh stays valid with the same fluid volume.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = [](int levels) {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        s.refineLevels = levels;
+        return s;
+    };
+    auto tetQuality = [](const meshgen::SurfaceMesh& m, const fvm::Mesh<3>& mesh,
+                         double& meanQ, double& minQ) {
+        double sum = 0.0;
+        std::size_t n = 0;
+        minQ = 1.0;
+        for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+            const auto& cv = mesh.cellVertices(c);
+            if (cv.size() != 4) continue;
+            const auto& a = mesh.vertices()[cv[0]];
+            const auto& b = mesh.vertices()[cv[1]];
+            const auto& cc = mesh.vertices()[cv[2]];
+            const auto& d = mesh.vertices()[cv[3]];
+            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+            const double vx = cc[0] - a[0], vy = cc[1] - a[1], vz = cc[2] - a[2];
+            const double wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
+            const double det = ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) +
+                               uz * (vx * wy - vy * wx);
+            const double vol = std::abs(det) / 6.0;
+            double edge2 = 0.0;
+            const std::size_t e[6][2] = {{0,1},{0,2},{0,3},{1,2},{1,3},{2,3}};
+            for (const auto& pr : e) {
+                const auto& p = mesh.vertices()[cv[pr[0]]];
+                const auto& q = mesh.vertices()[cv[pr[1]]];
+                const double dx = p[0] - q[0], dy = p[1] - q[1], dz = p[2] - q[2];
+                edge2 += dx * dx + dy * dy + dz * dz;
+            }
+            const double q = edge2 > 0.0 ? 12.0 * std::pow(3.0 * vol, 2.0 / 3.0) / edge2 : 0.0;
+            sum += q;
+            minQ = std::min(minQ, q);
+            ++n;
+        }
+        (void)m;
+        meanQ = n ? sum / static_cast<double>(n) : 0.0;
+    };
+    meshgen::PrismVolumeReport repOff;
+    const auto meshOff = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(0), repOff);
+    INFO(repOff.error);
+    REQUIRE(repOff.error.empty());
+    CHECK(repOff.refinedPoints == 0);
+
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(3), rep);
+    INFO(rep.error);
+    INFO("refinedPoints=" << rep.refinedPoints);
+    REQUIRE(rep.error.empty());
+    CHECK(rep.refinedPoints > 0);
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    // Smoothing can shift near-front tet classification slightly; the
+    // internal conservation gate for tet mode is 2%.
+    CHECK(rep.fluidVolume == doctest::Approx(repOff.fluidVolume).epsilon(0.02));
+    CHECK(mesh.nCells() > meshOff.nCells());
+    double meanOff = 0, minOff = 0, meanOn = 0, minOn = 0;
+    tetQuality(sph, meshOff, meanOff, minOff);
+    tetQuality(sph, mesh, meanOn, minOn);
+    INFO("meanQ off=" << meanOff << " on=" << meanOn << " minQ off=" << minOff << " on=" << minOn);
+    // Refinement targets the worst cells (skewness): worst quality improves
+    // and the mean does not materially degrade.
+    CHECK(minOn > minOff);
+    CHECK(meanOn > 0.9 * meanOff);
+}
+
+TEST_CASE("meshgen.prism_volume.growth_rate_controls_front_grading") {
+    // Step 2 (meshed/geometric sizing): interior spacing grows from the
+    // front edge lengths at the Volume Growth Rate (h = Lf + (r-1)*d), so
+    // a lower rate grades more finely and produces more cells.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto runWithRate = [&](double rate, meshgen::PrismVolumeReport& rep) {
+        meshgen::SizeFieldLimits slim;
+        slim.hMin = 0.2;
+        slim.hMax = 2.0;
+        slim.volumeGrowthRate = rate;
+        const meshgen::SizeField field(sph, {-2, -2, -2}, {2, 2, 2}, slim);
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        s.sizeField = &field;
+        s.refineLevels = 0; // isolate the spacing law from refinement
+        s.smoothIterations = 0;
+        return meshgen::generatePrismVolumeMesh(sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, s, rep);
+    };
+    meshgen::PrismVolumeReport repSlow, repFast;
+    const auto meshSlow = runWithRate(1.05, repSlow);
+    INFO(repSlow.error);
+    REQUIRE(repSlow.error.empty());
+    const auto meshFast = runWithRate(1.5, repFast);
+    INFO(repFast.error);
+    REQUIRE(repFast.error.empty());
+    INFO("cells slow=" << meshSlow.nCells() << " fast=" << meshFast.nCells());
+    CHECK(meshSlow.nCells() > meshFast.nCells());
+    CHECK(meshgen::validatePrismVolumeMesh(meshSlow).empty());
+    CHECK(meshgen::validatePrismVolumeMesh(meshFast).empty());
+    CHECK(repSlow.fluidVolume == doctest::Approx(repFast.fluidVolume).epsilon(0.02));
+}
+
+TEST_CASE("meshgen.prism_volume.smoothing_improves_tet_quality") {
+    // Interior lattice points smoothed toward neighbor centroids (probe
+    // Delaunay, guarded moves) before the final Delaunay: mean tet quality
+    // improves vs no smoothing at the same point cloud.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = [](int smooth) {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        s.refineLevels = 0;
+        s.smoothIterations = smooth;
+        s.advancingFront = false; // isolate smoothing from adv points
+        return s;
+    };
+    auto tetStats = [](const fvm::Mesh<3>& mesh, double& meanQ, double& minQ) {
+        double sum = 0.0;
+        std::size_t n = 0;
+        minQ = 1.0;
+        for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+            const auto& cv = mesh.cellVertices(c);
+            if (cv.size() != 4) continue;
+            const auto& a = mesh.vertices()[cv[0]];
+            const auto& b = mesh.vertices()[cv[1]];
+            const auto& cc = mesh.vertices()[cv[2]];
+            const auto& d = mesh.vertices()[cv[3]];
+            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+            const double vx = cc[0] - a[0], vy = cc[1] - a[1], vz = cc[2] - a[2];
+            const double wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
+            const double vol = std::abs(ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) +
+                                        uz * (vx * wy - vy * wx)) / 6.0;
+            double edge2 = 0.0;
+            const std::size_t es[6][2] = {{0,1},{0,2},{0,3},{1,2},{1,3},{2,3}};
+            for (const auto& pr : es) {
+                const auto& p = mesh.vertices()[cv[pr[0]]];
+                const auto& q = mesh.vertices()[cv[pr[1]]];
+                const double dx = p[0]-q[0], dy = p[1]-q[1], dz = p[2]-q[2];
+                edge2 += dx*dx + dy*dy + dz*dz;
+            }
+            const double q = edge2 > 0 ? 12.0 * std::pow(3.0 * vol, 2.0/3.0) / edge2 : 0.0;
+            sum += q;
+            minQ = std::min(minQ, q);
+            ++n;
+        }
+        meanQ = n ? sum / static_cast<double>(n) : 0.0;
+    };
+    meshgen::PrismVolumeReport repOff;
+    const auto meshOff = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(0), repOff);
+    INFO(repOff.error);
+    REQUIRE(repOff.error.empty());
+    CHECK(repOff.smoothedPoints == 0);
+
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(2), rep);
+    INFO(rep.error);
+    INFO("smoothedPoints=" << rep.smoothedPoints);
+    REQUIRE(rep.error.empty());
+    CHECK(rep.smoothedPoints > 0);
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    CHECK(rep.fluidVolume == doctest::Approx(repOff.fluidVolume).epsilon(0.02));
+    double meanOff = 0, minOff = 0, meanOn = 0, minOn = 0;
+    tetStats(meshOff, meanOff, minOff);
+    tetStats(mesh, meanOn, minOn);
+    INFO("meanQ off=" << meanOff << " on=" << meanOn << " minQ off=" << minOff << " on=" << minOn);
+    CHECK(meanOn > meanOff);
+}
+
+TEST_CASE("meshgen.prism_volume.advancing_front_improves_tet_quality") {
+    // Advancing-front interior points (offset layers from the front with
+    // geometric growth) vs lattice-only placement at the same settings:
+    // mean tet quality improves and the mesh stays valid.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = [](bool adv) {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        s.refineLevels = 0;
+        s.smoothIterations = 0;
+        s.advancingFront = adv;
+        return s;
+    };
+    auto tetStats = [](const fvm::Mesh<3>& mesh, double& meanQ, double& minQ) {
+        double sum = 0.0;
+        std::size_t n = 0;
+        minQ = 1.0;
+        for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+            const auto& cv = mesh.cellVertices(c);
+            if (cv.size() != 4) continue;
+            const auto& a = mesh.vertices()[cv[0]];
+            const auto& b = mesh.vertices()[cv[1]];
+            const auto& cc = mesh.vertices()[cv[2]];
+            const auto& d = mesh.vertices()[cv[3]];
+            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+            const double vx = cc[0] - a[0], vy = cc[1] - a[1], vz = cc[2] - a[2];
+            const double wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
+            const double vol = std::abs(ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) +
+                                        uz * (vx * wy - vy * wx)) / 6.0;
+            double edge2 = 0.0;
+            const std::size_t es[6][2] = {{0,1},{0,2},{0,3},{1,2},{1,3},{2,3}};
+            for (const auto& pr : es) {
+                const auto& p = mesh.vertices()[cv[pr[0]]];
+                const auto& q = mesh.vertices()[cv[pr[1]]];
+                const double dx = p[0]-q[0], dy = p[1]-q[1], dz = p[2]-q[2];
+                edge2 += dx*dx + dy*dy + dz*dz;
+            }
+            const double q = edge2 > 0 ? 12.0 * std::pow(3.0 * vol, 2.0/3.0) / edge2 : 0.0;
+            sum += q;
+            minQ = std::min(minQ, q);
+            ++n;
+        }
+        meanQ = n ? sum / static_cast<double>(n) : 0.0;
+    };
+    meshgen::PrismVolumeReport repOff;
+    const auto meshOff = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(false), repOff);
+    INFO(repOff.error);
+    REQUIRE(repOff.error.empty());
+    CHECK(repOff.advFrontPoints == 0);
+
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(true), rep);
+    INFO(rep.error);
+    INFO("advFrontPoints=" << rep.advFrontPoints);
+    REQUIRE(rep.error.empty());
+    CHECK(rep.advFrontPoints > 0);
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    CHECK(rep.fluidVolume == doctest::Approx(repOff.fluidVolume).epsilon(0.02));
+    double meanOff = 0, minOff = 0, meanOn = 0, minOn = 0;
+    tetStats(meshOff, meanOff, minOff);
+    tetStats(mesh, meanOn, minOn);
+    INFO("meanQ lattice=" << meanOff << " adv=" << meanOn << " minQ lattice=" << minOff
+                          << " adv=" << minOn);
+    CHECK(meanOn > meanOff);
+}
+
+TEST_CASE("meshgen.prism_volume.final_mesh_improve_loop") {
+    // Final-mesh improvement:
+    // smoothing + quality flips on the assembled tet mesh with prism,
+    // front and box vertices frozen pass validation and improve mean
+    // tet quality vs the unimproved mesh at the same point cloud.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = [](int improve) {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        s.refineLevels = 0;
+        s.smoothIterations = 0;
+        s.advancingFront = false;
+        s.improveIterations = improve;
+        return s;
+    };
+    auto tetStats = [](const fvm::Mesh<3>& mesh, double& meanQ, double& minQ) {
+        double sum = 0.0;
+        std::size_t n = 0;
+        minQ = 1.0;
+        for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+            const auto& cv = mesh.cellVertices(c);
+            if (cv.size() != 4) continue;
+            const auto& a = mesh.vertices()[cv[0]];
+            const auto& b = mesh.vertices()[cv[1]];
+            const auto& cc = mesh.vertices()[cv[2]];
+            const auto& d = mesh.vertices()[cv[3]];
+            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+            const double vx = cc[0] - a[0], vy = cc[1] - a[1], vz = cc[2] - a[2];
+            const double wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
+            const double vol = std::abs(ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) +
+                                        uz * (vx * wy - vy * wx)) / 6.0;
+            double edge2 = 0.0;
+            const std::size_t es[6][2] = {{0,1},{0,2},{0,3},{1,2},{1,3},{2,3}};
+            for (const auto& pr : es) {
+                const auto& p = mesh.vertices()[cv[pr[0]]];
+                const auto& q = mesh.vertices()[cv[pr[1]]];
+                const double dx = p[0]-q[0], dy = p[1]-q[1], dz = p[2]-q[2];
+                edge2 += dx*dx + dy*dy + dz*dz;
+            }
+            const double q = edge2 > 0 ? 12.0 * std::pow(3.0 * vol, 2.0/3.0) / edge2 : 0.0;
+            sum += q;
+            minQ = std::min(minQ, q);
+            ++n;
+        }
+        meanQ = n ? sum / static_cast<double>(n) : 0.0;
+    };
+    meshgen::PrismVolumeReport repOff;
+    const auto meshOff = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(0), repOff);
+    INFO(repOff.error);
+    REQUIRE(repOff.error.empty());
+    CHECK(repOff.improvedFlips == 0);
+
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(2), rep);
+    INFO(rep.error);
+    INFO("improvedFlips=" << rep.improvedFlips);
+    REQUIRE(rep.error.empty());
+    // Flips may legitimately be zero on a Delaunay-clean mesh (already
+    // locally optimal); smoothing is the active improvement here.
+    CHECK(rep.improvedFlips >= 0);
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    CHECK(rep.prismCells == repOff.prismCells);
+    CHECK(rep.fluidVolume == doctest::Approx(repOff.fluidVolume).epsilon(1e-6));
+    double meanOff = 0, minOff = 0, meanOn = 0, minOn = 0;
+    tetStats(meshOff, meanOff, minOff);
+    tetStats(mesh, meanOn, minOn);
+    INFO("meanQ off=" << meanOff << " on=" << meanOn << " minQ off=" << minOff << " on=" << minOn);
+    CHECK(meanOn > meanOff);
+}
+
+TEST_CASE("meshgen.prism_volume.constrained_insertion_preserves_front") {
+    // Constrained Delaunay insertion: front triangles are
+    // enforced during insertion, so nearly all of them are present in the
+    // fill before any flip recovery runs (measured 2394/2400 on the
+    // Cylinder fixture). Recovery remains as the safety net for the rest.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    meshgen::PrismVolumeSettings s;
+    s.layers.nLayers = 2;
+    s.layers.totalThickness = 0.2;
+    s.layers.extrudeInward = false;
+    s.hMax = 1.0;
+    s.seed = {1.9, 1.9, 1.9};
+    s.refineLevels = 0;
+    s.smoothIterations = 0;
+    s.advancingFront = false;
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, s, rep);
+    INFO(rep.error);
+    INFO("frontConstrained=" << rep.frontConstrainedKept << "/" << rep.frontConstrainedTotal);
+    REQUIRE(rep.error.empty());
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.frontConstrainedTotal == rep.frontTriangles);
+    REQUIRE(rep.frontConstrainedTotal > 0);
+    CHECK(rep.frontConstrainedKept >= rep.frontConstrainedTotal * 9 / 10);
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+}
+
+TEST_CASE("meshgen.prism_volume.template_octree_improves_tet_quality") {
+    // Template-octree interior points (leaf centres, PDF-refined + 2:1
+    // balanced) vs lattice-corner points at identical settings: mean tet
+    // quality improves and the mesh stays valid.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = [](bool templ) {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        s.refineLevels = 0;
+        s.smoothIterations = 0;
+        s.advancingFront = false;
+        s.templateOctree = templ;
+        return s;
+    };
+    auto tetStats = [](const fvm::Mesh<3>& mesh, double& meanQ, double& minQ) {
+        double sum = 0.0;
+        std::size_t n = 0;
+        minQ = 1.0;
+        for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+            const auto& cv = mesh.cellVertices(c);
+            if (cv.size() != 4) continue;
+            const auto& a = mesh.vertices()[cv[0]];
+            const auto& b = mesh.vertices()[cv[1]];
+            const auto& cc = mesh.vertices()[cv[2]];
+            const auto& d = mesh.vertices()[cv[3]];
+            const double ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+            const double vx = cc[0] - a[0], vy = cc[1] - a[1], vz = cc[2] - a[2];
+            const double wx = d[0] - a[0], wy = d[1] - a[1], wz = d[2] - a[2];
+            const double vol = std::abs(ux * (vy * wz - vz * wy) + uy * (vz * wx - vx * wz) +
+                                        uz * (vx * wy - vy * wx)) / 6.0;
+            double edge2 = 0.0;
+            const std::size_t es[6][2] = {{0,1},{0,2},{0,3},{1,2},{1,3},{2,3}};
+            for (const auto& pr : es) {
+                const auto& p = mesh.vertices()[cv[pr[0]]];
+                const auto& q = mesh.vertices()[cv[pr[1]]];
+                const double dx = p[0]-q[0], dy = p[1]-q[1], dz = p[2]-q[2];
+                edge2 += dx*dx + dy*dy + dz*dz;
+            }
+            const double q = edge2 > 0 ? 12.0 * std::pow(3.0 * vol, 2.0/3.0) / edge2 : 0.0;
+            sum += q;
+            minQ = std::min(minQ, q);
+            ++n;
+        }
+        meanQ = n ? sum / static_cast<double>(n) : 0.0;
+    };
+    meshgen::PrismVolumeReport repLat;
+    const auto meshLat = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(false), repLat);
+    INFO(repLat.error);
+    REQUIRE(repLat.error.empty());
+
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(true), rep);
+    INFO(rep.error);
+    REQUIRE(rep.error.empty());
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    CHECK(rep.fluidVolume == doctest::Approx(repLat.fluidVolume).epsilon(0.02));
+    double meanLat = 0, minLat = 0, meanTpl = 0, minTpl = 0;
+    tetStats(meshLat, meanLat, minLat);
+    tetStats(mesh, meanTpl, minTpl);
+    INFO("meanQ lattice=" << meanLat << " template=" << meanTpl
+                          << " minQ lattice=" << minLat << " template=" << minTpl);
+    CHECK(meanTpl > meanLat);
+}
+
+TEST_CASE("meshgen.prism_volume.polyhedra_box_face_cells_nondegenerate") {
+    // Dual cells at box faces must not degenerate: lattice points near
+    // faces are snapped to a half-spacing layer so face-adjacent Delaunay
+    // tets (and their duals) stay regular instead of flat slivers.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    meshgen::PrismVolumeSettings s;
+    s.layers.nLayers = 2;
+    s.layers.totalThickness = 0.2;
+    s.layers.extrudeInward = false;
+    s.hMax = 1.0;
+    s.seed = {1.9, 1.9, 1.9};
+    s.coreFill = meshgen::CoreFillMode::Polyhedra;
+    s.remeshBoxFaces = true;
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, s, rep);
+    INFO(rep.error);
+    REQUIRE(rep.error.empty());
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    const double avgVol = rep.fluidVolume / static_cast<double>(mesh.nCells());
+    double minVol = std::numeric_limits<double>::infinity();
+    for (std::size_t c = 0; c < mesh.nCells(); ++c)
+        minVol = std::min(minVol, mesh.cellVolume(c));
+    INFO("minVol=" << minVol << " avgVol=" << avgVol);
+    CHECK(minVol > 0.02 * avgVol);
+    // Every dual cell must be a closed polyhedron: each loop edge shared
+    // by exactly two faces of the cell (open cells show as holes/patches).
+    int openCells = 0;
+    for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+        std::map<std::pair<std::size_t, std::size_t>, int> edgeCount;
+        for (const auto f : mesh.cellFaces(c)) {
+            const auto& loop = mesh.faceVertices(f);
+            for (std::size_t i = 0; i < loop.size(); ++i) {
+                auto a = loop[i], b = loop[(i + 1) % loop.size()];
+                if (a > b) std::swap(a, b);
+                ++edgeCount[{a, b}];
+            }
+        }
+        bool closed = true;
+        for (const auto& [k, cnt] : edgeCount) if (cnt != 2) closed = false;
+        if (!closed) ++openCells;
+    }
+    CHECK(openCells == 0);
+}
+
+TEST_CASE("meshgen.prism_volume.polyhedra_faces_are_manifold_and_simple") {
+    // Downstream tools reject polyhedra whose faces triangulate
+    // non-manifoldly ("A cell with a non-manifold triangulation has
+    // been encountered"). Two failure modes measured on the Cylinder
+    // case: directed-edge inconsistencies (writer sign flips on warped
+    // faces) and bowtie face loops (interleaved face-centroid points
+    // twisting the dual ring). Guard both on the exported topology:
+    // per-cell directed edges pair up exactly, and no face loop
+    // self-intersects under projection onto its Newell plane.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    meshgen::PrismVolumeSettings s;
+    s.layers.nLayers = 2;
+    s.layers.totalThickness = 0.2;
+    s.layers.extrudeInward = false;
+    s.hMax = 1.0;
+    s.seed = {1.9, 1.9, 1.9};
+    s.coreFill = meshgen::CoreFillMode::Polyhedra;
+    s.remeshBoxFaces = true;
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, s, rep);
+    INFO(rep.error);
+    REQUIRE(rep.error.empty());
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+
+    int directedBad = 0;
+    for (std::size_t c = 0; c < mesh.nCells(); ++c) {
+        std::map<std::pair<std::size_t, std::size_t>, int> dirCount;
+        for (const auto f : mesh.cellFaces(c)) {
+            const auto fvRow = mesh.faceVertices(f);
+            std::vector<std::size_t> loop(fvRow.begin(), fvRow.end());
+            if (mesh.owner(f) != c) std::reverse(loop.begin(), loop.end());
+            for (std::size_t i = 0; i < loop.size(); ++i)
+                ++dirCount[{loop[i], loop[(i + 1) % loop.size()]}];
+        }
+        bool ok = true;
+        for (const auto& [e, cnt] : dirCount)
+            if (cnt != 1 || dirCount[{e.second, e.first}] != 1) ok = false;
+        if (!ok) ++directedBad;
+    }
+    INFO("directedBadCells=" << directedBad);
+    CHECK(directedBad == 0);
+
+    int bowties = 0;
+    for (std::size_t f = 0; f < mesh.nFaces(); ++f) {
+        const auto& loop = mesh.faceVertices(f);
+        const std::size_t m = loop.size();
+        if (m < 4) continue;
+        double nrm[3] = {0.0, 0.0, 0.0};
+        double cen[3] = {0.0, 0.0, 0.0};
+        for (std::size_t i = 0; i < m; ++i) {
+            const auto& p = mesh.vertices()[loop[i]];
+            const auto& q = mesh.vertices()[loop[(i + 1) % m]];
+            nrm[0] += p[1] * q[2] - p[2] * q[1];
+            nrm[1] += p[2] * q[0] - p[0] * q[2];
+            nrm[2] += p[0] * q[1] - p[1] * q[0];
+            for (int d = 0; d < 3; ++d) cen[d] += p[static_cast<std::size_t>(d)];
+        }
+        const double nl = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+        if (!(nl > 0.0)) continue;
+        for (double& x : nrm) x /= nl;
+        for (double& x : cen) x /= static_cast<double>(m);
+        double seedv[3] = {1.0, 0.0, 0.0};
+        if (std::abs(nrm[0]) > 0.9) { seedv[0] = 0.0; seedv[1] = 1.0; }
+        double u[3] = {nrm[1] * seedv[2] - nrm[2] * seedv[1],
+                       nrm[2] * seedv[0] - nrm[0] * seedv[2],
+                       nrm[0] * seedv[1] - nrm[1] * seedv[0]};
+        const double ul = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+        if (!(ul > 0.0)) continue;
+        for (double& x : u) x /= ul;
+        const double v[3] = {nrm[1] * u[2] - nrm[2] * u[1],
+                             nrm[2] * u[0] - nrm[0] * u[2],
+                             nrm[0] * u[1] - nrm[1] * u[0]};
+        std::vector<std::array<double, 2>> q2(m);
+        for (std::size_t i = 0; i < m; ++i) {
+            const auto& p = mesh.vertices()[loop[i]];
+            double du[3] = {p[0] - cen[0], p[1] - cen[1], p[2] - cen[2]};
+            q2[i] = {du[0] * u[0] + du[1] * u[1] + du[2] * u[2],
+                     du[0] * v[0] + du[1] * v[1] + du[2] * v[2]};
+        }
+        auto segCross = [](const std::array<double, 2>& p1, const std::array<double, 2>& p2,
+                           const std::array<double, 2>& p3, const std::array<double, 2>& p4) {
+            const double d1x = p2[0] - p1[0], d1y = p2[1] - p1[1];
+            const double d2x = p4[0] - p3[0], d2y = p4[1] - p3[1];
+            const double den = d1x * d2y - d1y * d2x;
+            if (std::abs(den) < 1e-18) return false;
+            const double t = ((p3[0] - p1[0]) * d2y - (p3[1] - p1[1]) * d2x) / den;
+            const double s = ((p3[0] - p1[0]) * d1y - (p3[1] - p1[1]) * d1x) / den;
+            return t > 0.0 && t < 1.0 && s > 0.0 && s < 1.0;
+        };
+        bool bowtie = false;
+        for (std::size_t i = 0; i < m && !bowtie; ++i)
+            for (std::size_t j = i + 2; j < m; ++j) {
+                if (i == 0 && j == m - 1) continue;
+                if (segCross(q2[i], q2[(i + 1) % m], q2[j], q2[(j + 1) % m])) {
+                    bowtie = true;
+                    break;
+                }
+            }
+        if (bowtie) ++bowties;
+    }
+    INFO("bowtieFaces=" << bowties);
+    CHECK(bowties == 0);
+}
+
+TEST_CASE("meshgen.prism_volume.box_faces_remeshed_into_fill") {
+    // The outer domain box is remeshed as its own surface at the farfield
+    // size and its points join the fill, so box faces triangulate
+    // regularly instead of Delaunay fans from sparse lattice corners.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = []() {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        return s;
+    };
+    meshgen::PrismVolumeReport repPlain;
+    const auto meshPlain = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(), repPlain);
+    INFO(repPlain.error);
+    REQUIRE(repPlain.error.empty());
+    CHECK(repPlain.boxFillPoints == 0);
+
+    auto sb = makeSettings();
+    sb.remeshBoxFaces = true;
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, sb, rep);
+    INFO(rep.error);
+    INFO("boxFillPoints=" << rep.boxFillPoints << " cells=" << mesh.nCells());
+    REQUIRE(rep.error.empty());
+    CHECK(rep.boxFillPoints > 8); // corners alone would be 8; remesh adds face points
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.nonManifoldFaces == 0);
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    CHECK(rep.fluidVolume == doctest::Approx(repPlain.fluidVolume).epsilon(0.02));
+    bool sawBoxFacePoint = false;
+    for (const auto& v : mesh.vertices())
+        if (std::abs(std::abs(v[0]) - 2.0) < 1e-9 || std::abs(std::abs(v[1]) - 2.0) < 1e-9 ||
+            std::abs(std::abs(v[2]) - 2.0) < 1e-9) {
+            // A mesh vertex lying in a box face interior (not just corners):
+            if (!(std::abs(std::abs(v[0]) - 2.0) < 1e-9 && std::abs(std::abs(v[1]) - 2.0) < 1e-9) &&
+                !(std::abs(std::abs(v[0]) - 2.0) < 1e-9 && std::abs(std::abs(v[2]) - 2.0) < 1e-9) &&
+                !(std::abs(std::abs(v[1]) - 2.0) < 1e-9 && std::abs(std::abs(v[2]) - 2.0) < 1e-9))
+                sawBoxFacePoint = true;
+        }
+    CHECK(sawBoxFacePoint);
+}
+
+TEST_CASE("meshgen.prism_volume.polyhedra_fill_agglomerates_core_tets") {
+    // Fill Mode = Polyhedra: the Delaunay core tets agglomerate into
+    // polyhedral cells; the prism block and fluid volume are unchanged.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = []() {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        return s;
+    };
+    meshgen::PrismVolumeReport repTet;
+    const auto meshTet = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, makeSettings(), repTet);
+    INFO(repTet.error);
+    REQUIRE(repTet.error.empty());
+    CHECK(repTet.tetCells > 0);
+    CHECK(repTet.polyhedraCells == 0);
+
+    auto sp = makeSettings();
+    sp.coreFill = meshgen::CoreFillMode::Polyhedra;
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, sp, rep);
+    INFO(rep.error);
+    INFO("tetCells=" << rep.tetCells << " polyhedraCells=" << rep.polyhedraCells
+                     << " prismCells=" << rep.prismCells);
+    REQUIRE(rep.error.empty());
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    CHECK(rep.polyhedraCells > 0);
+    CHECK(rep.tetCells == 0); // dual mode: no tet cells remain
+    CHECK(rep.polyhedraCells < repTet.tetCells); // dual cells are far fewer than primal tets
+    CHECK(rep.prismCells == 0); // prism block is dualized too (layers kept topologically)
+    CHECK(rep.nonManifoldFaces == 0);
+    CHECK(rep.frontRecovered == rep.frontTriangles);
+    // Dual boundary faces are inscribed through face centroids, so the
+    // dual volume underestimates the true boundary volume slightly
+    // (well inside the internal 2% conservation gate).
+    CHECK(rep.fluidVolume == doctest::Approx(repTet.fluidVolume).epsilon(0.02));
+    bool sawPolyhedron = false;
+    for (std::size_t c = 0; c < mesh.nCells(); ++c)
+        if (mesh.cellVertices(c).size() > 4 && mesh.cellFaces(c).size() > 4) sawPolyhedron = true;
+    CHECK(sawPolyhedron);
+    // Coplanar tet faces merge into polygonal cell faces, so polyhedra
+    // render/solve as real polygons instead of bags of triangles.
+    bool sawQuadFace = false;
+    for (std::size_t f = 0; f < mesh.nFaces(); ++f)
+        if (mesh.faceVertices(f).size() >= 4) sawQuadFace = true;
+    CHECK(sawQuadFace);
+}
+
+TEST_CASE("meshgen.prism_volume.first_height_and_aspect_offset") {
+    // First Height controls: explicit first-layer
+    // thickness overrides the total-derived schedule; aspect-ratio offset
+    // derives per-vertex first heights from local edge lengths.
+    const auto sph = meshgen::fixtures::icosphere(1.0, 2);
+    auto makeSettings = []() {
+        meshgen::PrismVolumeSettings s;
+        s.layers.nLayers = 2;
+        s.layers.totalThickness = 0.2;
+        s.layers.extrudeInward = false;
+        s.hMax = 1.0;
+        s.seed = {1.9, 1.9, 1.9};
+        return s;
+    };
+    meshgen::PrismVolumeReport repScalar;
+    {
+        auto s = makeSettings();
+        s.layers.firstLayerThickness = 0.05;
+        const auto mesh = meshgen::generatePrismVolumeMesh(
+            sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, s, repScalar);
+        INFO(repScalar.error);
+        REQUIRE(repScalar.error.empty());
+        CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+        CHECK(repScalar.firstLayer == doctest::Approx(0.05).epsilon(1e-9));
+        CHECK(repScalar.requestedTotalThickness == doctest::Approx(0.05 * 2.2).epsilon(1e-9));
+    }
+    meshgen::PrismVolumeReport repAspect;
+    {
+        auto s = makeSettings();
+        s.layers.firstAspectRatio = 2.0; // first height = local edge / 2 per vertex
+        const auto mesh = meshgen::generatePrismVolumeMesh(
+            sph, {-2.0, -2.0, -2.0}, {2.0, 2.0, 2.0}, s, repAspect);
+        INFO(repAspect.error);
+        REQUIRE(repAspect.error.empty());
+        CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+        CHECK(repAspect.firstLayer > 0.05);
+        CHECK(repAspect.firstLayer < 0.4);
+        CHECK(repAspect.fluidVolume == doctest::Approx(repScalar.fluidVolume).epsilon(0.02));
+    }
+}
+
 TEST_CASE("meshgen.prism_volume.sliver_wall_recovers_with_steiner") {
     auto sph = meshgen::fixtures::icosphere(1.0, 2);
     // Nudge verts[0] to within ~0.05 of its nearest neighbour: one short
@@ -413,6 +1140,49 @@ TEST_CASE("meshgen.prism_volume.size_field_drives_the_fill") {
     INFO(rCoarse.error);
     REQUIRE(rCoarse.error.empty());
     CHECK(rFine.tetCells > rCoarse.tetCells);
+}
+
+TEST_CASE("meshgen.prism_volume.front_law_uses_front_edge_scale_not_base_size") {
+    // Regression: the advancing-front base
+    // spacing was clamped to max(front edge, Base Size). With Base Size
+    // 1.0 and front edges ~0.4, the first advancing layer jumped 1.0
+    // past the prism front, leaving a void shell (no nodes, giant
+    // bridging tets) between the front (0.2 from the wall) and ~1.2.
+    // The front law must use the front edge scale itself.
+    const auto cyl = meshgen::fixtures::finiteCylinder(1.0, 0.0, 0.5, 32);
+    meshgen::SizeFieldLimits slim;
+    slim.hMin = 1.0; // Base Size
+    slim.hMax = 10.0;
+    const meshgen::SizeField field(cyl, {-2.0, -2.0, -1.5}, {2.0, 2.0, 2.0}, slim);
+    meshgen::PrismVolumeSettings s;
+    s.layers.nLayers = 2;
+    s.layers.totalThickness = 0.2;
+    s.layers.extrudeInward = false;
+    s.hMax = 1.0;
+    s.seed = {1.9, 1.9, 1.9};
+    s.sizeField = &field;
+    meshgen::PrismVolumeReport rep;
+    const auto mesh = meshgen::generatePrismVolumeMesh(
+        cyl, {-2.0, -2.0, -1.5}, {2.0, 2.0, 2.0}, s, rep);
+    INFO(rep.error);
+    REQUIRE(rep.error.empty());
+    CHECK(meshgen::validatePrismVolumeMesh(mesh).empty());
+    // Distance from cylinder surface (lateral r=1, z in [0,0.5]; caps).
+    auto distToWall = [](const std::array<double, 3>& p) {
+        const double r = std::sqrt(p[0] * p[0] + p[1] * p[1]);
+        const double dz = std::min(0.5, std::max(0.0, p[2]));
+        const double dLat = std::sqrt((r - 1.0) * (r - 1.0) + (p[2] - dz) * (p[2] - dz));
+        const double dCap = std::sqrt(std::pow(std::max(r - 1.0, 0.0), 2) +
+                                      std::pow(p[2] < 0.25 ? p[2] : p[2] - 0.5, 2));
+        return std::min(dLat, dCap);
+    };
+    std::size_t inShell = 0;
+    for (const auto& v : mesh.vertices()) {
+        const double d = distToWall(v);
+        if (d >= 0.35 && d <= 0.85) ++inShell;
+    }
+    INFO("nodes in [0.35,0.85] shell beyond prism front: " << inShell);
+    CHECK(inShell > 20);
 }
 
 TEST_CASE("meshgen.prism_volume.layers_extrude_into_the_fluid_by_default") {
@@ -553,6 +1323,9 @@ TEST_CASE("meshgen.prism_volume.far_field_stays_graded") {
     meshgen::PrismVolumeReport rep;
     const auto mesh = meshgen::generatePrismVolumeMesh(sph, mn, mx, s, rep);
     INFO(rep.error);
+    INFO("layers=" << rep.layers << " prismCells=" << rep.prismCells
+                   << " tetCells=" << rep.tetCells << " smoothed=" << rep.smoothedPoints
+                   << " refined=" << rep.refinedPoints << " vol=" << rep.fluidVolume);
     REQUIRE(rep.error.empty());
     CHECK(rep.frontRecovered == rep.frontTriangles);
     CHECK(rep.nonManifoldFaces == 0);

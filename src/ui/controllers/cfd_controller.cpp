@@ -309,6 +309,7 @@ bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
     const uint64_t gen = m_gen.load();
     m_generating.store(true);
     m_lastMesherReport.clear();
+    m_lastMesherSummary.clear();
     // Fingerprint of everything the remesh depends on; a stored
     // preview surface is reused only on an exact match.
     auto appendRemeshKey = [&](QStringList& key) {
@@ -327,6 +328,7 @@ bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
                            : QStringLiteral("auto"))
             << QString::number(r.curvatureAngleDeg, 'g', 17)
             << QString::number(r.maxChordalError, 'g', 17)
+            << QString::number(r.maxChordalErrorPct, 'g', 17)
             << QString::number(r.gradationRate, 'g', 17)
             << QString::number(r.minSurfaceSizeFraction, 'g', 17)
             << QString::number(r.useGrading ? 1 : 0)
@@ -382,6 +384,7 @@ bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
                 m_patchBCs.push_back(pbc);
             }
             m_lastMesherReport = QString::fromStdString(out.report);
+            m_lastMesherSummary = QString::fromStdString(out.summary);
             setStlSource(sourcePath);
             emit meshLoaded();
             emit meshGenerationFinished(true);
@@ -405,6 +408,7 @@ bool CfdController::generateFromStl(const cfd::MesherRequest& req) {
         if (ok) {
             m_meshIsGenerated = true;
             m_lastMesherReport = QString::fromStdString(out.report);
+            m_lastMesherSummary = QString::fromStdString(out.summary);
         } else {
             m_volumeMesh.reset();
             m_remeshedSurfaceMesh.reset();

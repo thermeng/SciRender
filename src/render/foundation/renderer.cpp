@@ -132,6 +132,7 @@ void Renderer::initShaders(const ShaderSources& sources) {
     m_surfaceLicPass.init(sources);
 
     meshManager.setComputeShaderSources(sources.lodComp, sources.lodOutputComp, sources.lodTrisComp);
+    meshManager.setClipCullShaderSource(sources.clipCullComp);
     if (!sources.plotHistogramComp.empty()) {
         m_plotKernel->setHistogramSource(sources.plotHistogramComp);
         // Lazy init will happen on first dispatch with current context;
@@ -1347,6 +1348,9 @@ void Renderer::renderFrame() {
         }
     }
 
+    if (m_state.clipEnabled || m_state.showVolume || m_state.anySlicePlaneEnabled())
+        meshManager.ensureVolumeGeometry();
+
     if (vectorGlyphDirty.exchange(false)) {
         // On a section the computed snapshot holds per-volume-grid fields, so
         // pair the cut with its own native runs (null snapshot) instead.
@@ -1653,9 +1657,15 @@ void Renderer::renderFrame() {
         boxMax = glm::vec3(m_dataMesh->bounds.maxX, m_dataMesh->bounds.maxY, m_dataMesh->bounds.maxZ);
     }
 
-    VolumeTexture volTex = m_volumeCache.textureFor(m_state.activeScalarName, m_dataMesh,
-                                                   m_derivedVolume, boxMin, boxMax,
-                                                   m_state.scalarPlacement, m_state.computed.get());
+    // Volume/slice textures are expensive (CPU scatter + GPU upload); only
+    // build them when one of the voxel-based views is actually visible.
+    VolumeTexture volTex;
+    const bool needVoxelTexture = m_state.showVolume
+        || (!sections && m_state.anySlicePlaneEnabled());
+    if (needVoxelTexture)
+        volTex = m_volumeCache.textureFor(m_state.activeScalarName, m_dataMesh,
+                                          m_derivedVolume, boxMin, boxMax,
+                                          m_state.scalarPlacement, m_state.computed.get());
     // Volume and plane sections are independent; honour the user's Volume toggle.
     m_volume.draw(m_state, view, proj, colormap, pixelFootprintScale, volTex.scalar,
                   volTex.occupancy, boxMin, boxMax);

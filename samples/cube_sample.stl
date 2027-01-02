@@ -1,0 +1,86 @@
+solid cube_sample
+  facet normal 0 0 -1
+    outer loop
+      vertex -16.0000 -15.9983 -15.0000
+      vertex  31.0000  15.9983 -15.0000
+      vertex  31.0000 -15.9983 -15.0000
+    endloop
+  endfacet
+  facet normal 0 0 -1
+    outer loop
+      vertex -16.0000 -15.9983 -15.0000
+      vertex -16.0000  15.9983 -15.0000
+      vertex  31.0000  15.9983 -15.0000
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex -16.0000 -15.9983  20.0000
+      vertex  31.0000 -15.9983  20.0000
+      vertex  31.0000  15.9983  20.0000
+    endloop
+  endfacet
+  facet normal 0 0 1
+    outer loop
+      vertex -16.0000 -15.9983  20.0000
+      vertex  31.0000  15.9983  20.0000
+      vertex -16.0000  15.9983  20.0000
+    endloop
+  endfacet
+  facet normal 0 -1 0
+    outer loop
+      vertex -16.0000 -15.9983 -15.0000
+      vertex  31.0000 -15.9983 -15.0000
+      vertex  31.0000 -15.9983  20.0000
+    endloop
+  endfacet
+  facet normal 0 -1 0
+    outer loop
+      vertex -16.0000 -15.9983 -15.0000
+      vertex  31.0000 -15.9983  20.0000
+      vertex -16.0000 -15.9983  20.0000
+    endloop
+  endfacet
+  facet normal 0 1 0
+    outer loop
+      vertex -16.0000  15.9983 -15.0000
+      vertex  31.0000  15.9983  20.0000
+      vertex  31.0000  15.9983 -15.0000
+    endloop
+  endfacet
+  facet normal 0 1 0
+    outer loop
+      vertex -16.0000  15.9983 -15.0000
+      vertex -16.0000  15.9983  20.0000
+      vertex  31.0000  15.9983  20.0000
+    endloop
+  endfacet
+  facet normal -1 0 0
+    outer loop
+      vertex -16.0000 -15.9983 -15.0000
+      vertex -16.0000  15.9983  20.0000
+      vertex -16.0000  15.9983 -15.0000
+    endloop
+  endfacet
+  facet normal -1 0 0
+    outer loop
+      vertex -16.0000 -15.9983 -15.0000
+      vertex -16.0000 -15.9983  20.0000
+      vertex -16.0000  15.9983  20.0000
+    endloop
+  endfacet
+  facet normal 1 0 0
+    outer loop
+      vertex  31.0000 -15.9983 -15.0000
+      vertex  31.0000  15.9983 -15.0000
+      vertex  31.0000  15.9983  20.0000
+    endloop
+  endfacet
+  facet normal 1 0 0
+    outer loop
+      vertex  31.0000 -15.9983 -15.0000
+      vertex  31.0000  15.9983  20.0000
+      vertex  31.0000 -15.9983  20.0000
+    endloop
+  endfacet
+endsolid cube_sample

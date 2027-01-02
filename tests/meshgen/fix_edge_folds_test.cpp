@@ -1,4 +1,4 @@
-// STAR stage 1/7: Fix Edge Folds — overlapping face detection and repair.
+// Stage 1/7: Fix Edge Folds — overlapping face detection and repair.
 #include "doctest/doctest.h"
 
 #include "meshgen/fix_edge_folds.h"

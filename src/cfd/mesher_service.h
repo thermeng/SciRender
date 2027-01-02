@@ -8,6 +8,7 @@
 #include "cfd/domain_resolver.h"
 #include "cfd/mesh_quality.h"
 #include "meshgen/flow.h"
+#include "meshgen/prism_volume.h"
 #include "meshgen/surface.h"
 #include "meshgen/surface_remesh.h"
 #include "meshgen/size_field.h"
@@ -45,7 +46,7 @@ struct RemeshSettings {
     // fill (the prism fill follows the same field).
     // Base-Size-relative sizing: Base Size is MesherRequest::hMin.
     double targetSurfaceSizePct = 100.0; // Target Surface Size % of Base Size
-    double maxSizePct = 1000.0;          // Max Size % of Base Size (surface and volume)
+    double maxSizePct = 200.0;           // Max Size % of Base Size (surface and volume); 200% default keeps far-field cells within ~2x Base (1000% produced 12.8-long edges at Base Size 1)
     double volumeGrowthRate = 1.2;       // Volume Growth Rate (1.0-2.0)
     std::optional<double> lfsScale; // nullopt = path default (0 preview, 1 body-fit/core)
     double curvatureAngleDeg = 10.0;  // default (0 = off)
@@ -64,7 +65,14 @@ struct RemeshSettings {
     double proximitySearchFloorPct = 0.0;
     double proximitySearchCeilingPct = 10.0;
     int proximitySearchDirection = 2;  // 0 inside, 1 outside, 2 both
-    double maxChordalError = 0.01;    // default (0 = off)
+    // Chordal-deviation limit as % of Base Size (0 = off), resolved to an
+    // absolute sagitta at meshing time (delta = baseSize * pct / 100) so the
+    // default refinement intent is scale-independent. Legacy absolute
+    // override: when maxChordalError > 0 it is used verbatim and wins over
+    // the pct, so existing explicit values are never silently reinterpreted;
+    // 0 = unset (the pct path applies).
+    double maxChordalErrorPct = 1.0;  // default (0 = off)
+    double maxChordalError = 0.0;     // legacy absolute override (0 = unset)
     // Single grading knob (migrated from the old separate surfaceGrowthRate:
     // an old value is mapped once, taking the stricter enabled value, then dropped).
     double gradationRate = 1.3;      // max neighbor size ratio; <=1 off
@@ -73,6 +81,8 @@ struct RemeshSettings {
     int prismLayerCount = 3;       // layers per wall patch (terraced)
     double prismExpansion = 1.2;   // layer growth ratio (1-2)
     double prismThicknessPct = 40.0; // total stack thickness, % of Base Size
+    double prismFirstLayerPct = 0.0; // first layer height, % of Base Size (0 = derive from total)
+    double prismFirstAspectRatio = 0.0; // >0: aspect-ratio offset (first height = local edge / ratio)
     // A stack thinner than this percentage of the request is retracted to
     // zero instead of left as a sliver (0 = off).
     double prismMinThicknessPct = 10.0;
@@ -102,6 +112,11 @@ meshgen::RemeshLimits remeshLimitsFrom(const RemeshSettings& s);
 void applyRemeshSizeField(const RemeshSettings& s, meshgen::SizeFieldLimits& slim,
                           double defaultLfs, double baseSize);
 
+// Resolved absolute chordal-deviation cap for a Base Size: the explicit
+// legacy absolute override when set, else maxChordalErrorPct % of baseSize,
+// else 0 (off).
+double resolvedMaxChordalError(const RemeshSettings& s, double baseSize);
+
 enum class VolumeMesher { Octree, PrismFront };
 
 struct MesherRequest {
@@ -112,6 +127,9 @@ struct MesherRequest {
     // instead of returning the surface preview.
     bool volumeMesh = false;
     VolumeMesher volumeMesher = VolumeMesher::PrismFront;
+    // Prism-front core fill (ignored by the Octree backend).
+    meshgen::CoreFillMode coreFill = meshgen::CoreFillMode::Tetrahedral;
+    bool remeshBoxFaces = true; // prism-front: remesh box faces into the fill
     RemeshSettings remesh{};
     // Optional already parsed surface for stlPath. The Meshing page keeps one
     // from its watertight check, so Generate does not read and log the STL a
@@ -127,6 +145,10 @@ using MesherProgress = std::function<void(int percent, const char* stage)>;
 struct MesherOutcome {
     MeshLoadResult result;
     std::string report;
+    // Human-readable multi-line summary of a volume mesh (cells, quality,
+    // sizing, patches) for status-line display. `report` remains the
+    // machine-readable token string; this is display-only.
+    std::string summary;
     std::string repairSummary;
     MeshQualityReport quality;
 // Output metadata. `mode` is Volume when a volume mesh was produced

@@ -47,6 +47,8 @@ private:
         QLineEdit* prismLayers = nullptr;
         QLineEdit* prismExpansion = nullptr;
         QLineEdit* prismThickness = nullptr;
+        QLineEdit* prismFirstLayer = nullptr;
+        QLineEdit* prismFirstAspect = nullptr;
         QLineEdit* prismMinThickness = nullptr;
         QLineEdit* prismGapFill = nullptr;
         QLineEdit* prismMaxLayerEdge = nullptr;
@@ -68,6 +70,8 @@ private:
     QLineEdit* m_mesherHMin = nullptr;
     QPushButton* m_mesherGenerate = nullptr;
     QCheckBox* m_mesherVolumeMesh = nullptr;
+    QComboBox* m_mesherVolumeMesher = nullptr; // Prism-front / Octree backend
+    QComboBox* m_mesherFillMode = nullptr; // Tetrahedral / Polyhedra core fill
     // FD-P0-3/4: Domain section controls + validity gate for Generate.
     QCheckBox* domainShowInViewport = nullptr;
     bool m_domainValid = true;
@@ -85,6 +89,9 @@ private:
     QLineEdit* domainCustomMaxY = nullptr;
     QLineEdit* domainCustomMinZ = nullptr;
     QLineEdit* domainCustomMaxZ = nullptr;
+    // Volume-mesh patch names for the six domain box faces.
+    QLineEdit* domainPatchNames[6] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
+    bool m_patchNamesEdited = false;
     // FD-P0-3: resolve the current widgets + surface and push the resolved
     // box to the viewport. Generate is disabled while the custom domain is
     // invalid (no silent Auto fallback); invalid input is logged once.

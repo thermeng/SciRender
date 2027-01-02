@@ -104,7 +104,150 @@ SurfaceMesh smoothPhase(SurfaceMesh cur, const TriIndex& origIndex,
     }
     return out;
 }
-SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& rep) {
+SmoothConvergence smoothPhaseConverged(SurfaceMesh cur, const TriIndex& origIndex,
+                                       const RemeshLimits& lim) {
+    // MW-P1-2B: bounded inner smoothing loop (quality stage only). Each
+    // iteration is one guarded smoothPhase pass; convergence is judged on
+    // the global quality residuals (worst 2r/R, min angle) plus exact
+    // zero-motion, with lim.smoothMaxIterations as the hard cap.
+    constexpr double kPlateauEpsWorstQ = 1e-4;
+    constexpr double kPlateauEpsMinAngleDeg = 1e-2;
+    constexpr int kPlateauRuns = 2; // consecutive sub-eps iterations to plateau
+    SmoothConvergence out;
+    const int cap = lim.smoothMaxIterations > 0 ? lim.smoothMaxIterations : 1;
+    double prevWorstQ = 0.0, prevMinAngle = 0.0;
+    bool havePrev = false;
+    int plateauRuns = 0;
+    for (int it = 0; it < cap; ++it) {
+        SurfaceMesh next = smoothPhase(cur, origIndex, lim);
+        double maxDisp = 0.0;
+        if (next.verts.size() == cur.verts.size()) {
+            for (std::size_t i = 0; i < cur.verts.size(); ++i) {
+                const Pt d = sub(next.verts[i], cur.verts[i]);
+                maxDisp = std::max(maxDisp, len3(d));
+            }
+        }
+        const double worstQ = assessSurfaceQuality(next, lim.minFaceQuality).worst;
+        const double minAngle = minSurfaceAngleDeg(next);
+        out.iterations = it + 1;
+        out.maxDisplacement = maxDisp;
+        cur = std::move(next);
+        if (havePrev) {
+            out.deltaWorstQ = worstQ - prevWorstQ;
+            out.deltaMinAngleDeg = minAngle - prevMinAngle;
+        }
+        if (maxDisp == 0.0) {
+            out.stopReason = "zero-motion";
+            break;
+        }
+        if (havePrev && std::abs(out.deltaWorstQ) < kPlateauEpsWorstQ &&
+            std::abs(out.deltaMinAngleDeg) < kPlateauEpsMinAngleDeg) {
+            if (++plateauRuns >= kPlateauRuns) {
+                out.stopReason = "plateau";
+                break;
+            }
+        } else {
+            plateauRuns = 0;
+        }
+        prevWorstQ = worstQ;
+        prevMinAngle = minAngle;
+        havePrev = true;
+    }
+    if (out.stopReason.empty()) out.stopReason = "cap";
+    out.mesh = std::move(cur);
+    return out;
+}
+
+void surfaceSmoothImprove(SurfaceMesh& cur, const TriIndex& origIndex,
+                          const RemeshLimits& lim, double targetWorstQ, int maxSweeps) {
+    if (maxSweeps <= 0 || cur.tris.empty()) return;
+    for (int sweep = 0; sweep < maxSweeps; ++sweep) {
+        if (assessSurfaceQuality(cur, 0.0).worst >= targetWorstQ) break;
+        const HalfEdgeIndex idx(cur, {lim.featureAngleDeg});
+        std::size_t moved = 0;
+        for (std::size_t v = 0; v < cur.verts.size(); ++v) {
+            if (idx.isFeatureVertex(v)) continue;
+            const auto& nbrs = idx.vertexNeighbours(v);
+            const auto& incTris = idx.vertexTriangles(v);
+            if (nbrs.empty() || incTris.empty()) continue;
+            double minBefore = std::numeric_limits<double>::infinity();
+            Pt nSum{0.0, 0.0, 0.0};
+            struct Inc {
+                std::array<std::uint32_t, 3> t;
+                Pt oldN;
+                double oldNLen;
+                double beforeMin;
+            };
+            std::vector<Inc> inc;
+            inc.reserve(incTris.size());
+            for (const auto ti : incTris) {
+                const auto& t = cur.tris[ti];
+                Inc it;
+                it.t = t;
+                it.oldN = triNormal(cur, t);
+                it.oldNLen = len3(it.oldN);
+                it.beforeMin = triMinAngleDeg(cur.verts[t[0]], cur.verts[t[1]], cur.verts[t[2]]);
+                minBefore = std::min(minBefore,
+                                     triangleQuality2rR(cur.verts[t[0]], cur.verts[t[1]], cur.verts[t[2]]));
+                for (int k = 0; k < 3; ++k)
+                    nSum[static_cast<std::size_t>(k)] += it.oldN[static_cast<std::size_t>(k)];
+                inc.push_back(it);
+            }
+            const double nl = len3(nSum);
+            if (!(nl > 0.0)) continue;
+            Pt nrm{nSum[0] / nl, nSum[1] / nl, nSum[2] / nl};
+            Pt cen{0.0, 0.0, 0.0};
+            for (const auto u : nbrs)
+                for (int k = 0; k < 3; ++k)
+                    cen[static_cast<std::size_t>(k)] += cur.verts[u][static_cast<std::size_t>(k)];
+            for (double& x : cen) x /= static_cast<double>(nbrs.size());
+            Pt cand = cur.verts[v];
+            Pt move = sub(cen, cur.verts[v]);
+            const double dn = dot3(move, nrm);
+            for (int k = 0; k < 3; ++k)
+                move[static_cast<std::size_t>(k)] -= dn * nrm[static_cast<std::size_t>(k)];
+            for (int k = 0; k < 3; ++k)
+                cand[static_cast<std::size_t>(k)] += 0.5 * move[static_cast<std::size_t>(k)];
+            cand = origIndex.closestPoint(cand);
+            double minAfter = std::numeric_limits<double>::infinity();
+            bool ok = true;
+            for (const auto& it : inc) {
+                Pt p0 = cur.verts[it.t[0]], p1 = cur.verts[it.t[1]], p2 = cur.verts[it.t[2]];
+                if (it.t[0] == v) p0 = cand;
+                if (it.t[1] == v) p1 = cand;
+                if (it.t[2] == v) p2 = cand;
+                const Pt newN = cross3(sub(p1, p0), sub(p2, p0));
+                const double newNLen = len3(newN);
+                if (newNLen <= 0.0 || (it.oldNLen > 0.0 && newNLen <= 1e-12 * it.oldNLen) ||
+                    dot3(it.oldN, newN) <= 0.0) {
+                    ok = false;
+                    break;
+                }
+                const double afterMin = triMinAngleDeg(p0, p1, p2);
+                if (it.beforeMin < lim.minAngleDeg) {
+                    if (afterMin < it.beforeMin - 1e-12) { ok = false; break; }
+                } else if (afterMin < lim.minAngleDeg) {
+                    ok = false;
+                    break;
+                }
+                minAfter = std::min(minAfter, triangleQuality2rR(p0, p1, p2));
+            }
+            if (!ok || !(minAfter > minBefore + 1e-12)) continue;
+            cur.verts[v] = cand;
+            ++moved;
+        }
+        if (moved == 0) break;
+    }
+}
+
+namespace {
+// One flip sweep. `removedDiagonals` persists across batches within a
+// flipPhase call: a diagonal removed by an accepted flip may not be
+// recreated by a later batch in the same call. Without it, a quad whose
+// min-angle rule and quality rule disagree oscillates flip/flip-back until
+// the batch cap (and the result depends on cap parity).
+SurfaceMesh flipSweepOnce(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& rep,
+                          std::unordered_set<std::uint64_t>& removedDiagonals) {
     const HalfEdgeIndex idx(cur, {lim.featureAngleDeg});
     std::vector<char> usedTri(cur.tris.size(), 0);
     // Live edge set maintained across flips (O(1) average diagonal checks
@@ -187,6 +330,7 @@ SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& re
             accept = qAfter >= lim.minFaceQuality - 1e-12 && qAfter > qBefore + 1e-12;
         }
         if (!accept) continue;
+        if (removedDiagonals.count(diagKey)) continue; // would undo an earlier flip in this call
         // Never manufacture a feature edge: a flip whose new diagonal (or a
         // perimeter edge against its outside neighbour) crosses the feature
         // threshold would be reclassified as a crease by later phases and
@@ -196,10 +340,30 @@ SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& re
             continue;
         cur.tris[t1] = nt1;
         cur.tris[t2] = nt2;
+        removedDiagonals.insert(edgeKey64(a, b));
         edgeSet.erase(edgeKey64(a, b));
         edgeSet.insert(diagKey);
         usedTri[t1] = usedTri[t2] = 1;
         ++rep.flips;
+    }
+    return cur;
+}
+} // namespace
+
+SurfaceMesh flipPhase(SurfaceMesh cur, const RemeshLimits& lim, RemeshReport& rep) {
+    // MW-P1-2A: one sweep marks each triangle used, so flips exposed by
+    // earlier flips in the same sweep would wait for a later pass. Sweep
+    // batches (each rebuilding the half-edge index + live edge set, which
+    // also drops stale edgeTriangles entries) until a batch swaps nothing,
+    // bounded by lim.flipMaxBatches; 0 swaps is the normal exit.
+    const int maxBatches = lim.flipMaxBatches > 0 ? lim.flipMaxBatches : 1;
+    std::unordered_set<std::uint64_t> removedDiagonals;
+    for (int batch = 0; batch < maxBatches; ++batch) {
+        const std::size_t before = rep.flips;
+        cur = flipSweepOnce(std::move(cur), lim, rep, removedDiagonals);
+        rep.flipBatches = static_cast<std::size_t>(batch + 1);
+        rep.flipFinalBatchSwaps = rep.flips - before;
+        if (rep.flipFinalBatchSwaps == 0) break; // settled
     }
     return cur;
 }
@@ -686,6 +850,10 @@ RemeshReport remeshSurface(SurfaceMesh& surf, const SizeField& sizes,
         rep.error = "invalid remesh limits: collapseFactor must be finite and > 0";
     else if (!std::isfinite(lim.maxAreaDrift) || lim.maxAreaDrift < 0.0)
         rep.error = "invalid remesh limits: maxAreaDrift must be finite and >= 0";
+    else if (lim.flipMaxBatches < 1)
+        rep.error = "invalid remesh limits: flipMaxBatches must be >= 1";
+    else if (lim.smoothMaxIterations < 1)
+        rep.error = "invalid remesh limits: smoothMaxIterations must be >= 1";
     if (!rep.error.empty())
         return rep; // surf untouched
     if (!triangleIndicesValid(surf)) {
@@ -755,6 +923,51 @@ RemeshReport remeshSurface(SurfaceMesh& surf, const SizeField& sizes,
         surf = std::move(cur);
     }
     return rep;
+}
+
+
+SurfaceMesh makeBoxShellSurface(const std::array<double, 3>& mn,
+                                const std::array<double, 3>& mx, double target) {
+    const double x0 = mn[0], x1 = mx[0];
+    const double y0 = mn[1], y1 = mx[1];
+    const double z0 = mn[2], z1 = mx[2];
+    const double tgt = target > 0.0 ? target : std::max({x1 - x0, y1 - y0, z1 - z0}) / 4.0;
+    const int nx = std::max(1, static_cast<int>(std::lround((x1 - x0) / tgt)));
+    const int ny = std::max(1, static_cast<int>(std::lround((y1 - y0) / tgt)));
+    const int nz = std::max(1, static_cast<int>(std::lround((z1 - z0) / tgt)));
+    SurfaceMesh box;
+    std::map<std::array<int, 3>, std::uint32_t> weld;
+    auto vid = [&](int i, int j, int k) {
+        const std::array<int, 3> key{i, j, k};
+        const auto it = weld.find(key);
+        if (it != weld.end()) return it->second;
+        const std::uint32_t id = static_cast<std::uint32_t>(box.verts.size());
+        weld[key] = id;
+        box.verts.push_back({x0 + (x1 - x0) * i / nx, y0 + (y1 - y0) * j / ny,
+                             z0 + (z1 - z0) * k / nz});
+        return id;
+    };
+    auto quad = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d) {
+        box.tris.push_back({a, b, c});
+        box.tris.push_back({a, c, d});
+    };
+    // Quad corners CCW seen from outside (outward normals).
+    for (int i = 0; i < nx; ++i)
+        for (int j = 0; j < ny; ++j) {
+            quad(vid(i, j, 0), vid(i, j + 1, 0), vid(i + 1, j + 1, 0), vid(i + 1, j, 0)); // bottom -z
+            quad(vid(i, j, nz), vid(i + 1, j, nz), vid(i + 1, j + 1, nz), vid(i, j + 1, nz)); // top +z
+        }
+    for (int i = 0; i < nx; ++i)
+        for (int k = 0; k < nz; ++k) {
+            quad(vid(i, 0, k), vid(i + 1, 0, k), vid(i + 1, 0, k + 1), vid(i, 0, k + 1)); // front -y
+            quad(vid(i, ny, k), vid(i, ny, k + 1), vid(i + 1, ny, k + 1), vid(i + 1, ny, k)); // back +y
+        }
+    for (int j = 0; j < ny; ++j)
+        for (int k = 0; k < nz; ++k) {
+            quad(vid(0, j, k), vid(0, j, k + 1), vid(0, j + 1, k + 1), vid(0, j + 1, k)); // left -x
+            quad(vid(nx, j, k), vid(nx, j + 1, k), vid(nx, j + 1, k + 1), vid(nx, j, k + 1)); // right +x
+        }
+    return box;
 }
 
 } // namespace meshgen

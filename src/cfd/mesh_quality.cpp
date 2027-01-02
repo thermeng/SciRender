@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <sstream>
 
 namespace cfd {
@@ -31,6 +32,66 @@ const char* levelName(QualityLevel level) {
     case QualityLevel::Pass: break;
     }
     return "PASS";
+}
+
+std::string withThousands(std::size_t v) {
+    std::string s = std::to_string(v);
+    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<std::size_t>(i), ",");
+    return s;
+}
+
+std::string fixed(double v, int decimals) {
+    std::ostringstream o;
+    o << std::fixed << std::setprecision(decimals) << v;
+    return o.str();
+}
+
+std::string scientific(double v, int decimals) {
+    std::ostringstream o;
+    o << std::scientific << std::setprecision(decimals) << v;
+    return o.str();
+}
+
+std::string metricLabel(const MetricVerdict& m) {
+    const std::string name = m.name;
+    if (name == "non-orthogonality") return "Non-orthogonality (max)";
+    if (name == "skewness") return "Skewness (max)";
+    if (name == "concavity") return "Concavity (max)";
+    if (name == "determinant") return "Cell determinant (min)";
+    if (name == "face weight") return "Face weight (min)";
+    if (name == "volume ratio") return "Volume ratio (max)";
+    if (name == "aspect ratio") return "Cell aspect ratio (max)";
+    if (name == "min volume/mean") return "Min volume / mean";
+    return name;
+}
+
+std::string metricNumber(const char* name, double v) {
+    const std::string key = name;
+    if (key == "non-orthogonality" || key == "concavity")
+        return fixed(v, 2) + " deg";
+    if (key == "determinant" || key == "min volume/mean")
+        return scientific(v, 4);
+    if (key == "face weight") return fixed(v, 3);
+    if (key == "volume ratio") return fixed(v, 1);
+    if (key == "aspect ratio") return fixed(v, 3);
+    return fixed(v, 3);
+}
+
+std::string metricValue(const MetricVerdict& m) {
+    return metricNumber(m.name, m.value);
+}
+
+std::string metricLimit(const MetricVerdict& m) {
+    return metricNumber(m.name, m.limit);
+}
+
+const char* ansiLevel(QualityLevel level) {
+    switch (level) {
+    case QualityLevel::Fail: return "\x1b[31m";
+    case QualityLevel::Warn: return "\x1b[33m";
+    case QualityLevel::Pass: break;
+    }
+    return "\x1b[32m";
 }
 
 void addMetric(MeshQualityVerdict& v, const char* name, double value, double limit,
@@ -307,44 +368,72 @@ template MeshQualityReport analyzeMesh<2>(const fvm::Mesh<2>&);
 template MeshQualityReport analyzeMesh<3>(const fvm::Mesh<3>&);
 
 std::string MeshQualityReport::format() const {
+    const auto verdict = evaluateQuality(*this);
     std::ostringstream o;
-    o << "Mesh quality report (" << dim << "D)\n"
-      << "  cells                  " << cells << "\n"
-      << "  faces                  " << faces << "  (interior " << faces - boundaryFaces
-      << ", boundary " << boundaryFaces << ")\n"
-      << "  cell volume            min " << minVolume << "  mean " << meanVolume
-      << "  max " << maxVolume << "  non-positive " << nonPositiveVolumes << "\n"
-      << "  non-orthogonality      max " << maxNonOrthogonality << " deg  mean "
-      << meanNonOrthogonality << " deg\n"
-      << "    faces over 30/45/60  " << facesOver30 << " / " << facesOver45 << " / "
-      << facesOver60 << "\n"
-      << "    worst face/cell      " << worstFace << " / " << worstCell << "\n"
-      << "  face normal projection  non-positive " << facesWithNonPositiveProjection
-      << "  max factor " << maxFaceNormalFactor << "\n"
-      << "  face weight            [" << minFaceWeight << ", " << maxFaceWeight << "]\n"
-      << "  skewness               max " << maxSkewness << "  mean " << meanSkewness
-      << "  over 1/4 " << facesOverSkew1 << " / " << facesOverSkew4 << "\n"
-      << "  neighbour cell volume  max ratio " << maxVolumeRatio << "  over 5 "
-      << facesOverVolumeRatio5 << "\n"
-      << "  cell aspect ratio      max " << maxAspectRatio << "  over 100 "
-      << cellsOverAspect100 << "\n";
-    if (has3dMetrics) {
-        o << "  face concavity         max " << maxConcavity << " deg  over 80 "
-          << facesOverConcave80 << "\n"
-          << "  cell determinant       min " << minDeterminant << "  under 0.001 "
-          << cellsUnderDeterminant001 << "\n";
+
+    o << "\x1b[1mMesh quality report (" << dim << "D)\x1b[0m\n\n";
+
+    o << "\x1b[1mSummary\x1b[0m\n"
+      << "  " << std::left << std::setw(20) << "cells" << withThousands(cells) << "\n"
+      << "  " << std::setw(20) << "faces" << withThousands(faces)
+      << "  (interior " << withThousands(faces - boundaryFaces)
+      << ", boundary " << withThousands(boundaryFaces) << ")\n"
+      << "  " << std::setw(20) << "volume"
+      << "min " << scientific(minVolume, 2)
+      << "   mean " << fixed(meanVolume, 3)
+      << "   max " << fixed(maxVolume, 3)
+      << "   non-positive " << withThousands(nonPositiveVolumes) << "\n\n";
+
+    o << "\x1b[1m" << std::left << std::setw(30) << "Quality checks"
+      << std::setw(18) << "Value"
+      << std::setw(16) << "Limit"
+      << "Status\x1b[0m\n"
+      << std::string(72, '-') << "\n";
+    for (const auto& m : verdict.metrics) {
+        o << std::left << std::setw(30) << metricLabel(m)
+          << std::setw(18) << metricValue(m)
+          << std::setw(16) << metricLimit(m)
+          << ansiLevel(m.level) << levelName(m.level) << "\x1b[0m\n";
+    }
+    o << std::string(72, '-') << "\n";
+
+    o << "\x1b[1mOverall verdict: " << ansiLevel(verdict.overall)
+      << levelName(verdict.overall) << "\x1b[0m\n";
+    std::vector<std::string> failing, warning;
+    for (const auto& m : verdict.metrics) {
+        if (m.level == QualityLevel::Fail) failing.push_back(metricLabel(m));
+        else if (m.level == QualityLevel::Warn) warning.push_back(metricLabel(m));
+    }
+    if (!failing.empty()) {
+        o << "  \x1b[31mFailing: ";
+        for (std::size_t i = 0; i < failing.size(); ++i) o << (i ? ", " : "") << failing[i];
+        o << "\x1b[0m\n";
+    }
+    if (!warning.empty()) {
+        o << "  \x1b[33mWarning: ";
+        for (std::size_t i = 0; i < warning.size(); ++i) o << (i ? ", " : "") << warning[i];
+        o << "\x1b[0m\n";
     }
 
-    const auto verdict = evaluateQuality(*this);
-    o << "verdict: " << levelName(verdict.overall) << "\n";
-    for (const auto& m : verdict.metrics) {
-        o << "  " << m.name << "  " << m.value << "  limit " << m.limit << "  "
-          << levelName(m.level) << "\n";
-    }
-    if (verdict.overall == QualityLevel::Fail) {
-        o << "  worst face/cell  " << worstFace << " / " << worstCell;
-        if (has3dMetrics) o << "  worst determinant cell " << worstDeterminantCell;
-        o << "\n";
+    o << "\n\x1b[1mDistribution details\x1b[0m\n"
+      << "  Non-orthogonality (mean)       " << fixed(meanNonOrthogonality, 2) << " deg\n"
+      << "  over 30 / 45 / 60 deg          " << withThousands(facesOver30) << " / "
+      << withThousands(facesOver45) << " / " << withThousands(facesOver60) << "\n"
+      << "  Skewness (mean)                " << fixed(meanSkewness, 3) << "\n"
+      << "  over 1 / 4                     " << withThousands(facesOverSkew1) << " / "
+      << withThousands(facesOverSkew4) << "\n"
+      << "  Volume ratio over 5            " << withThousands(facesOverVolumeRatio5) << "\n"
+      << "  Face weight range              [" << fixed(minFaceWeight, 3) << ", "
+      << fixed(maxFaceWeight, 3) << "]\n"
+      << "  Face normal projection         non-positive "
+      << withThousands(facesWithNonPositiveProjection) << " | max factor "
+      << fixed(maxFaceNormalFactor, 3) << "\n"
+      << "  Worst face / cell              " << withThousands(worstFace) << " / "
+      << withThousands(worstCell) << "\n";
+    if (has3dMetrics) {
+        o << "  Face concavity over 80 deg     " << withThousands(facesOverConcave80) << "\n"
+          << "  Determinant under 0.001        " << withThousands(cellsUnderDeterminant001) << "\n"
+          << "  Worst determinant cell         " << withThousands(worstDeterminantCell) << "\n";
     }
     return o.str();
 }

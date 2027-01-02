@@ -1,6 +1,9 @@
 ﻿#include "main_window.h"
 #include "ui_main_window.h"
 #include <QTextEdit>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QFontDatabase>
 #include "animation_export_dialog.h"
 #include "ui/widgets/plot_window.h"
 #include "ui/panel_helpers.h"
@@ -52,6 +55,64 @@
 #include <QStyle>
 #include <algorithm>
 #include <QStyledItemDelegate>
+
+// Render ANSI SGR-coloured log lines (from solver/quality reports) into the
+// plain-text Solver Output widget while preserving exact spacing.
+static void appendAnsiText(QTextEdit* edit, const QString& text) {
+    if (!edit) return;
+    QTextCursor cur = edit->textCursor();
+    cur.movePosition(QTextCursor::End);
+    bool bold = false;
+    bool hasFg = false;
+    QColor fg;
+    QTextCharFormat fmt;
+    auto rebuild = [&]() {
+        fmt = QTextCharFormat();
+        if (bold) fmt.setFontWeight(QFont::Bold);
+        if (hasFg) fmt.setForeground(fg);
+    };
+    int i = 0;
+    while (i < text.size()) {
+        const int esc = text.indexOf(QChar('\x1b'), i);
+        if (esc < 0) {
+            cur.insertText(text.mid(i), fmt);
+            break;
+        }
+        if (esc > i) cur.insertText(text.mid(i, esc - i), fmt);
+        if (esc + 1 >= text.size() || text[esc + 1] != '[') {
+            cur.insertText(QString(QChar('\x1b')), fmt);
+            i = esc + 1;
+            continue;
+        }
+        const int m = text.indexOf('m', esc + 2);
+        if (m < 0) {
+            cur.insertText(text.mid(esc), fmt);
+            break;
+        }
+        const QString params = text.mid(esc + 2, m - (esc + 2));
+        for (const QString& token : params.split(';')) {
+            bool ok = false;
+            const int code = token.toInt(&ok);
+            if (!ok) continue;
+            switch (code) {
+                case 0: bold = false; hasFg = false; break;
+                case 1: bold = true; break;
+                case 22: bold = false; break;
+                case 31: case 91: fg = QColor("#C62828"); hasFg = true; break;
+                case 32: case 92: fg = QColor("#2E7D32"); hasFg = true; break;
+                case 33: case 93: fg = QColor("#EF6C00"); hasFg = true; break;
+                case 34: case 94: fg = QColor("#1565C0"); hasFg = true; break;
+                case 35: case 95: fg = QColor("#6A1B9A"); hasFg = true; break;
+                case 36: case 96: fg = QColor("#00838F"); hasFg = true; break;
+                case 39: hasFg = false; break;
+                default: break;
+            }
+        }
+        rebuild();
+        i = m + 1;
+    }
+    edit->setTextCursor(cur);
+}
 
 // Helper: Does a widget want typing/navigation keys (so viewport shortcuts
 // must stay out of the way)?
@@ -160,6 +221,9 @@ MainWindow::MainWindow(QWidget* parent)
 
     m_solverOutputText = new QTextEdit(m_solverOutputContainer);
     m_solverOutputText->setReadOnly(true);
+    // Solver/quality tables are column-aligned plain text; use the platform
+    // fixed-width font so spaces line up.
+    m_solverOutputText->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     m_solverOutputText->setLineWrapMode(QTextEdit::NoWrap);
     m_solverOutputText->setContextMenuPolicy(Qt::CustomContextMenu);
     solLay->addWidget(m_solverOutputText, 1);
@@ -195,12 +259,7 @@ MainWindow::MainWindow(QWidget* parent)
         else if (chosen == clear) m_solverOutputText->clear();
     });
     connect(m_outputSink, &SolverOutputSink::text, this, [this](const QString& t) {
-        if (m_solverOutputText) {
-            m_solverOutputText->insertPlainText(t);
-            QTextCursor c = m_solverOutputText->textCursor();
-            c.movePosition(QTextCursor::End);
-            m_solverOutputText->setTextCursor(c);
-        }
+        appendAnsiText(m_solverOutputText, t);
     }, Qt::QueuedConnection);
 
     setCentralWidget(m_centralHost);
@@ -1563,8 +1622,8 @@ void MainWindow::updateStatusBar() {
     m_statusMeshName->setText(QStringLiteral("\U0001F4C4 ") + elided);
     m_statusMeshName->setToolTip(name);
     m_statusMeshType->setText(m_settings->getMeshDataType());
-    m_statusMeshPoints->setText(tr("%1 pts").arg(m_settings->getPointCount()));
-    m_statusMeshTriangles->setText(tr("%1 tri").arg(m_settings->getTriangleCount()));
+    m_statusMeshPoints->setText(tr("%1 Points").arg(m_settings->getPointCount()));
+    m_statusMeshTriangles->setText(tr("%1 Triangles").arg(m_settings->getTriangleCount()));
 }
 
 void MainWindow::setupMeshProgressStatusBar() {
@@ -1658,7 +1717,7 @@ void MainWindow::finishMeshProgress(bool ok, const QString& message) {
 
 QString MainWindow::mesherStageLabel(const QString& stage) const {
     if (stage == "watertight gate") return tr("Validating STL...");
-    if (stage == "solid normalization") return tr("Preparing surface...");
+    if (stage == "solid normalization") return tr("Preparing Surface...");
     if (stage == "surface remesh") return tr("Remeshing Surface...");
     if (stage == "creating prisms") return tr("Creating Prisms...");
     if (stage == "filling volume") return tr("Filling Volume...");
@@ -1711,6 +1770,7 @@ void MainWindow::openMeshPath(const QString& path) {
                 QMessageBox::warning(this, tr("Open Mesh"), ctrl->lastError());
                 return;
             }
+            m_settings->addRecentFile(path);
             statusBar()->showMessage(
                 tr("Loaded %1 for CFD (the 3D viewer does not display this format).")
                     .arg(QFileInfo(path).fileName()), 5000);
@@ -2054,7 +2114,6 @@ void MainWindow::showShortcuts() {
     info.exec();
 }
 
-// Plots page (12) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â dockable viewport launcher (constrained to central host)
 void MainWindow::setHistogramVisible(bool visible) {
     m_histogramVisible = visible;
     if (m_plotDock) {

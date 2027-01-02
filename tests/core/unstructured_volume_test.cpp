@@ -38,11 +38,15 @@ RenderMesh makeMesh(const std::vector<Point>& points,
         mesh.vertices.push_back(static_cast<float>(p[1]));
         mesh.vertices.push_back(static_cast<float>(p[2]));
     }
+    auto topo = std::make_shared<UnstructuredTopology>();
+    topo->cellOffsets.push_back(0);
     for (std::size_t c = 0; c < cells.size(); ++c) {
-        for (std::uint32_t v : cells[c]) mesh.cellConnectivity.push_back(v);
-        mesh.cellOffsets.push_back(static_cast<std::uint32_t>(mesh.cellConnectivity.size()));
-        mesh.cellTypes.push_back(types[c]);
+        for (std::uint32_t v : cells[c]) topo->cellConnectivity.push_back(v);
+        topo->cellOffsets.push_back(
+            static_cast<std::uint32_t>(topo->cellConnectivity.size()));
+        topo->cellTypes.push_back(types[c]);
     }
+    mesh.topology = std::move(topo);
     mesh.unstructuredVolumeCellCount = 0;
     for (std::uint8_t t : types) {
         if (t == 10 || t == 12 || t == 13 || t == 14) ++mesh.unstructuredVolumeCellCount;

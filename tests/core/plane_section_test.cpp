@@ -9,15 +9,29 @@
 #include <limits>
 
 namespace {
+// Build the shared CSR topology from legacy-style cumulative end offsets
+// (ends[c] is the exclusive end of cell c); the block stores n+1 starts.
+void setTopology(RenderMesh& m,
+                 std::vector<std::uint32_t> conn,
+                 const std::vector<std::uint32_t>& ends,
+                 std::vector<std::uint8_t> types) {
+    auto t = std::make_shared<UnstructuredTopology>();
+    t->cellConnectivity = std::move(conn);
+    t->cellTypes = std::move(types);
+    t->cellOffsets.reserve(ends.size() + 1);
+    t->cellOffsets.push_back(0);
+    for (std::uint32_t e : ends) t->cellOffsets.push_back(e);
+    m.topology = std::move(t);
+}
+
 // Unit hex [0,1]^3 in canonical VTK corner order.
 RenderMesh unitHex(double x0 = 0.0, double x1 = 1.0) {
     RenderMesh m;
     const float a = static_cast<float>(x0), b = static_cast<float>(x1);
     m.vertices = {a,0,0, b,0,0, b,1,0, a,1,0,
                   a,0,1, b,0,1, b,1,1, a,1,1};
-    m.cellConnectivity = {0,1,2,3,4,5,6,7};
-    m.cellOffsets = {8};
-    m.cellTypes = {cell_topology::kHexahedron};
+    setTopology(m, {0,1,2,3,4,5,6,7}, {8},
+                {cell_topology::kHexahedron});
     m.unstructuredVolumeCellCount = 1;
     m.sourcePointCount = 8;
     m.bounds.minX = x0; m.bounds.maxX = x1;
@@ -33,9 +47,8 @@ RenderMesh twoHexesX() {
     RenderMesh m = unitHex(0.0, 1.0);
     const float v[24] = {1,0,0, 2,0,0, 2,1,0, 1,1,0, 1,0,1, 2,0,1, 2,1,1, 1,1,1};
     m.vertices.insert(m.vertices.end(), v, v + 24);
-    m.cellConnectivity = {0,1,2,3,4,5,6,7, 8,9,10,11,12,13,14,15};
-    m.cellOffsets = {8, 16};
-    m.cellTypes = {cell_topology::kHexahedron, cell_topology::kHexahedron};
+    setTopology(m, {0,1,2,3,4,5,6,7, 8,9,10,11,12,13,14,15}, {8, 16},
+                {cell_topology::kHexahedron, cell_topology::kHexahedron});
     m.unstructuredVolumeCellCount = 2;
     m.sourcePointCount = 16;
     m.bounds.maxX = 2.0;
@@ -107,9 +120,8 @@ TEST_CASE("core.plane_section.face_coincident_plane") {
     RenderMesh m = unitHex();
     const float v[24] = {0,0,1, 1,0,1, 1,1,1, 0,1,1, 0,0,2, 1,0,2, 1,1,2, 0,1,2};
     m.vertices.insert(m.vertices.end(), v, v + 24);
-    m.cellConnectivity = {0,1,2,3,4,5,6,7, 8,9,10,11,12,13,14,15};
-    m.cellOffsets = {8, 16};
-    m.cellTypes = {cell_topology::kHexahedron, cell_topology::kHexahedron};
+    setTopology(m, {0,1,2,3,4,5,6,7, 8,9,10,11,12,13,14,15}, {8, 16},
+                {cell_topology::kHexahedron, cell_topology::kHexahedron});
     m.unstructuredVolumeCellCount = 2;
     m.sourcePointCount = 16;
     m.bounds.maxZ = 2.0;
@@ -125,9 +137,7 @@ TEST_CASE("core.plane_section.tet_degenerate") {
     RenderMesh m;
     const float v[12] = {0,0,0, 1,0,0, 0,1,0, 0,0,1};
     m.vertices.assign(v, v + 12);
-    m.cellConnectivity = {0,1,2,3};
-    m.cellOffsets = {4};
-    m.cellTypes = {cell_topology::kTetra};
+    setTopology(m, {0,1,2,3}, {4}, {cell_topology::kTetra});
     m.unstructuredVolumeCellCount = 1;
     m.sourcePointCount = 4;
     m.bounds.minX = 0; m.bounds.maxX = 1;
@@ -211,9 +221,7 @@ TEST_CASE("core.plane_section.cell_centered_field") {
 TEST_CASE("core.plane_section.can_extract_gate") {
     RenderMesh structured = unitHex();
     structured.gridDimX = structured.gridDimY = structured.gridDimZ = 2;
-    structured.cellOffsets.clear();
-    structured.cellTypes.clear();
-    structured.cellConnectivity.clear();
+    structured.topology.reset();
     structured.unstructuredVolumeCellCount = 0;
     CHECK_FALSE(plane_section::canExtract(structured));
     CHECK(plane_section::canExtract(unitHex()));

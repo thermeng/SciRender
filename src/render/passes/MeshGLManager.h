@@ -50,6 +50,17 @@ public:
     // thread.
     void upload(std::shared_ptr<const RenderMesh> renderMesh);
 
+    // Build/upload the whole-cell crinkle geometry lazily, the first time
+    // clipping/volume/slices actually need it. No-op once built for the
+    // current source mesh.
+    void ensureVolumeGeometry();
+    void setClipCullShaderSource(const std::string& src);
+    bool canClipCull() const { return volumeMesh_.vao.has() && !clipCullSource_.empty(); }
+    // Dispatch compute face culling (crinkle mode) and draw the surviving
+    // volume faces with one indirect draw. Restores GL program/VAO state.
+    bool drawCrinkleVolume(const glm::vec4& clipY, const glm::vec4& clipEn,
+                           const glm::vec4& invert) const;
+
     // Re-uploads ONLY the per-vertex scalar buffer (sbo) for the already-built
     // meshes. Used when the active scalar field changes so we avoid re-uploading
     // the (potentially huge) vertex/normal/index arrays. The scalar payload is
@@ -138,6 +149,7 @@ public:
 
 private:
     void buildMeshGL(const RenderMesh& renderMesh, std::vector<Mesh>& out);
+    static void buildVolumeMeshGL(const RenderMesh::VolumeFaces& vf, Mesh& out);
     // Unlocked variant — callers already holding mutex_ (updateScalars).
     void replaceDecimatedMeshLocked(int index, Mesh newMesh) {
         if (index < 0 || index >= static_cast<int>(decimatedMeshes_.size())) return;
@@ -183,9 +195,21 @@ private:
     // Whole-cell clip geometry of a volume mesh: its own VAO (attributes 0/1
     // position/normal, 3/4 owner cell ids) plus the cell-bounds SSBO.
     Mesh volumeMesh_;
+    bool volumeGeometryAttempted_ = false;
     GlBuffer volumeCellABo_;
     GlBuffer volumeCellBBo_;
     GlBuffer volumeBoundsSsbo_;
+    mutable GlProgram clipCullProgram;
+    mutable GlBuffer clipIndexBuffer_;
+    mutable GlBuffer clipIndirectBuffer_;
+    mutable GLint clipCullClipYLoc = -1;
+    mutable GLint clipCullClipEnLoc = -1;
+    mutable GLint clipCullInvertLoc = -1;
+    mutable GLint clipCullTriCountLoc = -1;
+    std::string clipCullSource_;
+    mutable bool clipCullCompileTried = false;
+    mutable bool clipCullValid = false;
+    mutable glm::vec4 clipCullLastY{0}, clipCullLastEn{0}, clipCullLastInvert{0};
 
     mutable std::mutex mutex_;
 

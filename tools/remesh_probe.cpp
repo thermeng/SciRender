@@ -1,7 +1,7 @@
 // CPU-only surface-remesher reproduction/calibration probe (not a doctest
-// test). Loads an STL, runs the staged remesher (STAR defaults) through the
+// test). Loads an STL, runs the staged remesher with default settings through the
 // production mesher service, prints the input/final metrics and the service
-// report (stage blocks + STAR histogram), and optionally writes the preview
+// report (stage blocks + quality histogram), and optionally writes the preview
 // surface as ASCII STL.
 //
 // Usage:
@@ -156,7 +156,9 @@ void usage(const char* exe) {
         "  --vol-growth <double>       volume growth rate 1.0-2.0 (default 1.2)\n"
         "  --gradation <double>        size gradation ratio (1.0 off, 1.1-1.6; default 1.3)\n"
         "  --min-quality <double>      min face quality 2r/R (0 off, default 0.05)\n"
+        "  --chordal-pct <double>      chordal deviation %% of Base Size (default 1)\n"
         "  --volume                    also generate the volume mesh\n"
+        "  --polyhedra                 with --volume: dual polyhedral fill\n"
         "  --no-prisms                 with --volume: plain fill, no prism layers\n"
         "  --proximity                 enable proximity refinement\n"
         "  --help                      this text\n",
@@ -173,7 +175,9 @@ int main(int argc, char** argv) {
     bool volume = false;
     bool noPrisms = false;
     bool proximity = false;
+    bool polyhedra = false;
     double coarsen = 0.0;
+    double chordalPct = 1.0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : std::string(); };
@@ -186,11 +190,13 @@ int main(int argc, char** argv) {
         else if (a == "--vol-growth") volGrowth = std::stod(next());
         else if (a == "--gradation") gradation = std::stod(next());
         else if (a == "--min-quality") minQuality = std::stod(next());
+        else if (a == "--chordal-pct") chordalPct = std::stod(next());
         else if (a == "--grading-passes") gradingPasses = std::stoi(next());
         else if (a == "--cleanup-passes") cleanupPasses = std::stoi(next());
         else if (a == "--coarsen") coarsen = std::stod(next());
         else if (a == "--volume") volume = true;
         else if (a == "--no-prisms") noPrisms = true;
+        else if (a == "--polyhedra") polyhedra = true;
         else if (a == "--proximity") proximity = true;
         else if (a == "--help" || a == "-h") {
             usage(argv[0]);
@@ -224,11 +230,12 @@ int main(int argc, char** argv) {
     req.remesh.useQualityCleanup = true;
     req.remesh.proximityRefinement = proximity;
     if (noPrisms) req.remesh.prismLayers = false;
+    if (polyhedra) req.coreFill = meshgen::CoreFillMode::Polyhedra;
     req.remesh.gradationRate = gradation;
     req.remesh.minSurfaceSizeFraction = minSizeFrac;
     req.remesh.minFaceQuality = minQuality;
     req.remesh.curvatureAngleDeg = 10.0;
-    req.remesh.maxChordalError = 0.01;
+    req.remesh.maxChordalErrorPct = chordalPct; // % of Base Size
     req.remesh.targetSurfaceSizePct = targetPct;
     req.remesh.maxSizePct = maxTetPct;
     req.remesh.volumeGrowthRate = volGrowth;
